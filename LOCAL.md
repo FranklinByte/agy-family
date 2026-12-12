@@ -82,6 +82,20 @@ else's usage is missing; (2) after the first install, fixing things must not req
   the board tells a family build from an upstream one. The first builds were labelled `0.7.4-local.N`; that
   form is still parsed everywhere and sorts below every 1.x version. `CLI_VERSION` / `HOOK_CLIENT_VERSION` /
   `SERVER_VERSION` stay at the upstream base (0.7.4): they drive upstream-compatible checks only.
+- **Account evidence** (1.0.7, `packages/cli/src/account-evidence.mjs`): the owner's detailed report (`agy-family
+  diagnose <name> --request`) has an `account` section: which sign-in records exist on the device and how old
+  they are, whether each matches the bound account, what the client remembered from the status line, whether the
+  status-line tap is installed, why the client's own quota check would not run (e.g. `no-cli-login`), what the
+  CLI's log says about the latest sign-in, and a timeline of account-state changes (`account-events.json`, kept
+  with every sync). No addresses, hashes or paths. This exists so that an account problem on a member's device
+  (the macOS CLI in particular) can be diagnosed without asking the member to check anything.
+  Background, from a member's macOS report (agy 1.5.30, CLI only): there is no token file and the fixed keychain
+  entry `gemini`/`antigravity` is gone (and may hold a stale, different account), so on macOS the only live source
+  for the CLI's account is its status line. Do not read that keychain entry for account detection.
+- **Status line** (1.0.7): the account in a status-line payload is remembered even when the payload has no quota
+  figures; and our own tap is recognised on Windows (its path is base64 inside the command), so it is no longer
+  chained to itself and is re-pointed at the self-updating install.
+- **Owner immunity**: the owner (role `manager`) is never judged against a share (`isQuotaImmune`).
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.
 

@@ -17,6 +17,7 @@ import { hintedNewerBuild, readFamilyFeed, saveFamilyFeed } from '../packages/cl
 import { clientConfigDir, handlePreInvocation, handleStop, installAntigravityIntegration, parseFamilySlashCommand } from '../packages/cli/src/hook.mjs';
 import { drainPendingSync, wakePendingSync } from '../packages/cli/src/pending-sync.mjs';
 import { rememberServerSyncInterval } from '../packages/core/src/index.mjs';
+import { buildStatusLineTapCommand, inspectStatusLineTap, installStatusLineTap, isManagedStatusLineCommand } from '../packages/core/src/quota.mjs';
 import {
   compareLocalLabels,
   ensureManagedInstall,
@@ -774,4 +775,56 @@ test('a busy member gets an upgrade between turns: the old worker hands its queu
     return { usageSyncComplete: true };
   } });
   assert.equal(later.length, 1, 'the pending sync from the last turn was not lost');
+});
+
+test('status line: the signed-in account is remembered even when the payload has no quota figures', (t) => {
+  const home = tmpHome(t, 'agy-statusline-');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AGY_FAMILY_STATUSLINE_DEPTH: '' };
+  const cli = fileURLToPath(new URL('../packages/cli/bin/agy-family.mjs', import.meta.url));
+  const send = (payload) => spawnSync(process.execPath, [cli, 'hook-run', 'statusline'], { env, encoding: 'utf8', input: JSON.stringify(payload) });
+  const cachePath = join(home, '.config', 'agy-family', 'active-account.json');
+  const hashOf = (email) => createHash('sha256').update(email).digest('hex');
+
+  // With quota figures (what upstream already handled).
+  assert.equal(send({ email: 'family@example.com', quota: { 'gemini-weekly': { remaining_fraction: 0.5 } } }).status, 0);
+  let cache = JSON.parse(readFileSync(cachePath, 'utf8'));
+  assert.equal(cache.cli.emailHash, hashOf('family@example.com'));
+  assert.equal(cache.cli.source, 'statusline');
+
+  // The CLI is switched to another account whose status line has no quota part: the switch must still be seen.
+  assert.equal(send({ email: 'Personal@Example.com' }).status, 0);
+  cache = JSON.parse(readFileSync(cachePath, 'utf8'));
+  assert.equal(cache.cli.emailHash, hashOf('personal@example.com'));
+  // Only the hash is kept.
+  assert.equal(readFileSync(cachePath, 'utf8').toLowerCase().includes('example.com'), false);
+
+  // A payload without an account leaves the remembered one alone.
+  assert.equal(send({ model: 'x' }).status, 0);
+  assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).cli.emailHash, hashOf('personal@example.com'));
+});
+
+test('status line tap: our own command is recognised on Windows too, and is never chained to itself', (t) => {
+  const home = tmpHome(t, 'agy-tap-');
+  const winCmd = buildStatusLineTapCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\Alex\\.config\\agy-family\\app\\launcher.mjs', 'win32');
+  assert.equal(winCmd.includes('agy-family'), false, 'the Windows form hides the path in base64');
+  assert.equal(isManagedStatusLineCommand(winCmd), true);
+  assert.equal(isManagedStatusLineCommand(buildStatusLineTapCommand('/usr/bin/node', '/Users/alex/.config/agy-family/app/launcher.mjs', 'darwin')), true);
+  assert.equal(isManagedStatusLineCommand('starship statusline'), false);
+  assert.equal(isManagedStatusLineCommand("node -e \"import(Buffer.from('aHR0cHM6Ly9leGFtcGxlLmNvbS9zdGF0dXNsaW5l','base64').toString())\" statusline"), false);
+
+  // A device left by an older version: the settings hold our tap, and the "previous status line" is our tap too.
+  const settingsFile = join(home, '.gemini', 'antigravity-cli', 'settings.json');
+  const chainFile = join(home, '.config', 'agy-family', 'statusline-chain.json');
+  mkdirSync(dirname(settingsFile), { recursive: true });
+  mkdirSync(dirname(chainFile), { recursive: true });
+  writeFileSync(settingsFile, JSON.stringify({ statusLine: { type: 'command', command: winCmd, enabled: true } }));
+  writeFileSync(chainFile, JSON.stringify({ command: winCmd, enabled: true, type: 'command', savedAt: 1 }));
+  assert.equal(inspectStatusLineTap({ home }).installed, true);
+  const res = installStatusLineTap({ executable: 'C:\\Program Files\\nodejs\\node.exe', cliPath: 'C:\\Users\\Alex\\.config\\agy-family\\app\\launcher.mjs', home, platform: 'win32' });
+  assert.equal(res.chained, false);
+  assert.equal(existsSync(chainFile), false);
+
+  // Somebody else's status line is still kept and chained.
+  writeFileSync(settingsFile, JSON.stringify({ statusLine: { type: 'command', command: 'starship statusline', enabled: true } }));
+  assert.equal(installStatusLineTap({ executable: '/usr/bin/node', cliPath: '/x/agy-family/launcher.mjs', home, platform: 'linux' }).chainedCommand, 'starship statusline');
 });

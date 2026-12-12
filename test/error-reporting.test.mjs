@@ -298,3 +298,69 @@ test('client: answers a diagnosis request once, and reports failed syncs at most
   assert.equal(down.sent, false);
   assert.ok(recentErrorsForDiag(home).length >= 1);
 });
+
+test('account evidence: enough for the owner to see why an account is (not) recognised, with nothing private in it', async (t) => {
+  const { collectAccountEvidence, readAccountEvents, recordAccountEvent } = await import('../packages/cli/src/account-evidence.mjs');
+  const { hashEmailSha256 } = await import('../packages/core/src/account.mjs');
+  const home = tmpHome(t, 'agy-evidence-');
+  const now = Date.UTC(2026, 11, 13, 12, 0, 0);
+  const family = 'family.member@example.com';
+  const other = 'someone.else@example.org';
+  const expected = hashEmailSha256(family);
+  const cfgDir = clientConfigDir(home);
+  mkdirSync(cfgDir, { recursive: true });
+  mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+
+  // A CLI-only Mac as in the field report: no token file, the account is only known from the status line, and the
+  // CLI's log shows an older sign-in with another account followed by the family one.
+  writeFileSync(
+    join(cfgDir, 'active-account.json'),
+    JSON.stringify({
+      emailHash: expected,
+      source: 'statusline',
+      observedAt: now - 30 * 60_000,
+      cli: { emailHash: expected, source: 'statusline', observedAt: now - 30 * 60_000 },
+    }),
+  );
+  writeFileSync(
+    join(home, '.gemini', 'antigravity-cli', 'cli.log'),
+    [`t=1 level=info msg="auth" email=${other}`, `t=2 level=info msg="auth" "email":"${family}"`, 't=3 msg="login ok"'].join('\n'),
+  );
+  writeFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'node /x/agy-family/launcher.mjs hook-run statusline', enabled: true } }));
+  writeFileSync(join(cfgDir, 'last-payload.json'), JSON.stringify({ syncedAt: now - 5 * 60_000, account: { status: 'verified', source: 'hook-cache' } }));
+
+  // The timeline: a mismatch, then recognised again. Repeats are not recorded twice.
+  assert.equal(recordAccountEvent({ home, now: now - 3600_000, account: { accountStatus: 'mismatch', primarySource: 'cli-token', surfaces: [{ source: 'cli-token', matches: false }] } }), true);
+  assert.equal(recordAccountEvent({ home, now: now - 1800_000, account: { accountStatus: 'verified', primarySource: 'hook-cache', surfaces: [] } }), true);
+  assert.equal(recordAccountEvent({ home, now: now - 60_000, account: { accountStatus: 'verified', primarySource: 'hook-cache', surfaces: [] } }), false);
+  assert.deepEqual(readAccountEvents(home).map((e) => [e.status, e.primary, e.src]), [['mismatch', 'cli-token', 'cli-token(no)'], ['verified', 'hook-cache', '']]);
+
+  const ev = await collectAccountEvidence({ home, expectedEmailHash: expected, now, platform: 'darwin', env: {}, runTools: false });
+  assert.equal(ev.bound, true);
+  assert.deepEqual(ev.files.find((f) => f.k === 'cli-token'), { k: 'cli-token', exists: false });
+  assert.equal(ev.files.find((f) => f.k === 'cli-settings').exists, true);
+  assert.deepEqual(ev.remembered.cli, { source: 'statusline', ageMin: 30, matches: true });
+  assert.deepEqual(ev.statusLineTap, { installed: true, enabled: true, chained: false });
+  const log = ev.cliLogs.find((f) => f.k === 'cli-log');
+  assert.deepEqual([log.signIns, log.accounts, log.lastMatches, log.anyMatches], [2, 2, true, true]);
+  assert.deepEqual([ev.detected.primary, ev.detected.matches, ev.detected.cli], ['hook-cache', true, true]);
+  // Upstream's gate: a keyring sign-in on macOS counts as "no CLI login" for the client's own quota check.
+  assert.equal(ev.quotaProbe.reason, 'no-cli-login');
+  assert.deepEqual(ev.lastSync, { status: 'verified', source: 'hook-cache', ageMin: 5, paused: false });
+  assert.equal(ev.events.length, 2);
+  // Steps that would touch the real machine's credential store or run `agy` are skipped here.
+  assert.equal('osStore' in ev || 'agy' in ev || 'quotaCredential' in ev, false);
+
+  // Nothing private: no address, no part of one, no hash.
+  const text = JSON.stringify(ev);
+  for (const secret of [family, other, 'example.com', 'example.org', 'family.member', expected, hashEmailSha256(other), home]) {
+    assert.equal(text.includes(secret), false, `leaked ${secret}`);
+  }
+
+  // The board keeps the whole section when it filters the report.
+  const stored = sanitizeDiagReport({ v: 1, at: now, account: ev });
+  assert.deepEqual(stored.account.remembered.cli, ev.remembered.cli);
+  assert.equal(stored.account.events[0].src, 'cli-token(no)');
+  assert.equal(stored.account.detected.primary, 'hook-cache');
+  assert.equal(stored.account.quotaProbe.reason, 'no-cli-login');
+});

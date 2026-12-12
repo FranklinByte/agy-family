@@ -487,7 +487,19 @@ export function buildStatusLineTapCommand(executable, cliPath, platform = proces
 
 export function isManagedStatusLineCommand(cmd) {
   const s = String(cmd || '');
-  return s.includes('agy-family') && s.includes('statusline');
+  if (!s.includes('statusline')) return false;
+  if (s.includes('agy-family')) return true;
+  // Windows form: the script location is base64-encoded inside the command, so the name is not visible as text.
+  // Without this check our own tap was taken for somebody else's status line: it was "chained" to itself (and ran
+  // twice), and it was never re-pointed at the self-updating install.
+  for (const m of s.matchAll(/Buffer\.from\('([A-Za-z0-9+/=]{16,})','base64'\)/g)) {
+    try {
+      if (Buffer.from(m[1], 'base64').toString('utf8').includes('agy-family')) return true;
+    } catch {
+      // Not ours.
+    }
+  }
+  return false;
 }
 
 export function installStatusLineTap({
@@ -516,7 +528,14 @@ export function installStatusLineTap({
     );
   } else {
     const savedChain = readJsonSafe(chainFile);
-    if (savedChain?.command) chainedCommand = String(savedChain.command);
+    if (savedChain?.command && !isManagedStatusLineCommand(savedChain.command)) {
+      chainedCommand = String(savedChain.command);
+    } else if (savedChain?.command) {
+      // An earlier version saved our own tap as "the user's status line": forget it.
+      try {
+        rmSync(chainFile, { force: true });
+      } catch {}
+    }
   }
 
   const tapCommand = buildStatusLineTapCommand(executable, cliPath, platform);

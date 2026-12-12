@@ -17,6 +17,7 @@ import { arch, homedir, platform, release } from 'node:os';
 import { join } from 'node:path';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { scrubDiagnosticText } from '../../core/src/scrub.mjs';
+import { collectAccountEvidence } from './account-evidence.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 import { readFamilyFeed } from './family-feed.mjs';
 import { managedAppDir, managedLauncherPath, readManagedState } from './managed-install.mjs';
@@ -298,6 +299,12 @@ export async function maybeSendRequestedReport({ home = homedir(), cfg, deviceId
     const state = readJsonSafe(reportStatePath(home)) || {};
     if (Number(state.answeredRequest || 0) >= requestedAt) return { sent: false, already: true };
     const report = collectDiagReport({ home, diag, now });
+    // Why the signed-in account is (not) recognised — so the owner never has to ask the member to check.
+    try {
+      report.account = await collectAccountEvidence({ home, expectedEmailHash: cfg.expectedEmailHash || '', now });
+    } catch {
+      // The rest of the report still goes out.
+    }
     const res = await postReport({ cfg, body: { deviceId, ...(diag ? { diag } : {}), report }, fetchFn });
     if (res.ok || res.status === 404 || res.status === 413) {
       writeJsonAtomic(reportStatePath(home), { ...(readJsonSafe(reportStatePath(home)) || {}), answeredRequest: requestedAt, reportSentAt: now }, 0o600);

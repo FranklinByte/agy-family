@@ -589,9 +589,19 @@ async function runHookCommand(eventArg) {
       try {
         capturedRes = ingestStatusLineQuotaPayload(payload, { home });
       } catch {}
-      if (capturedRes.emailHash) {
+      // The status line is how the CLI tells us who is signed in: on macOS/Linux a current `agy` keeps its
+      // sign-in where no other program can read it. Record the account even when the payload carries no quota
+      // figures (family branch) — otherwise a switch to another account would go unnoticed and that account's
+      // usage would keep being counted for the family until the remembered one expired.
+      let statusLineEmailHash = capturedRes.emailHash || '';
+      if (!statusLineEmailHash) {
         try {
-          writeActiveAccountCache(capturedRes.emailHash, { home, slot: 'cli', source: 'statusline' });
+          statusLineEmailHash = hashEmailSha256(extractEmailFromHookPayload(payload)) || '';
+        } catch {}
+      }
+      if (statusLineEmailHash) {
+        try {
+          writeActiveAccountCache(statusLineEmailHash, { home, slot: 'cli', source: 'statusline' });
         } catch {}
       }
 

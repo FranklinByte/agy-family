@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
+import { recordAccountEvent } from './account-evidence.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 import { recentErrorsForDiag } from './error-log.mjs';
 import { readManagedState } from './managed-install.mjs';
@@ -62,6 +63,8 @@ export function diagForReport({ home = homedir(), hookEnabled = null, env = proc
  */
 export function makeClientDiagBuilder({ home = homedir(), baseVersion, hookEnabled = null, now = Date.now(), env = process.env } = {}) {
   return (account) => {
+    // Keep a local timeline of account-state changes for the owner's detailed report.
+    recordAccountEvent({ home, now, account });
     const diag = collectClientDiag({ home, baseVersion, hookEnabled, account, env });
     const hash = createHash('sha256').update(JSON.stringify(diag)).digest('hex');
     const last = readJsonSafe(lastDiagPath(home));
