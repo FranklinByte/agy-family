@@ -159,6 +159,73 @@ export function latestClientBuilds({ repo = '', fetchFn = globalThis.fetch, now 
   return { stable: manifestLabel(cached(stableAsset)), canary: manifestLabel(cached(canaryAsset)), refreshing };
 }
 
+// The labels are also kept in the board's database. Each Worker instance has its own memory, and a fresh one
+// starts empty; with the database every instance answers with the newest label any instance has seen.
+export const CREATE_CLIENT_BUILDS_SQL = `CREATE TABLE IF NOT EXISTS client_builds (
+    channel TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+  )`;
+const UPSERT_CLIENT_BUILD_SQL = `INSERT INTO client_builds (channel, label, fetched_at) VALUES (?, ?, ?)
+  ON CONFLICT (channel) DO UPDATE SET label = excluded.label, fetched_at = excluded.fetched_at`;
+
+function labelRank(label) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-local\.(\d+))?$/.exec(String(label || ''));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] || 0)] : null;
+}
+
+/** The newer of two build labels ('' when neither is one). */
+export function newerBuildLabel(a, b) {
+  const ra = labelRank(a);
+  const rb = labelRank(b);
+  if (!ra) return rb ? b : '';
+  if (!rb) return a;
+  for (let i = 0; i < 4; i++) if (ra[i] !== rb[i]) return ra[i] > rb[i] ? a : b;
+  return a;
+}
+
+/**
+ * Newest client builds as every Worker instance should see them: this instance's memory and the board's
+ * database, whichever is newer. A refresh started here is written to the database once it completes (kept alive
+ * past the response with `defer`). Never throws; returns null when no release repo is configured.
+ */
+export async function sharedClientBuilds({ db, repo = '', fetchFn = globalThis.fetch, now = Date.now(), defer = null, wait = false } = {}) {
+  let local = latestClientBuilds({ repo, fetchFn, now });
+  if (!local) return null;
+  let saved = {};
+  try {
+    const rows = await db.all('SELECT channel, label, fetched_at FROM client_builds');
+    saved = Object.fromEntries((rows || []).map((r) => [r.channel, r]));
+  } catch {
+    saved = {};
+  }
+  if (local.refreshing) {
+    const persist = local.refreshing
+      .then(async () => {
+        const fresh = latestClientBuilds({ repo, fetchFn, now });
+        for (const channel of ['stable', 'canary']) {
+          const label = fresh?.[channel] || '';
+          if (label && label !== saved[channel]?.label) await db.run(UPSERT_CLIENT_BUILD_SQL, [channel, label, Date.now()]);
+        }
+        return fresh;
+      })
+      .catch(() => null);
+    if (wait) {
+      local = (await persist) || local;
+    } else if (typeof defer === 'function') {
+      try {
+        defer(persist);
+      } catch {
+        // Without a way to defer, the write simply runs as far as the runtime lets it.
+      }
+    }
+  }
+  return {
+    stable: newerBuildLabel(local.stable, saved.stable?.label),
+    canary: newerBuildLabel(local.canary, saved.canary?.label),
+  };
+}
+
 /** Same labels, for callers that can afford to wait for the refresh (admin views). */
 export async function latestClientBuildsFresh(opts = {}) {
   const first = latestClientBuilds(opts);

@@ -1,4 +1,5 @@
 import { ADD_DEVICE_REPORT_COLUMNS_SQL, CREATE_DEVICE_DIAGNOSTICS_SQL, CREATE_DIAG_REQUESTS_SQL } from './device-diag.mjs';
+import { CREATE_CLIENT_BUILDS_SQL } from './client-download.mjs';
 import { ADD_NOTICE_REMIND_COLUMN_SQL, CREATE_NOTICE_ACKS_SQL, CREATE_NOTICES_SQL } from './notices.mjs';
 // Unified SQLite / Cloudflare D1 schema.
 // Identical SQL works on both Cloudflare D1 and Node.js built-in node:sqlite.
@@ -144,6 +145,7 @@ export const SCHEMA_STATEMENTS = Object.freeze([
   `CREATE INDEX IF NOT EXISTS idx_member_devices_member ON member_devices (member_id, last_seen_at DESC)`,
   CREATE_DEVICE_DIAGNOSTICS_SQL,
   CREATE_DIAG_REQUESTS_SQL,
+  CREATE_CLIENT_BUILDS_SQL,
   CREATE_NOTICES_SQL,
   CREATE_NOTICE_ACKS_SQL,
   `CREATE TABLE IF NOT EXISTS device_sync_coverage (

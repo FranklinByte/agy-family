@@ -17,7 +17,7 @@ import { handleAdminRoute } from './routes/admin.mjs';
 import { createAuthHelpers, handleAuthRoute } from './routes/auth.mjs';
 import { handleSyncRoute } from './routes/sync.mjs';
 import { checkLatestRelease } from './release-check.mjs';
-import { handleClientDownloadRoute, latestClientBuilds } from './client-download.mjs';
+import { handleClientDownloadRoute, sharedClientBuilds } from './client-download.mjs';
 import { ackNotices, listNotices, loadNoticeSummary } from './notices.mjs';
 import { ensureSchema } from './schema.mjs';
 import {
@@ -176,7 +176,7 @@ export function createApp({
         const payload = { ...board, serverVersion, viewer: access.viewer };
         try {
           // Newest stable client build, so the page can mark devices that are behind. Cached; never waits.
-          const builds = latestClientBuilds({ repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
+          const builds = await sharedClientBuilds({ db, repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
           if (builds) payload.clientBuilds = { stable: builds.stable };
         } catch {
           // Optional.

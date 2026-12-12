@@ -311,3 +311,38 @@ test('clients learn about a new build from their regular requests', async () => 
   assert.ok(Date.now() - started < 1000, 'the probe did not wait for the upstream fetch');
   release?.();
 });
+
+test('every board instance tells clients about the newest build, even a freshly started one', async () => {
+  const { sharedClientBuilds } = await import('../packages/server-core/src/client-download.mjs');
+  const { ensureSchema } = await import('../packages/server-core/src/schema.mjs');
+  const REPO = 'owner/family-client';
+  const db = createSqliteAdapter(':memory:');
+  await ensureSchema(db);
+  const t0 = Date.UTC(2026, 11, 13, 12, 0, 0);
+
+  // Instance A reaches GitHub and learns about 1.0.5; its refresh is written to the shared database.
+  const instanceA = async (url) => new Response(String(url).includes('canary') ? '{"name":"agy-family","version":"1.0.6"}' : '{"name":"agy-family","version":"1.0.5"}', { status: 200 });
+  const deferred = [];
+  const first = await sharedClientBuilds({ db, repo: REPO, fetchFn: instanceA, now: t0, defer: (p) => deferred.push(p) });
+  assert.deepEqual(first, { stable: '', canary: '' }, 'a cold instance with an empty database knows nothing yet');
+  await Promise.all(deferred);
+
+  // Instance B has just started (empty memory, GitHub slow): it answers from the database at once.
+  let release;
+  const instanceB = () => new Promise((resolve) => { release = () => resolve(new Response('{}', { status: 200 })); });
+  const started = Date.now();
+  assert.deepEqual(await sharedClientBuilds({ db, repo: REPO, fetchFn: instanceB, now: t0 + 1000 }), { stable: '1.0.5', canary: '1.0.6' });
+  assert.ok(Date.now() - started < 1000);
+  release?.();
+
+  // An instance whose memory is older than the database never answers with the older label.
+  const stale = async (url) => new Response(String(url).includes('canary') ? '{"name":"agy-family","version":"1.0.4"}' : '{"name":"agy-family","version":"1.0.4"}', { status: 200 });
+  await (await import('../packages/server-core/src/client-download.mjs')).latestClientBuilds({ repo: REPO, fetchFn: stale, now: t0 }).refreshing;
+  assert.deepEqual(await sharedClientBuilds({ db, repo: REPO, fetchFn: stale, now: t0 + 2000 }), { stable: '1.0.5', canary: '1.0.6' });
+
+  // The owner's view waits for the refresh, so it is current on the first open.
+  const db2 = createSqliteAdapter(':memory:');
+  await ensureSchema(db2);
+  const fresh = async () => new Response('{"name":"agy-family","version":"1.0.7"}', { status: 200 });
+  assert.deepEqual(await sharedClientBuilds({ db: db2, repo: REPO, fetchFn: fresh, now: t0, wait: true }), { stable: '1.0.7', canary: '1.0.7' });
+});

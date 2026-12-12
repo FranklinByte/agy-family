@@ -2,7 +2,7 @@
 // member has not confirmed, and the labels of the newest client builds. Both are best-effort extras — a failure
 // here must never break or slow down a status check or a sync.
 
-import { latestClientBuilds } from './client-download.mjs';
+import { sharedClientBuilds } from './client-download.mjs';
 import { DIAG_REQUEST_MAX_AGE_MS } from './device-diag.mjs';
 import { pendingRemindersForMember } from './notices.mjs';
 
@@ -23,8 +23,8 @@ export async function buildFamilyFeed(db, member, { envDefaults = {}, fetchFn = 
   }
   try {
     // Answers from cache immediately; an expired cache is refreshed after this response has been sent.
-    const build = latestClientBuilds({ repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
-    if (build) feed.build = { stable: build.stable, canary: build.canary };
+    const build = await sharedClientBuilds({ db, repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
+    if (build) feed.build = build;
   } catch {
     // No build hint this time; the client still runs its own periodic check.
   }

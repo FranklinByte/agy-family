@@ -4,7 +4,7 @@ import { deviceVersionReports } from '../version-reports.mjs';
 import { encodeInviteUri } from '../../../core/src/invite.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
-import { latestClientBuildsFresh } from '../client-download.mjs';
+import { sharedClientBuilds } from '../client-download.mjs';
 import { DIAG_REQUEST_MAX_AGE_MS, loadDeviceDiagnostics, sanitizeDeviceDiag, sanitizeDiagReport } from '../device-diag.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
@@ -215,8 +215,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     // Newest client builds, for the device status overview (which devices are behind).
     let clientBuilds = null;
     try {
-      const builds = await latestClientBuildsFresh({ repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
-      if (builds) clientBuilds = { stable: builds.stable, canary: builds.canary };
+      clientBuilds = await sharedClientBuilds({ db, repo: envDefaults.clientReleaseRepo, fetchFn, now, defer, wait: true });
     } catch {
       clientBuilds = null;
     }
