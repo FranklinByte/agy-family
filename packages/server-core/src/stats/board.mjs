@@ -572,7 +572,7 @@ export async function buildBoardPayload(
       poolUsedPct: effectivePoolUsedPct,
       quotaUsedPct: effectiveQuotaUsedPct,
       quotaStatus: effectiveQuotaStatus,
-      // The owner: usage is shown, but the page draws no limit, colour or "over" mark for it.
+      // The owner: usage is shown, but the page draws no colour or "over" mark for it.
       quotaImmune,
       quotaProvisional: Boolean(subMember?.provisional),
       limitingQuotaPool: subMember ? subMember.limitingPool : null,

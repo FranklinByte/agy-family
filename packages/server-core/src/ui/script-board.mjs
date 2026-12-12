@@ -337,6 +337,21 @@ function describeIntegrityEvent(ev) {
   };
 }
 
+// How the owner's row describes itself. It must not read as a privilege: the owner usually has no share at all
+// and only uses the account to test and look after the board.
+function ownerShareLabel(quotaPct) {
+  if (Number(quotaPct) === 0) return lang === 'zh' ? '主号 · 未分配额度' : 'Owner · no share';
+  return lang === 'zh' ? '主号 · 份额 ' + quotaPct + '%' : 'Owner · ' + quotaPct + '% share';
+}
+function ownerShareNote(quotaPct) {
+  if (Number(quotaPct) === 0) {
+    return lang === 'zh'
+      ? '主号没有分配额度；这里的用量是测试和维护看板时产生的，只作展示。'
+      : 'The owner has no share; this usage comes from testing and maintaining the board and is shown for reference.';
+  }
+  return lang === 'zh' ? '主号的用量只作展示。' : 'The owner usage is shown for reference.';
+}
+
 async function loadMemberDetail(memberId, opts) {
   const silent = Boolean(opts && opts.silent);
   const box = document.getElementById('detail-cell-' + memberId);
@@ -393,7 +408,7 @@ async function loadMemberDetail(memberId, opts) {
           '</div>' +
           '<div class="meter-track"><div class="meter-fill plain" style="width:' + Math.min(100, usedPool) + '%"></div></div>' +
           '<div class="detail-pool-meta mono">' +
-            '<span>' + esc(lang === 'zh' ? '主号 · 不限额' : 'Owner · no limit') + '</span>' +
+            '<span>' + esc(ownerShareLabel(quotaPct)) + '</span>' +
             (cdOwner ? '<span class="detail-pool-reset">' + esc(lang === 'zh' ? cdOwner + ' 后重置' : 'resets ' + cdOwner) + '</span>' : '') +
           '</div>' +
         '</div>';
@@ -949,7 +964,7 @@ function renderMemberRows(d) {
     const qPct = m.quotaPct ?? 100;
     const isZeroQuota = qPct === 0 && !m.isAutoQuota && !immune;
     const qStatus = isLowSample && !isPoolMode && !isSubMode && !isZeroQuota ? 'ok' : rawQStatus;
-    const immuneCapTxt = lang === 'zh' ? '主号 · 不限额' : 'Owner · no limit';
+    const immuneCapTxt = ownerShareLabel(qPct);
     const qUsed = Number(m.quotaUsedPct) || 0;
     const pUsed = Number(m.poolUsedPct) || 0;
     const overDiff = Math.round(Math.max(0, pUsed - qPct) * 10) / 10;
@@ -1136,7 +1151,7 @@ function renderMemberRows(d) {
           : (m.usedUsd > 0 ? (lang === 'zh' ? '占 ' : 'Share ') + fmtPct(m.sharePct, m.usedUsd) : '0%');
       meterLeft = '<span class="meter-pct mono">' + esc(usedLbl) + '</span>';
       meterRight = '<span class="meter-cap mono">' + esc(immuneCapTxt) + '</span>';
-      meterTip = lang === 'zh' ? '主号不受份额限制：用量照常显示，但不标记超额，也不会被锁定' : 'The owner is not held to a share: usage is shown, never marked over or locked';
+      meterTip = ownerShareNote(qPct);
     }
 
     const topMod = m.topModels && m.topModels[0];
@@ -1319,7 +1334,7 @@ function buildQuotaTipHtml(memberId) {
       ? (lang === 'zh' ? '共享池额度明细' : 'Shared Pool Details')
       : (lang === 'zh' ? '家庭份额明细' : 'Family Share Details');
   const capPillTxt = immune
-    ? (lang === 'zh' ? '主号 · 不限额' : 'Owner · no limit')
+    ? ownerShareLabel(qPct)
     : (lang === 'zh' ? '限额 ' : 'Limit ') + qPct + '%' + quotaSuffix;
 
   const renderTipPool = (name, poolObj) => {
@@ -1371,9 +1386,7 @@ function buildQuotaTipHtml(memberId) {
       : (isPoolMode || isSubMode)
         ? (lang === 'zh' ? '已消耗总池 ' + pUsed + '%。' : 'Used ' + pUsed + '% of the pool. ')
         : (lang === 'zh' ? '占全组 ' + (m.sharePct || 0) + '%。' : (m.sharePct || 0) + '% of group usage. ');
-    bodyHtml = '<div class="qtip-summary">' + esc(usedTxt + (lang === 'zh'
-      ? '主号不受份额限制，用量只作展示，不标记超额，也不会被锁定。'
-      : 'The owner is not held to a share: shown for reference, never marked over or locked.')) + '</div>';
+    bodyHtml = '<div class="qtip-summary">' + esc(usedTxt + ownerShareNote(qPct)) + '</div>';
   } else if (isZeroQuota) {
     bodyHtml = '<div class="qtip-summary">' + esc(
       m.quotaStatus === 'over'
