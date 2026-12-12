@@ -221,17 +221,19 @@ export async function updateNotice(db, id, patch, now) {
     pinned: patch.pinned ?? (existing.pinned ? 1 : 0),
     remind: patch.remind ?? ((existing.remind ?? 1) ? 1 : 0),
   };
+  // Only a change of the text counts as an edit (shown as 编辑于 …); pinning, reminders and re-reminding do not.
+  const updatedAt = next.title !== existing.title || next.body !== existing.body ? now : Number(existing.updated_at) || now;
   await db.run('UPDATE notices SET title = ?, body = ?, pinned = ?, remind = ?, updated_at = ? WHERE id = ?', [
     next.title,
     next.body,
     next.pinned,
     next.remind,
-    now,
+    updatedAt,
     id,
   ]);
   // "Remind everyone again": forget who confirmed it, so the edited notice is shown to all members once more.
   if (patch.remindAgain) await db.run('DELETE FROM notice_acks WHERE notice_id = ?', [id]);
-  return { notice: toNotice({ ...existing, ...next, updated_at: now }) };
+  return { notice: toNotice({ ...existing, ...next, updated_at: updatedAt }) };
 }
 
 export async function deleteNotice(db, id) {
