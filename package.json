@@ -43,7 +43,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test --test-force-exit --test-timeout=60000 test/*.test.mjs",
     "postinstall": "node packages/cli/bin/postinstall.mjs",
     "serve": "node packages/server-node/src/server.mjs",
     "cli": "node packages/cli/bin/agy-family.mjs",

@@ -17,10 +17,15 @@ import { makeStepMetadata } from './fixtures/usage.mjs';
 
 const runNode = promisify(execFile);
 const cli = fileURLToPath(new URL('../packages/cli/bin/agy-family.mjs', import.meta.url));
-const preload = fileURLToPath(new URL('./fixtures/isolated-cli.mjs', import.meta.url));
+// `--import` takes a module specifier: a bare Windows path (C:\...) is read as a URL with scheme `c:` and rejected,
+// so pass the file URL, which works on every platform.
+const preload = new URL('./fixtures/isolated-cli.mjs', import.meta.url).href;
 function profile(t) {
   const home = mkdtempSync(join(tmpdir(), 'agf-client-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  // Windows keeps a just-closed SQLite file locked for a moment: retry, and never fail a test over a temp folder.
+  t.after(() => {
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  });
   mkdirSync(clientConfigDir(home), { recursive: true });
   return home;
 }
