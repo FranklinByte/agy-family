@@ -1,0 +1,28 @@
+{
+  "name": "agy-family",
+  "main": "packages/worker/src/index.mjs",
+  "compatibility_date": "2025-05-01",
+  "observability": {
+    "enabled": true
+  },
+  // Periodic proactive offline-member check (every 6 hours, included in Cloudflare Workers free tier)
+  "triggers": {
+    "crons": ["0 */6 * * *"]
+  },
+  // Leaving database_id empty lets the "Deploy to Cloudflare" button
+  // automatically provision a brand-new D1 database in your Cloudflare account.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agy-family-db",
+      "database_id": "dcd11654-829c-46dc-87cf-80fe65c5b3fb",
+      "migrations_dir": "packages/worker/migrations"
+    }
+  ],
+  "vars": {
+    "BOARD_TITLE": "Antigravity 家庭组",
+    "DEFAULT_DAILY_CAP_USD": "10",
+    "DEFAULT_WEEKLY_CAP_USD": "50",
+    "DEFAULT_CYCLE_CAP_USD": "150"
+  }
+}
