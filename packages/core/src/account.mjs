@@ -260,17 +260,21 @@ export function defaultDesktopAppStoragePaths({
   return [join(xdg, 'Antigravity', 'app_storage.json')];
 }
 
+// Antigravity 2.x ships the IDE as a separate app with its own user-data directory (`Antigravity IDE`);
+// the 1.x VS Code fork kept its state under `Antigravity`. Check the standalone IDE first.
+const IDE_USER_DATA_DIR_NAMES = ['Antigravity IDE', 'Antigravity'];
+
 export function defaultIdeStateDbPaths({ home = homedir(), platform = process.platform, env = process.env } = {}) {
   const useEnvDirs = home === homedir() || env !== process.env;
+  let base;
   if (platform === 'darwin') {
-    return [join(home, 'Library', 'Application Support', 'Antigravity', 'User', 'globalStorage', 'state.vscdb')];
+    base = join(home, 'Library', 'Application Support');
+  } else if (platform === 'win32') {
+    base = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
+  } else {
+    base = (useEnvDirs && env.XDG_CONFIG_HOME) || join(home, '.config');
   }
-  if (platform === 'win32') {
-    const appData = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
-    return [join(appData, 'Antigravity', 'User', 'globalStorage', 'state.vscdb')];
-  }
-  const xdg = (useEnvDirs && env.XDG_CONFIG_HOME) || join(home, '.config');
-  return [join(xdg, 'Antigravity', 'User', 'globalStorage', 'state.vscdb')];
+  return IDE_USER_DATA_DIR_NAMES.map((dir) => join(base, dir, 'User', 'globalStorage', 'state.vscdb'));
 }
 
 function safeMtimeMs(filePath) {
@@ -387,18 +391,45 @@ export function inspectHostedRootAuth(conversationsDir) {
   return { kind: 'unverified', authType, emailHash: null };
 }
 
-async function readEmailFromIdeStateDb(dbPath, sqlJsModule = null) {
+const IDE_STATE_AUTH_STATUS_KEY = 'antigravityAuthStatus';
+const IDE_STATE_EXTENSION_STORAGE_KEY = 'google.google-antigravity';
+
+function parseIdeStateJson(value) {
+  if (value === null || value === undefined) return null;
+  try {
+    const text = typeof value === 'string' ? value : Buffer.from(value).toString('utf8');
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the signed-in email from an Antigravity IDE `state.vscdb` (`ItemTable`), given a `readValue(key)` accessor.
+ * - 1.x VS Code fork: `antigravityAuthStatus` -> `{ email }`.
+ * - 2.x standalone IDE: the extension's global state (`google.google-antigravity`) holds the same
+ *   `agy.onboarding.lastLoginUsername` record the Desktop App keeps in `app_storage.json`, nested under `antigravity-storage`.
+ */
+export function extractEmailFromIdeStateValues(readValue) {
+  const authStatus = parseIdeStateJson(readValue(IDE_STATE_AUTH_STATUS_KEY));
+  const legacyEmail = normalizeEmail(authStatus?.email || authStatus?.account?.email || '');
+  if (legacyEmail) return legacyEmail;
+
+  const storage = parseIdeStateJson(readValue(IDE_STATE_EXTENSION_STORAGE_KEY))?.['antigravity-storage'];
+  if (!storage || typeof storage !== 'object') return '';
+  return normalizeEmail(storage['agy.onboarding.lastLoginUsername'] || storage['agy.auth.email'] || '');
+}
+
+export async function readEmailFromIdeStateDb(dbPath, sqlJsModule = null) {
   if (!dbPath || !existsSync(dbPath)) return '';
   try {
     const { DatabaseSync } = await loadSqliteAsync();
     const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1500 });
     try {
-      const row = db.prepare("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'").get();
-      if (row?.value) {
-        const parsed = JSON.parse(String(row.value));
-        const email = normalizeEmail(parsed?.email || parsed?.account?.email || '');
-        if (email) return email;
-      }
+      const stmt = db.prepare('SELECT value FROM ItemTable WHERE key = ?');
+      const email = extractEmailFromIdeStateValues((key) => stmt.get(key)?.value);
+      if (email) return email;
     } finally {
       try {
         db.close();
@@ -413,12 +444,11 @@ async function readEmailFromIdeStateDb(dbPath, sqlJsModule = null) {
     try {
       const bytes = readFileSync(dbPath);
       db = new sqlJsModule.Database(bytes);
-      const res = db.exec("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'");
-      const val = res?.[0]?.values?.[0]?.[0];
-      if (val) {
-        const parsed = JSON.parse(String(val));
-        return normalizeEmail(parsed?.email || parsed?.account?.email || '');
-      }
+      return extractEmailFromIdeStateValues((key) => {
+        // Keys are module constants (never user input), so inlining them is safe for sql.js `exec`.
+        const res = db.exec(`SELECT value FROM ItemTable WHERE key = '${key}'`);
+        return res?.[0]?.values?.[0]?.[0];
+      });
     } catch {
       return '';
     } finally {
@@ -448,40 +478,40 @@ export async function detectLocalActiveAccountHash({
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
   const explicitHint = normalizeSha256Hex(hintEmailHash) || hashEmailSha256(hintEmail) || '';
 
-  let ideHash = '';
-  let ideSource = '';
-  let ideMtimeMs = 0;
+  // GUI surfaces. Antigravity 2.x ships the Desktop App and the IDE as separate apps, each keeping its own
+  // sign-in record, so one may still hold another Google account while the member works in the other.
+  const guiSurfaces = [];
 
   // 1. Antigravity 2.0 Desktop App (`app_storage.json` -> `agy.onboarding.lastLoginUsername`) — directly readable by unified CLI!
   for (const appStoragePath of defaultDesktopAppStoragePaths({ home, platform, env })) {
     const res = readEmailFromDesktopAppStorage(appStoragePath);
     const h = hashEmailSha256(res.email) || '';
     if (h) {
-      ideHash = h;
-      ideSource = 'desktop-app-storage';
-      ideMtimeMs = res.mtimeMs;
+      guiSurfaces.push({ hash: h, source: 'desktop-app-storage', mtimeMs: res.mtimeMs });
       break;
     }
   }
 
-  // 2. Fallback for Antigravity 1.x VS Code fork (`state.vscdb`)
-  if (!ideHash && ideStateDbPath) {
-    ideHash = hashEmailSha256(await readEmailFromIdeStateDb(ideStateDbPath, sqlJsModule)) || '';
-    if (ideHash) {
-      ideSource = 'ide-state';
-      ideMtimeMs = safeMtimeMs(ideStateDbPath);
+  // 2. Antigravity IDE (`state.vscdb`): standalone 2.x IDE first, then the 1.x VS Code fork.
+  const ideStateDbCandidates = [
+    ...(ideStateDbPath ? [ideStateDbPath] : []),
+    ...defaultIdeStateDbPaths({ home, platform, env }),
+  ];
+  for (const candidate of ideStateDbCandidates) {
+    const h = hashEmailSha256(await readEmailFromIdeStateDb(candidate, sqlJsModule)) || '';
+    if (h) {
+      guiSurfaces.push({ hash: h, source: 'ide-state', mtimeMs: safeMtimeMs(candidate) });
+      break;
     }
   }
-  if (!ideHash) {
-    for (const candidate of defaultIdeStateDbPaths({ home, platform, env })) {
-      ideHash = hashEmailSha256(await readEmailFromIdeStateDb(candidate, sqlJsModule)) || '';
-      if (ideHash) {
-        ideSource = 'ide-state';
-        ideMtimeMs = safeMtimeMs(candidate);
-        break;
-      }
-    }
-  }
+
+  // Both GUI apps report under the same `desktop` usage source, so when they disagree prefer the one signed
+  // into the bound family email (same rule as the CLI-vs-IDE case below); otherwise keep Desktop App first.
+  const guiSurface =
+    (cleanExpected && guiSurfaces.find((surface) => surface.hash === cleanExpected)) || guiSurfaces[0] || null;
+  const ideHash = guiSurface?.hash || '';
+  const ideSource = guiSurface?.source || '';
+  const ideMtimeMs = guiSurface?.mtimeMs || 0;
 
   const cliInfo = readEmailFromCliTokenFile(home);
   let cliHash = hashEmailSha256(cliInfo.email) || '';

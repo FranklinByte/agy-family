@@ -11,9 +11,9 @@ import {
   hashEmailSha256,
   maskEmailHint,
   normalizeEmail,
+  readEmailFromIdeStateDb,
 } from '../../core/src/account.mjs';
 import { readMasterConfig } from '../../core/src/quota.mjs';
-import { loadSqliteAsync } from '../../core/src/quiet-sqlite-warning.mjs';
 
 function decodeJwtEmail(jwt) {
   if (typeof jwt !== 'string' || !jwt.includes('.')) return '';
@@ -71,26 +71,8 @@ function readDesktopAppStorageEmail({ home, platform, env }) {
 
 async function readDesktopStateDbEmail({ home, platform, env }) {
   for (const dbPath of defaultIdeStateDbPaths({ home, platform, env })) {
-    if (!dbPath || !existsSync(dbPath)) continue;
-    let db;
-    try {
-      const { DatabaseSync } = await loadSqliteAsync();
-      db = new DatabaseSync(dbPath, { readOnly: true });
-      const row = db.prepare("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'").get();
-      if (row?.value) {
-        const parsed = JSON.parse(String(row.value));
-        const email = normalizeEmail(parsed?.email || parsed?.account?.email || '');
-        if (email) return email;
-      }
-    } catch {
-      // Ignore locked or unavailable state DB.
-    } finally {
-      try {
-        db?.close();
-      } catch {
-        // Ignore close errors.
-      }
-    }
+    const email = await readEmailFromIdeStateDb(dbPath);
+    if (email) return email;
   }
   return '';
 }

@@ -18,6 +18,7 @@ import {
   decodeInviteInput,
   defaultConversationRoots,
   defaultDesktopAppStoragePaths,
+  defaultIdeStateDbPaths,
   deriveAnonymousDeviceId,
   detectLocalActiveAccountHash,
   encodeInviteUri,
@@ -43,6 +44,7 @@ import {
   parseStepUsageMetadata,
   probeLiveQuotaViaAgyCli,
   readAntigravitySystemCredentialSecret,
+  readEmailFromIdeStateDb,
   readLocalActiveEmailHint,
   readLocalAntigravityCredential,
   readSavedFamilyQuotaCredential,
@@ -2279,4 +2281,98 @@ test('detectLocalActiveAccountHash & readLocalActiveEmailHint fall back to Windo
   });
   assert.equal(darwinRes.emailHash, null);
   assert.equal(darwinRes.source, 'none');
+});
+
+test('detectLocalActiveAccountHash reads the standalone Antigravity IDE 2.x sign-in record and prefers the GUI surface on the bound account', async (t) => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'agy-ide2-'));
+  t.after(() => rmSync(fakeHome, { recursive: true, force: true }));
+
+  const familyHash = hashEmailSha256('ide.family@gmail.com');
+  const otherHash = hashEmailSha256('personal@gmail.com');
+  const platform = 'darwin';
+  const env = {};
+  const now = Date.UTC(2026, 11, 12, 10, 0, 0);
+  const detect = (opts = {}) => detectLocalActiveAccountHash({ home: fakeHome, platform, env, now, ...opts });
+
+  // The standalone 2.x IDE keeps its own user-data dir; it is checked before the 1.x VS Code fork's dir.
+  const stateDbTail = ['User', 'globalStorage', 'state.vscdb'];
+  const [ideDbPath, legacyDbPath] = defaultIdeStateDbPaths({ home: fakeHome, platform, env });
+  assert.equal(ideDbPath, join(fakeHome, 'Library', 'Application Support', 'Antigravity IDE', ...stateDbTail));
+  assert.equal(legacyDbPath, join(fakeHome, 'Library', 'Application Support', 'Antigravity', ...stateDbTail));
+  const roaming = join(fakeHome, 'Roaming');
+  assert.deepEqual(defaultIdeStateDbPaths({ home: fakeHome, platform: 'win32', env: { APPDATA: roaming } }), [
+    join(roaming, 'Antigravity IDE', ...stateDbTail),
+    join(roaming, 'Antigravity', ...stateDbTail),
+  ]);
+  const xdg = join(fakeHome, 'xdg');
+  assert.deepEqual(defaultIdeStateDbPaths({ home: fakeHome, platform: 'linux', env: { XDG_CONFIG_HOME: xdg } }), [
+    join(xdg, 'Antigravity IDE', ...stateDbTail),
+    join(xdg, 'Antigravity', ...stateDbTail),
+  ]);
+
+  const writeIdeState = (dbPath, rows) => {
+    mkdirSync(join(dbPath, '..'), { recursive: true });
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value BLOB)');
+    const ins = db.prepare('INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)');
+    for (const [key, value] of Object.entries(rows)) ins.run(key, value);
+    db.close();
+  };
+  const ideExtensionState = (email) =>
+    JSON.stringify({
+      'antigravity.lastInstalledReleaseBaseUrl': 'https://example.invalid/releases',
+      'antigravity-storage': { 'agy.onboarding.lastLoginUsername': email, 'agy.onboarding.lastLoginIsGcpTos': false },
+      'antigravity.accountTelemetryEnabled': false,
+    });
+  const writeDesktopAppStorage = (email) => {
+    const appStorageFile = defaultDesktopAppStoragePaths({ home: fakeHome, platform, env })[0];
+    mkdirSync(join(appStorageFile, '..'), { recursive: true });
+    writeFileSync(appStorageFile, JSON.stringify({ 'agy.onboarding.lastLoginUsername': email }), 'utf8');
+  };
+
+  // 1. IDE-only machine: the 2.x extension state (stored as a BLOB here) is the only sign-in record.
+  writeIdeState(ideDbPath, { 'google.google-antigravity': Buffer.from(ideExtensionState('IDE.Family@Gmail.com'), 'utf8') });
+  assert.equal(await readEmailFromIdeStateDb(ideDbPath), 'ide.family@gmail.com');
+  const ideOnly = await detect({ expectedEmailHash: familyHash });
+  assert.equal(ideOnly.emailHash, familyHash);
+  assert.equal(ideOnly.source, 'ide-state');
+  assert.equal(ideOnly.bySource.desktop, familyHash);
+
+  // 2. Desktop App still holds another Google account while the member works in the IDE on the family account:
+  //    the bound account wins instead of the whole machine being reported as `mismatch`.
+  writeDesktopAppStorage('personal@gmail.com');
+  const ideOnFamily = await detect({ expectedEmailHash: familyHash });
+  assert.equal(ideOnFamily.emailHash, familyHash);
+  assert.equal(ideOnFamily.source, 'ide-state');
+  assert.equal(ideOnFamily.bySource.desktop, familyHash);
+
+  // 3. Without a binding to compare against, the Desktop App keeps its previous priority.
+  const unbound = await detect();
+  assert.equal(unbound.emailHash, otherHash);
+  assert.equal(unbound.source, 'desktop-app-storage');
+
+  // 4. Neither GUI surface is on the bound account: still a mismatch.
+  writeIdeState(ideDbPath, { 'google.google-antigravity': ideExtensionState('someone.else@gmail.com') });
+  const neither = await detect({ expectedEmailHash: familyHash });
+  assert.equal(neither.emailHash, otherHash);
+  assert.equal(neither.source, 'desktop-app-storage');
+
+  // 5. Desktop App on the family account, IDE on another one: Desktop App is reported.
+  writeDesktopAppStorage('ide.family@gmail.com');
+  const desktopOnFamily = await detect({ expectedEmailHash: familyHash });
+  assert.equal(desktopOnFamily.emailHash, familyHash);
+  assert.equal(desktopOnFamily.source, 'desktop-app-storage');
+
+  // 6. The 1.x VS Code fork's `antigravityAuthStatus` record is still read from the legacy dir.
+  rmSync(join(ideDbPath, '..', '..', '..'), { recursive: true, force: true });
+  rmSync(defaultDesktopAppStoragePaths({ home: fakeHome, platform, env })[0], { force: true });
+  writeIdeState(legacyDbPath, { antigravityAuthStatus: JSON.stringify({ email: 'IDE.Family@Gmail.com' }) });
+  const legacy = await detect({ expectedEmailHash: familyHash });
+  assert.equal(legacy.emailHash, familyHash);
+  assert.equal(legacy.source, 'ide-state');
+
+  // 7. Unrelated or malformed extension state never yields an account.
+  writeIdeState(legacyDbPath, { antigravityAuthStatus: 'not-json', 'google.google-antigravity': JSON.stringify({ other: 1 }) });
+  assert.equal(await readEmailFromIdeStateDb(legacyDbPath), '');
+  assert.equal((await detect({ expectedEmailHash: familyHash })).source, 'none');
 });
