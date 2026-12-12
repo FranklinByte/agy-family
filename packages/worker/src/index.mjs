@@ -78,7 +78,7 @@ function extractEnvDefaults(env = {}) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const db = createD1Adapter(env.DB);
     await ensureMigratedOnce(env.DB, db);
 
@@ -89,6 +89,7 @@ export default {
       envDefaults: extractEnvDefaults(env),
       runtime: 'cloudflare-workers',
       autoMigrate: false,
+      defer: ctx && typeof ctx.waitUntil === 'function' ? (promise) => ctx.waitUntil(promise) : null,
     });
     return app(request);
   },

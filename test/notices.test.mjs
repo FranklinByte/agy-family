@@ -246,20 +246,41 @@ test('clients learn about a new build from their regular requests', async () => 
     return new Response('{}', { status: 200 });
   };
 
-  assert.equal(await latestClientBuilds({ repo: '', fetchFn }), null, 'no release repo, no hint');
+  assert.equal(latestClientBuilds({ repo: '', fetchFn }), null, 'no release repo, no hint');
   const t0 = Date.UTC(2026, 11, 13, 12, 0, 0);
-  assert.deepEqual(await latestClientBuilds({ repo: REPO, fetchFn, now: t0 }), { stable: '0.7.4-local.5', canary: '0.7.4-local.6' });
+  // A member request never waits for GitHub: the first answer is empty and the refresh runs behind it.
+  const deferred = [];
+  const cold = latestClientBuilds({ repo: REPO, fetchFn, now: t0, defer: (p) => deferred.push(p) });
+  assert.deepEqual({ stable: cold.stable, canary: cold.canary }, { stable: '', canary: '' });
+  assert.equal(deferred.length, 1, 'the refresh is handed to the runtime to finish after the response');
+  // A second request during the refresh does not start another one.
+  assert.equal(latestClientBuilds({ repo: REPO, fetchFn, now: t0 + 5 }).refreshing, cold.refreshing);
+  await cold.refreshing;
   assert.equal(calls.length, 2);
-  // Cached per isolate: member requests in the next minutes cost no upstream fetch.
-  await latestClientBuilds({ repo: REPO, fetchFn, now: t0 + 60_000 });
+  const warm = latestClientBuilds({ repo: REPO, fetchFn, now: t0 + 60_000 });
+  assert.deepEqual({ stable: warm.stable, canary: warm.canary }, { stable: '0.7.4-local.5', canary: '0.7.4-local.6' });
+  assert.equal(warm.refreshing, null, 'fresh cache: no upstream fetch at all');
   assert.equal(calls.length, 2);
-  // After the cache expires a newly promoted build shows up.
+  // After the cache expires the old label is still served while a newly promoted build is fetched.
   manifests.stable = '{"name":"agy-family","version":"0.7.4","build":6}';
-  assert.equal((await latestClientBuilds({ repo: REPO, fetchFn, now: t0 + 6 * 60_000 })).stable, '0.7.4-local.6');
+  const expired = latestClientBuilds({ repo: REPO, fetchFn, now: t0 + 6 * 60_000 });
+  assert.equal(expired.stable, '0.7.4-local.5');
+  await expired.refreshing;
+  assert.equal(latestClientBuilds({ repo: REPO, fetchFn, now: t0 + 6 * 60_000 + 1 }).stable, '0.7.4-local.6');
 
-  // Garbage or an unreachable manifest yields an empty label, never an exception.
+  // Garbage or an unreachable manifest yields an empty label, never an exception; a label that was good
+  // before survives a failed refresh.
   const broken = async (url) => (String(url).includes('canary') ? Promise.reject(new Error('down')) : new Response('<html>', { status: 200 }));
-  assert.deepEqual(await latestClientBuilds({ repo: REPO, fetchFn: broken, now: t0 }), { stable: '', canary: '' });
+  const bad = latestClientBuilds({ repo: REPO, fetchFn: broken, now: t0 });
+  await bad.refreshing;
+  const badAfter = latestClientBuilds({ repo: REPO, fetchFn: broken, now: t0 + 1 });
+  assert.deepEqual({ stable: badAfter.stable, canary: badAfter.canary }, { stable: '', canary: '' });
+  let outage = false;
+  const flaky = async (url) => (outage ? new Response('gateway', { status: 502 }) : fetchFn(url));
+  await latestClientBuilds({ repo: REPO, fetchFn: flaky, now: t0 }).refreshing;
+  outage = true;
+  await latestClientBuilds({ repo: REPO, fetchFn: flaky, now: t0 + 6 * 60_000 }).refreshing;
+  assert.equal(latestClientBuilds({ repo: REPO, fetchFn: flaky, now: t0 + 6 * 60_000 + 1 }).stable, '0.7.4-local.6');
 
   // The hint rides on the member status probe.
   const { req } = makeApp({ envDefaults: { clientReleaseRepo: REPO }, fetchFn });
@@ -267,4 +288,16 @@ test('clients learn about a new build from their regular requests', async () => 
   const status = await (await req('/api/member/status', { headers: { Authorization: `Bearer ${member.token}` } })).json();
   assert.equal(status.ok, true);
   assert.deepEqual(status.family.build, { stable: '0.7.4-local.6', canary: '0.7.4-local.6' });
+
+  // And it never slows the probe down: with GitHub hanging, the answer still comes back at once.
+  let release;
+  const hanging = (url) => (String(url).includes('github.com') ? new Promise((resolve) => { release = () => resolve(new Response('{}', { status: 200 })); }) : fetchFn(url));
+  const slow = makeApp({ envDefaults: { clientReleaseRepo: REPO }, fetchFn: hanging });
+  const m2 = await (await slow.req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { name: 'Dave' } })).json();
+  const started = Date.now();
+  const probe = await (await slow.req('/api/member/status', { headers: { Authorization: `Bearer ${m2.token}` } })).json();
+  assert.equal(probe.ok, true);
+  assert.deepEqual(probe.family.build, { stable: '', canary: '' });
+  assert.ok(Date.now() - started < 1000, 'the probe did not wait for the upstream fetch');
+  release?.();
 });

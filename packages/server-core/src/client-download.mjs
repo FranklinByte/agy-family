@@ -12,8 +12,9 @@ const VERSIONED_TTL_MS = 60 * 60_000;
 const ERROR_TTL_MS = 60_000;
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 20_000;
-// The build hint rides on member requests, so it must never hold one up for long.
-const HINT_FETCH_TIMEOUT_MS = 1_500;
+// The build hint is refreshed behind member requests, never in front of them.
+const HINT_FETCH_TIMEOUT_MS = 4_000;
+const REFRESH_ABANDON_MS = 10_000;
 const LABEL_PARTS_RE = /^\d+\.\d+\.\d+$/;
 
 const cacheByFetchFn = new WeakMap();
@@ -69,7 +70,7 @@ function plainRes(status, message) {
 }
 
 /** Fetch one relayed asset through the per-isolate cache (latest: 5 min, versioned: 1 h, errors: 1 min). */
-async function loadAsset({ fetchFn, asset, now, timeoutMs = FETCH_TIMEOUT_MS }) {
+async function loadAsset({ fetchFn, asset, now, timeoutMs = FETCH_TIMEOUT_MS, keepStaleOnError = false }) {
   let cache = cacheByFetchFn.get(fetchFn);
   if (!cache) {
     cache = new Map();
@@ -83,7 +84,12 @@ async function loadAsset({ fetchFn, asset, now, timeoutMs = FETCH_TIMEOUT_MS }) 
     } catch {
       fetched = { status: 502, body: null };
     }
-    entry = { ...fetched, expiresAt: now + (fetched.status === 200 ? asset.ttlMs : ERROR_TTL_MS) };
+    if (fetched.status !== 200 && keepStaleOnError && entry?.status === 200) {
+      // A failed background refresh must not erase a label that was good a few minutes ago; try again soon.
+      entry = { ...entry, expiresAt: now + ERROR_TTL_MS };
+    } else {
+      entry = { ...fetched, expiresAt: now + (fetched.status === 200 ? asset.ttlMs : ERROR_TTL_MS) };
+    }
     cache.set(asset.url, entry);
   }
   return entry;
@@ -102,20 +108,53 @@ function manifestLabel(entry) {
   }
 }
 
+const refreshInFlight = new WeakMap();
+
 /**
  * Labels of the newest published client builds, e.g. `{ stable: '0.7.4-local.5', canary: '0.7.4-local.6' }`.
  * Sent to clients with their regular requests so an upgrade starts minutes after a release instead of waiting
- * for the client's own periodic check. Never throws; an unreachable manifest yields an empty label.
+ * for the client's own periodic check.
+ *
+ * Member requests must never wait for GitHub (the status probe has a budget of under two seconds), so this
+ * answers at once from whatever the isolate has cached — possibly a few minutes old, or empty right after a
+ * cold start — and refreshes expired entries in the background. `defer` keeps that refresh alive after the
+ * response (Workers: `ctx.waitUntil`). The returned `refreshing` promise is for callers that do want to wait.
  */
-export async function latestClientBuilds({ repo = '', fetchFn = globalThis.fetch, now = Date.now() } = {}) {
+export function latestClientBuilds({ repo = '', fetchFn = globalThis.fetch, now = Date.now(), defer = null } = {}) {
   const stableAsset = resolveClientAsset(repo, 'manifest.json');
   const canaryAsset = resolveClientAsset(repo, 'manifest-canary.json');
   if (!stableAsset || !canaryAsset) return null;
-  const [stable, canary] = await Promise.all([
-    loadAsset({ fetchFn, asset: stableAsset, now, timeoutMs: HINT_FETCH_TIMEOUT_MS }).catch(() => null),
-    loadAsset({ fetchFn, asset: canaryAsset, now, timeoutMs: HINT_FETCH_TIMEOUT_MS }).catch(() => null),
-  ]);
-  return { stable: manifestLabel(stable), canary: manifestLabel(canary) };
+  const cache = cacheByFetchFn.get(fetchFn);
+  const cached = (asset) => cache?.get(asset.url) || null;
+  const stale = [stableAsset, canaryAsset].filter((asset) => {
+    const entry = cached(asset);
+    return !entry || now >= entry.expiresAt;
+  });
+  let refreshing = null;
+  if (stale.length) {
+    // One refresh at a time. A refresh that has not finished after a while was probably cut off together with
+    // the request that started it, so it is not allowed to block later ones.
+    const running = refreshInFlight.get(fetchFn);
+    refreshing = running && now - running.startedAt < REFRESH_ABANDON_MS && now >= running.startedAt ? running.promise : null;
+    if (!refreshing) {
+      const marker = { startedAt: now, promise: null };
+      refreshing = Promise.all(
+        stale.map((asset) => loadAsset({ fetchFn, asset, now, timeoutMs: HINT_FETCH_TIMEOUT_MS, keepStaleOnError: true }).catch(() => null)),
+      ).finally(() => {
+        if (refreshInFlight.get(fetchFn) === marker) refreshInFlight.delete(fetchFn);
+      });
+      marker.promise = refreshing;
+      refreshInFlight.set(fetchFn, marker);
+      if (typeof defer === 'function') {
+        try {
+          defer(refreshing);
+        } catch {
+          // Without a way to defer, the refresh simply runs as far as the runtime lets it.
+        }
+      }
+    }
+  }
+  return { stable: manifestLabel(cached(stableAsset)), canary: manifestLabel(cached(canaryAsset)), refreshing };
 }
 
 /**

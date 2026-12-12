@@ -60,7 +60,7 @@ import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 
 export async function handleSyncRoute({ request, path, now, ctx }) {
-  const { db, publicBaseUrl, envDefaults, fetchFn, auth } = ctx;
+  const { db, publicBaseUrl, envDefaults, fetchFn, auth, defer } = ctx;
 
   // Lightweight Member Lock & Quota Status Check (Bearer member token, used by IDE/App/CLI PreInvocation hook)
   if (request.method === 'GET' && path === '/api/member/status') {
@@ -130,7 +130,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         capStatus: capSnap.capStatus,
         capReason: capSnap.capReason,
         lock,
-        family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now }),
+        family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now, defer }),
       },
       200,
       {},
@@ -1219,7 +1219,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         ...capSnap,
       },
       syncIntervalSeconds: clampSyncIntervalSeconds(settings.syncIntervalSeconds),
-      family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now }),
+      family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now, defer }),
       pool: {
         quotaMode: todayBoard.summary.quotaMode,
         poolTotalCredits: todayBoard.summary.poolTotalCredits,

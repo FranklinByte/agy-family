@@ -46,10 +46,12 @@ export function createApp({
   nowFn = () => Date.now(),
   autoMigrate = true,
   authRateLimit = { maxFailures: 5, windowMs: 120_000, lockMs: 60_000 },
+  // Keeps a promise running after the response was sent (Workers: `ctx.waitUntil`). Optional.
+  defer = null,
 } = {}) {
   let migrated = false;
   const auth = createAuthHelpers({ db, adminKey, publicBaseUrl, authRateLimit });
-  const ctx = { db, adminKey, publicBaseUrl, envDefaults, runtime, serverVersion, fetchFn, auth };
+  const ctx = { db, adminKey, publicBaseUrl, envDefaults, runtime, serverVersion, fetchFn, auth, defer };
 
   async function initIfNeeded() {
     if (autoMigrate && !migrated) {
