@@ -165,6 +165,7 @@ async function loadAdmin() {
   }
 
   adminMembersCache = data.members || [];
+  try { renderAdminDeviceHealth(data); } catch {}
   adminPricingTable = data.pricingTable || [];
   adminCustomPricing = (data.settings.customPricing && typeof data.settings.customPricing === 'object') ? { ...data.settings.customPricing } : {};
   adminServerVersion = data.serverVersion || '';

@@ -1133,7 +1133,10 @@ function renderMemberRows(d) {
           ? '<span class="member-email-item" style="color:var(--good)" title="' + esc(verifiedTip) + '">' + verifiedCheckSvg + '<span>' + esc(lang === 'zh' ? '家庭组号已核验' : 'Family acct verified') + '</span></span>'
           : '');
     const curServerVer = d.serverVersion || boardServerVersion || adminServerVersion || '';
-    const clientVerTag = renderClientVersionTag(m.lastClientKind, m.lastClientVersion, curServerVer, { showUnknown: Boolean(m.lastSeenAt) });
+    // Family branch: say whether this member's devices are on the family build; fall back to the plain version tag.
+    let clientVerTag = '';
+    try { clientVerTag = renderClientStateTag(m, d); } catch {}
+    if (!clientVerTag) clientVerTag = renderClientVersionTag(m.lastClientKind, m.lastClientVersion, curServerVer, { showUnknown: Boolean(m.lastSeenAt) });
 
     const fmtDevDate = (ms) => {
       if (!ms || !Number.isFinite(Number(ms))) return '';
@@ -1381,6 +1384,7 @@ function renderBoard(d) {
     syncDisplayedVersion(d.serverVersion);
   }
   try { renderNoticeSummary(d.notices); } catch {}
+  try { renderDeviceHealthBanner(d); } catch {}
   const title = d.boardTitle || 'Antigravity 家庭组';
   document.getElementById('boardTitle').textContent = title;
   document.title = title;

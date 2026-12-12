@@ -4,6 +4,7 @@ import { deviceVersionReports } from '../version-reports.mjs';
 import { encodeInviteUri } from '../../../core/src/invite.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
+import { latestClientBuildsFresh } from '../client-download.mjs';
 import { loadDeviceDiagnostics } from '../device-diag.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
@@ -99,7 +100,7 @@ function sanitizeAdminSettings(settings) {
 export async function handleAdminRoute({ request, url, path, now, ctx }) {
   if (!path.startsWith('/api/admin/')) return null;
 
-  const { db, publicBaseUrl, envDefaults, fetchFn, auth, runtime = 'node', serverVersion = SERVER_VERSION } = ctx;
+  const { db, publicBaseUrl, envDefaults, fetchFn, auth, defer, runtime = 'node', serverVersion = SERVER_VERSION } = ctx;
   const authErr = await auth.requireAdmin(request, now, url);
   if (authErr) return authErr;
 
@@ -193,6 +194,14 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         devices: devicesByMember.get(m.id) || [],
       };
     }));
+    // Newest client builds, for the device status overview (which devices are behind).
+    let clientBuilds = null;
+    try {
+      const builds = await latestClientBuildsFresh({ repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
+      if (builds) clientBuilds = { stable: builds.stable, canary: builds.canary };
+    } catch {
+      clientBuilds = null;
+    }
     const snapshots = await db.all(
       'SELECT id, balance, note, recorded_at FROM credit_snapshots ORDER BY recorded_at DESC LIMIT 20',
     );
@@ -223,6 +232,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       serverVersion,
       pricingTable: buildEffectivePricingTable(settings),
       masterSubscriptionQuota,
+      clientBuilds,
       members,
       maxMembers: MAX_FAMILY_MEMBERS,
       snapshots,

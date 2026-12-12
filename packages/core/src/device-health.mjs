@@ -1,0 +1,86 @@
+// One member device → what, if anything, needs attention (family branch).
+//
+// Used by the board page (its source is inlined into the page script) and by tests, so the function must stay
+// self-contained: no imports and no references to anything outside its own body.
+//
+// device: { version, lastSeenAt, diag?, accountStatus? }   (diag = the device self-check, admin views only)
+// opts:   { stableLabel?, now?, lang? }                     (stableLabel = newest stable build, e.g. 0.7.4-local.6)
+//
+// Returns { state, family, behind, idle, issues: [{ level: 'bad' | 'warn' | 'note', text }] } where state is
+//   'old'    still on the upstream client: the member has to run the install command once
+//   'bad'    on the family build but something is broken (update failing, hook off)
+//   'behind' on an older family build: updates itself the next time Antigravity is used
+//   'warn'   works, with something worth knowing (wrong account signed in, auto-update switched off)
+//   'idle'   not seen for a week: listed, but nobody is nagged about it
+//   'ok'     nothing to do
+
+export function assessClientDevice(device, opts) {
+  const o = opts || {};
+  const zh = o.lang !== 'en';
+  const now = Number(o.now) || Date.now();
+  const version = String((device && device.version) || '').trim();
+  const lastSeenAt = Number(device && device.lastSeenAt) || 0;
+  const diag = (device && device.diag) || null;
+  const parse = (label) => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)-local\.(\d+)$/.exec(String(label || '').trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])] : null;
+  };
+  const mine = parse(version);
+  const stable = parse(o.stableLabel);
+  const family = Boolean(mine);
+  let behind = false;
+  if (mine && stable) {
+    for (let i = 0; i < 4; i++) {
+      if (mine[i] !== stable[i]) {
+        behind = mine[i] < stable[i];
+        break;
+      }
+    }
+  }
+  const idle = Boolean(lastSeenAt) && now - lastSeenAt > 7 * 24 * 3600 * 1000;
+  const issues = [];
+  const add = (level, zhText, enText) => issues.push({ level, text: zh ? zhText : enText });
+
+  if (!family) {
+    add(
+      'bad',
+      '还在用原版客户端' + (version ? '（v' + version + '）' : '') + '，需要运行一次安装命令换成家庭组版本',
+      'Still on the upstream client' + (version ? ' (v' + version + ')' : '') + ': needs the family install command once',
+    );
+  } else if (behind) {
+    add(
+      'warn',
+      '版本落后（最新是 v' + o.stableLabel + '），下次使用反重力时会自动更新',
+      'Behind the newest build (v' + o.stableLabel + '); updates itself on next use',
+    );
+  }
+  if (diag) {
+    if (diag.updErr) {
+      add('bad', '自动更新失败：' + diag.updErr + (diag.pending ? '（待装 v' + diag.pending + '）' : ''), 'Auto-update failing: ' + diag.updErr);
+    }
+    if (diag.hook === false) add('bad', '反重力 hook 未启用，用量不会自动上报', 'Antigravity hook is off: usage is not reported automatically');
+    if (diag.autoUpdate === false) add('warn', '已关闭自动更新', 'Auto-update is switched off');
+    if (diag.managed === false) add('warn', '尚未切换到自管理安装', 'Not yet on the self-managed install');
+    if (diag.acct && diag.acct.status === 'mismatch') {
+      const wrong = (diag.acct.src || []).filter((x) => x && x.m === false).map((x) => x.s);
+      add(
+        'warn',
+        '当前登录的不是绑定的家庭组账号' + (wrong.length ? '（不一致的登录记录：' + wrong.join('、') + '）' : ''),
+        'Signed in to an account other than the bound family one' + (wrong.length ? ' (' + wrong.join(', ') + ')' : ''),
+      );
+    } else if (diag.acct && diag.acct.status === 'unknown') {
+      add('note', '读不到本机登录的账号（用量仍会计入）', 'Cannot read the signed-in account (usage is still counted)');
+    }
+  } else if (device && device.accountStatus === 'mismatch') {
+    add('warn', '账号不匹配（该设备未上报自检信息）', 'Account mismatch (no self-check from this device)');
+  }
+  if (idle) {
+    add('note', '超过 7 天没有联络看板', 'Not seen for over 7 days');
+  } else if (lastSeenAt && now - lastSeenAt > 48 * 3600 * 1000) {
+    add('note', '超过 2 天没有联络看板', 'Not seen for over 2 days');
+  }
+
+  const has = (level) => issues.some((i) => i.level === level);
+  const state = idle ? 'idle' : !family ? 'old' : has('bad') ? 'bad' : behind ? 'behind' : has('warn') ? 'warn' : 'ok';
+  return { state, family, behind, idle, issues };
+}

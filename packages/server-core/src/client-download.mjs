@@ -157,6 +157,14 @@ export function latestClientBuilds({ repo = '', fetchFn = globalThis.fetch, now 
   return { stable: manifestLabel(cached(stableAsset)), canary: manifestLabel(cached(canaryAsset)), refreshing };
 }
 
+/** Same labels, for callers that can afford to wait for the refresh (admin views). */
+export async function latestClientBuildsFresh(opts = {}) {
+  const first = latestClientBuilds(opts);
+  if (!first || !first.refreshing) return first;
+  await first.refreshing.catch(() => null);
+  return latestClientBuilds(opts);
+}
+
 /**
  * Handle `GET /dl/<file>`. Returns null for paths outside `/dl/` so the caller keeps routing.
  * Successful assets are cached per isolate (latest: 5 min, versioned: 1 h) to stay well inside free-tier limits.

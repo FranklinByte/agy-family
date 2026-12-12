@@ -103,6 +103,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
 <main class="shell" id="app">
   <!-- Optional Single-Line Reconciliation Notice -->
   <div class="callout" role="status" id="noticeBanner"></div>
+  <div class="callout" role="status" id="deviceHealthBanner"></div>
   <div class="callout" id="reconcileBanner"></div>
   <div class="callout" role="status" id="coverageBanner"></div>
   <div class="callout" role="status" id="myStatusBanner"></div>
@@ -312,6 +313,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
       <div id="adminContent" class="settings-body" style="display:none">
         <!-- Tab 1: Members -->
         <div class="tab-pane active" id="pane-members">
+          <div id="adminDeviceHealth" class="device-health-box" style="display:none"></div>
           <div class="sec-h" data-i18n="addMember">添加家庭成员</div>
           <div class="row-2">
             <div class="field"><label data-i18n="name">成员姓名 / 昵称</label><input id="newMemberName" placeholder="如：小明" /></div>

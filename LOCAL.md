@@ -29,6 +29,13 @@ else's usage is missing; (2) after the first install, fixing things must not req
   each device reports its build, update health, hook state and whether each local sign-in record matches the
   bound account — no emails, hashes or paths. Stored in table `device_diagnostics`, shown by
   `agy-family devices` (manager) and in `/api/admin/overview` (`devices[].diag`).
+- **Device status on the board** (`packages/core/src/device-health.mjs`, `ui/script-devices.mjs`): next to each
+  member's name the board says whether their devices run the family build (`原版 · 需换新版`, `待自动更新`,
+  `新版`, `未安装客户端`; devices unseen for 7 days are not nagged about). For the owner, 家庭组管理 → 家庭成员
+  opens with a 设备状态 overview (every device, its version and self-check issues) and a 复制提醒文字 button that
+  produces a ready-to-paste reminder naming the members and the install command; a one-line banner on the
+  board points there while any device is still on the upstream client. `/api/board` carries
+  `clientBuilds.stable` and `recentDevices[].clientVersion`; `/api/admin/overview` carries `clientBuilds`.
 - **Unverified-peer safeguard** (`usage-coverage.mjs`, `quota-reconcile.mjs`, `caps-lock.mjs`): a member seen
   syncing from a non-family account during a quota cycle has unknown consumption for that cycle. While such a
   peer exists, other members are auto-locked only at `UNVERIFIED_PEER_LOCK_FACTOR` (2×) of their own quota

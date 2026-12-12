@@ -1,5 +1,6 @@
 // Client i18n dictionary, reactive state, formatters, guide modal, skeleton, and fetchBoard.
 
+import { assessClientDevice } from '../../../core/src/device-health.mjs';
 import { noticeBodyHtml } from './notices.mjs';
 import { renderVersionReports } from './version-recovery.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
@@ -10,6 +11,7 @@ export function renderScriptCore() {
 const safeVersion = ${safeVersion.toString()};
 const renderVersionReports = ${renderVersionReports.toString()};
 const noticeBodyHtml = ${noticeBodyHtml.toString()};
+const assessClientDevice = ${assessClientDevice.toString()};
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-recovery-copy]');
   if (!button) return;

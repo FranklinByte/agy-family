@@ -10,9 +10,11 @@ import { renderBodyMarkup } from './ui/markup.mjs';
 import { SCRIPT_ADMIN } from './ui/script-admin.mjs';
 import { SCRIPT_BOARD } from './ui/script-board.mjs';
 import { SCRIPT_CONTROLS } from './ui/script-controls.mjs';
+import { SCRIPT_DEVICES } from './ui/script-devices.mjs';
 import { SCRIPT_NOTICES } from './ui/script-notices.mjs';
 import { renderScriptCore } from './ui/script-core.mjs';
 import { STYLES_BASE } from './ui/styles-base.mjs';
+import { STYLES_DEVICES } from './ui/styles-devices.mjs';
 import { STYLES_MODALS } from './ui/styles-modals.mjs';
 import { STYLES_NOTICES } from './ui/styles-notices.mjs';
 
@@ -47,6 +49,7 @@ export function renderDashboardHtml({ boardTitle = 'Antigravity 家庭组' } = {
 ${STYLES_BASE}
 ${STYLES_MODALS}
 ${STYLES_NOTICES}
+${STYLES_DEVICES}
 </style>
 </head>
 ${renderBodyMarkup({ safeTitle, faviconSvg: FAVICON_SVG })}
@@ -55,6 +58,7 @@ ${renderScriptCore()}
 ${SCRIPT_BOARD}
 ${SCRIPT_ADMIN}
 ${SCRIPT_NOTICES}
+${SCRIPT_DEVICES}
 ${SCRIPT_CONTROLS}
 </script>
 </body>

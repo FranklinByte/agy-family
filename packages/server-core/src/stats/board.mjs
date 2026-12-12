@@ -538,6 +538,8 @@ export async function buildBoardPayload(
     const recentDevices = (knownDev?.list || []).map((kd) => ({
       tag: formatShortDeviceTag(kd.device_id),
       platform: kd.platform || '',
+      // Shown on the board so everyone can see which devices still need the family build.
+      clientVersion: kd.client_version || '',
       lastSeenAt: Number(kd.last_seen_at) || null,
       firstSeenAt: Number(kd.first_seen_at) || null,
       usageThroughAt: Number(kd.through_at) || null,

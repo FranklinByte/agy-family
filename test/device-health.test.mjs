@@ -1,0 +1,108 @@
+// Device status on the board: which member devices still need the family build, and what the owner is told.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import vm from 'node:vm';
+
+import { assessClientDevice } from '../packages/core/src/device-health.mjs';
+import { createApp } from '../packages/server-core/src/index.mjs';
+import { renderDashboardHtml } from '../packages/server-core/src/ui.mjs';
+import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
+
+const NOW = Date.UTC(2026, 11, 13, 12, 0, 0);
+const HOUR = 3600 * 1000;
+
+test('one device: upstream, behind, broken, wrong account, idle, fine', () => {
+  const opts = { stableLabel: '0.7.4-local.6', now: NOW };
+  const seen = NOW - 5 * 60_000;
+
+  const upstream = assessClientDevice({ version: '0.7.4', lastSeenAt: seen }, opts);
+  assert.equal(upstream.state, 'old');
+  assert.equal(upstream.family, false);
+  assert.ok(upstream.issues[0].text.includes('原版客户端（v0.7.4）'));
+  assert.equal(assessClientDevice({ version: '', lastSeenAt: seen }, opts).state, 'old', 'no version reported = not ours');
+
+  const behind = assessClientDevice({ version: '0.7.4-local.5', lastSeenAt: seen }, opts);
+  assert.equal(behind.state, 'behind');
+  assert.deepEqual(behind.issues.map((i) => i.level), ['warn']);
+  assert.ok(behind.issues[0].text.includes('v0.7.4-local.6'));
+
+  assert.deepEqual(assessClientDevice({ version: '0.7.4-local.6', lastSeenAt: seen }, opts), { state: 'ok', family: true, behind: false, idle: false, issues: [] });
+  // A canary device ahead of stable is fine; an unknown stable label never flags anything as behind.
+  assert.equal(assessClientDevice({ version: '0.7.4-local.7', lastSeenAt: seen }, opts).state, 'ok');
+  assert.equal(assessClientDevice({ version: '0.7.4-local.2', lastSeenAt: seen }, { now: NOW }).state, 'ok');
+  assert.equal(assessClientDevice({ version: '0.7.4-local.9', lastSeenAt: seen }, { stableLabel: '0.8.0-local.1', now: NOW }).state, 'behind');
+
+  // Self-check details (owner's view only).
+  const broken = assessClientDevice({ version: '0.7.4-local.5', lastSeenAt: seen, diag: { updErr: 'disk full', pending: '0.7.4-local.6', hook: false } }, opts);
+  assert.equal(broken.state, 'bad');
+  assert.ok(broken.issues.some((i) => i.text.includes('自动更新失败：disk full（待装 v0.7.4-local.6）')));
+  assert.ok(broken.issues.some((i) => i.text.includes('hook 未启用')));
+
+  const wrongAccount = assessClientDevice(
+    { version: '0.7.4-local.6', lastSeenAt: seen, diag: { acct: { status: 'mismatch', src: [{ s: 'ide-state', m: false }, { s: 'desktop-app-storage', m: true }] } } },
+    opts,
+  );
+  assert.equal(wrongAccount.state, 'warn');
+  assert.ok(wrongAccount.issues[0].text.includes('不一致的登录记录：ide-state'));
+  assert.equal(assessClientDevice({ version: '0.7.4-local.6', lastSeenAt: seen, accountStatus: 'mismatch' }, opts).state, 'warn');
+  // "Cannot read the account" is a note, not a problem.
+  assert.equal(assessClientDevice({ version: '0.7.4-local.6', lastSeenAt: seen, diag: { acct: { status: 'unknown' } } }, opts).state, 'ok');
+
+  // A device nobody has used for a week is listed but not nagged about, even on the upstream client.
+  const idle = assessClientDevice({ version: '0.7.4', lastSeenAt: NOW - 8 * 24 * HOUR }, opts);
+  assert.equal(idle.state, 'idle');
+  assert.equal(assessClientDevice({ version: '0.7.4-local.6', lastSeenAt: NOW - 3 * 24 * HOUR }, opts).issues[0].level, 'note');
+
+  assert.ok(assessClientDevice({ version: '0.7.4', lastSeenAt: seen }, { ...opts, lang: 'en' }).issues[0].text.startsWith('Still on the upstream client'));
+});
+
+test('the board and the console receive what the status views need', async () => {
+  const REPO = 'owner/family-client';
+  const fetchFn = async (url) => {
+    if (String(url).includes('/download/')) return new Response('{"name":"agy-family","version":"0.7.4","build":6}', { status: 200 });
+    return new Response('{}', { status: 200 });
+  };
+  const app = createApp({
+    db: createSqliteAdapter(':memory:'),
+    adminKey: 'device-health-test-key',
+    publicBaseUrl: 'https://board.example.com',
+    envDefaults: { clientReleaseRepo: REPO },
+    fetchFn,
+    nowFn: () => NOW,
+  });
+  const ADMIN = { 'X-Admin-Key': 'device-health-test-key' };
+  const req = (path, { method = 'GET', headers = {}, body } = {}) =>
+    app(new Request(`https://board.example.com${path}`, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined }));
+  const member = await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { name: 'Alice' } })).json();
+  await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { name: 'Bob' } });
+  const sync = (deviceId, version) =>
+    req('/api/sync', { method: 'POST', headers: { Authorization: `Bearer ${member.token}` }, body: { deviceId, client: { kind: 'cli', version }, buckets: [] } });
+  assert.equal((await sync('dev_alice_windows1', '0.7.4')).status, 200);
+  assert.equal((await sync('dev_alice_linux001', '0.7.4-local.6')).status, 200);
+
+  // Owner's view: waits for the release manifest, so the newest build is known on the first open.
+  const overview = await (await req('/api/admin/overview', { headers: ADMIN })).json();
+  assert.deepEqual(overview.clientBuilds, { stable: '0.7.4-local.6', canary: '0.7.4-local.6' });
+  const alice = overview.members.find((m) => m.name === 'Alice');
+  assert.deepEqual(alice.devices.map((d) => d.clientVersion).sort(), ['0.7.4', '0.7.4-local.6']);
+  assert.deepEqual(overview.members.find((m) => m.name === 'Bob').devices, []);
+
+  // Public board: every device of a member with its version, plus the newest stable label.
+  const board = await (await req('/api/board')).json();
+  assert.deepEqual(board.clientBuilds, { stable: '0.7.4-local.6' });
+  const boardAlice = board.members.find((m) => m.name === 'Alice');
+  assert.deepEqual(boardAlice.recentDevices.map((d) => d.clientVersion).sort(), ['0.7.4', '0.7.4-local.6']);
+  const states = boardAlice.recentDevices.map((d) => assessClientDevice({ version: d.clientVersion, lastSeenAt: d.lastSeenAt }, { stableLabel: board.clientBuilds.stable, now: NOW }).state).sort();
+  assert.deepEqual(states, ['ok', 'old']);
+});
+
+test('the page carries the device status views and its script still parses', () => {
+  const html = renderDashboardHtml({ boardTitle: 'Devices' });
+  for (const id of ['deviceHealthBanner', 'adminDeviceHealth']) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  const script = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
+  assert.doesNotThrow(() => new vm.Script(script));
+  for (const fn of ['function renderClientStateTag(', 'function renderAdminDeviceHealth(', 'function renderDeviceHealthBanner(', 'const assessClientDevice = function assessClientDevice(']) {
+    assert.ok(script.includes(fn), `missing ${fn}`);
+  }
+  assert.doesNotMatch(html, /text-overflow\s*:\s*ellipsis/i);
+});
