@@ -55,6 +55,8 @@ export const STYLES_DEVICES = `
   .dh-err { font-size: 11.5px; color: var(--body); margin-top: 3px; padding-left: 10px; border-left: 2px solid var(--hairline-strong); }
   .dh-err-st { font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; }
   .dh-dev .dh-report-btn { height: 20px; padding: 0 7px; font-size: 11px; margin-left: 6px; vertical-align: 1px; }
+  /* Opened from inside the management console, so it must sit above it. */
+  #diagOverlay { z-index: 60; }
   .modal-card.diag-modal { width: min(820px, 100%); }
   .diag-sub { font-size: 12px; color: var(--muted); margin: -8px 0 10px; }
   .diag-text {
