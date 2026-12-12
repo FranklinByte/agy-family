@@ -1510,7 +1510,7 @@ async function main() {
         if (depRes.status !== 0) process.exit(depRes.status || 1);
       }
     } else if (hosted) {
-      console.log('\nℹ Tip: To also upgrade your hosted cloud board, run "agy-family deploy" (or "agy-family update --server").');
+      console.log('\nℹ The hosted board is deployed from its Git repository (see LOCAL.md), not by this command.');
     }
     console.log('✓ agy-family CLI & hooks are up to date.');
     return;
