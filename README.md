@@ -1,5 +1,17 @@
 # agy-family
 
+> **这是家庭组自己维护的分支**，fork 自 [xy-tuoren/agy-family](https://github.com/xy-tuoren/agy-family) 0.7.4（MIT 许可，原作者版权声明保留在 [LICENSE](./LICENSE)）。
+> 原项目还不够成熟，很多地方有 bug，我们在这里自己修复和改进，版本号从 1.0.0 重新开始。主要改动：
+>
+> - 修正 Antigravity IDE 2.x 的登录账号识别（不再把家庭组号误判为「非家庭组号」）
+> - 客户端从家庭组看板安装与自动更新（`npm i -g <看板地址>/dl/agy-family.tgz`），保留上一版自动回退，hook 出错不影响反重力
+> - 看板公告、每位成员的客户端版本状态、出错自动上报与远程诊断（上报内容不含邮箱、路径和聊天内容）
+> - 统计不完整时放宽自动锁定，避免误锁无辜成员
+>
+> 与原版的全部差异和发布流程见 [LOCAL.md](./LOCAL.md)。下文是原项目的说明，安装方式以上面为准（不要从 npm 安装原版）。
+>
+> *This is a family-maintained fork of xy-tuoren/agy-family with its own version line (1.0.0+); see [LOCAL.md](./LOCAL.md).*
+
 **专为 Google One AI Pro / Ultra（Antigravity）家庭组拼车打造的透明用量看板。**
 
 <p>
