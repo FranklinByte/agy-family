@@ -77,6 +77,11 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   </div>
 
   <div class="header-actions">
+    <button class="btn notice-btn" id="noticeBtn">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6.4v3.2h2.2l4.6 2.9V3.5L4.7 6.4H2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M11.6 6.2a2.6 2.6 0 0 1 0 3.6M12.9 4.6a4.9 4.9 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      <span data-i18n="noticeBtn">公告</span>
+      <span class="notice-dot" id="noticeDot" hidden></span>
+    </button>
     <button class="btn" id="guideBtn" data-i18n="guideBtn">加入指南</button>
     <button class="btn" id="exportCsvBtn">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -97,6 +102,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
 
 <main class="shell" id="app">
   <!-- Optional Single-Line Reconciliation Notice -->
+  <div class="callout" role="status" id="noticeBanner"></div>
   <div class="callout" id="reconcileBanner"></div>
   <div class="callout" role="status" id="coverageBanner"></div>
   <div class="callout" role="status" id="myStatusBanner"></div>
@@ -232,6 +238,19 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   </div>
 </div>
 
+<!-- Family Notices -->
+<div class="overlay" id="noticeOverlay">
+  <div class="modal-card notice-modal" role="dialog" aria-modal="true" aria-labelledby="noticeModalTitle">
+    <div class="modal-head">
+      <h2 id="noticeModalTitle" data-i18n="noticeHead">家庭组公告</h2>
+      <button class="btn btn-ghost btn-icon" id="closeNotice" title="Close" aria-label="Close">✕</button>
+    </div>
+    <div class="notice-modal-sub" id="noticeSub"></div>
+    <div id="noticeBody"></div>
+    <div class="notice-foot" id="noticeFoot"></div>
+  </div>
+</div>
+
 <!-- Board & CLI Upgrade Modal -->
 <div class="overlay" id="upgradeOverlay">
   <div class="modal-card upg-modal-card">
@@ -256,6 +275,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
           <button data-tab="members" class="active"><span data-i18n="tabMembers">家庭成员</span></button>
           <button data-tab="master"><span data-i18n="tabMaster">主号订阅</span></button>
           <button data-tab="rules"><span data-i18n="tabRules">配额与规则</span></button>
+          <button data-tab="notices"><span data-i18n="tabNotices">公告管理</span></button>
           <button data-tab="notify"><span data-i18n="tabNotify">通知设置</span></button>
           <button data-tab="audit"><span data-i18n="tabAudit">防篡改审计</span></button>
         </nav>
@@ -555,6 +575,41 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
             <button class="btn btn-primary" id="saveSettingsBtn" data-i18n="save">保存配置</button>
             <span id="settingsMsg" class="msg-line" style="margin:0;color:var(--good)"></span>
           </div>
+        </div>
+
+        <!-- Tab: Family Notices -->
+        <div class="tab-pane" id="pane-notices">
+          <div style="font-size:12px;color:var(--body);background:var(--canvas-soft);border:1px solid var(--hairline);border-radius:var(--r-md);padding:9px 12px;margin-bottom:12px;line-height:1.5" data-i18n="noticeIntro">
+            在这里发布的公告，所有能打开看板的成员都能在右上角「公告」里看到；新公告会在看板顶部提示一次，置顶公告会一直显示在顶部。
+          </div>
+          <div class="sec-h" id="noticeFormHead" style="margin-top:0">发布公告</div>
+          <div class="field">
+            <label for="noticeTitleInput" data-i18n="noticeTitleLbl">标题</label>
+            <input id="noticeTitleInput" maxlength="80" autocomplete="off" placeholder="如：本周额度重置时间调整" />
+          </div>
+          <div class="field">
+            <label for="noticeBodyInput"><span data-i18n="noticeBodyLbl">正文（选填 · 纯文本，网址会自动变成可点击的链接）</span><span class="notice-count mono" id="noticeBodyCount">0 / 4000</span></label>
+            <textarea id="noticeBodyInput" maxlength="4000" rows="6"></textarea>
+          </div>
+          <div class="settings-group settings-group-list">
+            <label class="setting-row setting-switch-row" for="noticePinnedInput">
+              <span class="setting-row-copy">
+                <span class="setting-row-title" data-i18n="noticePinLbl">置顶</span>
+                <span class="setting-row-desc" data-i18n="noticePinDesc">排在最前，并一直显示在看板顶部，直到成员自己关掉提示</span>
+              </span>
+              <span class="agf-switch">
+                <input type="checkbox" role="switch" id="noticePinnedInput" class="agf-switch-input" />
+                <span class="agf-switch-track" aria-hidden="true"><span class="agf-switch-thumb"></span></span>
+              </span>
+            </label>
+          </div>
+          <div class="notice-form-actions">
+            <button type="button" class="btn btn-primary" id="noticeSaveBtn">发布公告</button>
+            <button type="button" class="btn" id="noticeCancelEditBtn" style="display:none">取消编辑</button>
+            <span id="noticeFormMsg" class="msg-line" style="margin:0;color:var(--danger)"></span>
+          </div>
+          <div class="sec-h" data-i18n="noticePublishedHead">已发布的公告</div>
+          <div id="adminNoticeList" class="log-list"></div>
         </div>
 
         <!-- Tab 4: Notification Settings -->

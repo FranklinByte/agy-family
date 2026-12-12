@@ -1,0 +1,104 @@
+// Family notices: header button dot, one-line banner, reading page, and the admin publishing pane.
+
+export const STYLES_NOTICES = `
+  .notice-btn { position: relative; }
+  .notice-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--r-pill);
+    background: var(--primary);
+    flex-shrink: 0;
+  }
+  .notice-dot[hidden] { display: none; }
+
+  .callout.notice-banner {
+    background: var(--primary-soft);
+    border-color: color-mix(in srgb, var(--primary) 28%, var(--hairline));
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .callout.notice-banner .callout-icon { color: var(--primary); }
+  .notice-banner-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .notice-banner-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .notice-banner-actions .btn { height: 24px; padding: 0 9px; font-size: 11.5px; }
+  .notice-banner-actions .btn-icon { width: 24px; padding: 0; }
+
+  .modal-card.notice-modal { width: min(680px, 100%); }
+  .notice-modal-sub { font-size: 12px; color: var(--muted); margin: -8px 0 14px; }
+  .notice-list { display: flex; flex-direction: column; gap: 10px; }
+  .notice-item {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--canvas-soft);
+    padding: 13px 15px;
+  }
+  .notice-item.is-pinned { border-color: color-mix(in srgb, var(--primary) 32%, var(--hairline)); }
+  .notice-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .notice-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    line-height: 1.4;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .ntag.ntag-notice { background: var(--primary-soft); color: var(--primary); }
+  .notice-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .notice-body {
+    margin-top: 9px;
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--body);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .notice-body a, .notice-admin-preview a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+  .notice-empty {
+    padding: 34px 12px;
+    text-align: center;
+    font-size: 12.5px;
+    color: var(--muted);
+    border: 1px dashed var(--hairline-strong);
+    border-radius: var(--r-md);
+  }
+  .notice-foot { display: flex; justify-content: flex-end; margin-top: 14px; }
+
+  .field textarea {
+    width: 100%;
+    min-height: 132px;
+    padding: 9px 11px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--hairline-strong);
+    background: var(--surface-card);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.6;
+    resize: vertical;
+  }
+  .field textarea:focus { border-color: var(--primary); outline: none; }
+  .notice-count { font-size: 11px; color: var(--muted); float: right; font-weight: 400; }
+  .notice-form-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .notice-admin-row { align-items: flex-start; }
+  .notice-admin-title { font-weight: 600; color: var(--ink); font-size: 12.5px; overflow-wrap: anywhere; }
+  .notice-admin-preview {
+    margin-top: 3px;
+    color: var(--body);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  .notice-admin-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+  @media (max-width: 640px) {
+    .modal-card.notice-modal { padding: 16px 14px calc(18px + env(safe-area-inset-bottom, 0px)); }
+    .notice-item { padding: 11px 12px; }
+    .notice-admin-row { flex-direction: column; }
+  }
+`;

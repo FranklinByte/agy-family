@@ -17,6 +17,7 @@ import { createAuthHelpers, handleAuthRoute } from './routes/auth.mjs';
 import { handleSyncRoute } from './routes/sync.mjs';
 import { checkLatestRelease } from './release-check.mjs';
 import { handleClientDownloadRoute } from './client-download.mjs';
+import { listNotices, loadNoticeSummary } from './notices.mjs';
 import { ensureSchema } from './schema.mjs';
 import {
   buildBoardCsv,
@@ -146,7 +147,8 @@ export function createApp({
       if (authRes) return authRes;
 
       // Dashboard Shell HTML
-      if (request.method === 'GET' && path === '/') {
+      // `/notices` is the same page; the script opens the notices list when it sees that address.
+      if (request.method === 'GET' && (path === '/' || path === '/notices')) {
         const settings = await loadSettings(db, envDefaults);
         return htmlRes(renderDashboardHtml({ boardTitle: settings.boardTitle }));
       }
@@ -169,6 +171,11 @@ export function createApp({
           : 'all';
         const board = await buildBoardPayload(db, { period, from, to, source, envDefaults, now });
         const payload = { ...board, serverVersion, viewer: access.viewer };
+        try {
+          payload.notices = await loadNoticeSummary(db);
+        } catch {
+          // Notices are optional; the board must render even if they cannot be read.
+        }
         const effectiveMinClientVersion = resolveEffectiveMinClientVersion(settings.minClientVersion);
         if (effectiveMinClientVersion && access.viewer.authenticated && (access.viewer.isAdmin || access.viewer.memberId)) {
           const reports = await deviceVersionReports(db, effectiveMinClientVersion, access.viewer.isAdmin ? null : access.viewer.memberId);
@@ -177,6 +184,14 @@ export function createApp({
           } : m);
         }
         return jsonRes(payload, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
+      }
+
+      // Family notices: written by the admin, readable by anyone who can open the board
+      if (request.method === 'GET' && path === '/api/notices') {
+        const settings = await loadSettings(db, envDefaults);
+        const access = await auth.requireBoardAccess(request, url, settings, now);
+        if (!access.ok) return access.response;
+        return jsonRes({ notices: await listNotices(db) }, 200, {}, { allowCors: false });
       }
 
       // Board CSV Settlement Export

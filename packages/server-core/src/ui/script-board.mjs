@@ -1380,6 +1380,7 @@ function renderBoard(d) {
     boardServerVersion = d.serverVersion;
     syncDisplayedVersion(d.serverVersion);
   }
+  try { renderNoticeSummary(d.notices); } catch {}
   const title = d.boardTitle || 'Antigravity 家庭组';
   document.getElementById('boardTitle').textContent = title;
   document.title = title;

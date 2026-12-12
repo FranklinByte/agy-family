@@ -582,6 +582,7 @@ function activateAdminTab(tab) {
   document.querySelectorAll('#adminTabs button').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
   document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + tab));
   updateAdminHeaderTitle();
+  if (tab === 'notices') loadAdminNotices();
 }
 document.getElementById('adminTabs').addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-tab]');

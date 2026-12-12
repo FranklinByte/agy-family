@@ -5,6 +5,7 @@ import { encodeInviteUri } from '../../../core/src/invite.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { loadDeviceDiagnostics } from '../device-diag.mjs';
+import { createNotice, deleteNotice, listNotices, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
   adminJsonRes,
@@ -815,6 +816,34 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const id = safeDecodeURIComponent(creditDeleteMatch[1]);
     await db.run('DELETE FROM credit_snapshots WHERE id = ?', [id]);
     return adminJsonRes({ ok: true, deleted: id });
+  }
+
+  if (request.method === 'GET' && path === '/api/admin/notices') {
+    return adminJsonRes({ notices: await listNotices(db) });
+  }
+
+  if (request.method === 'POST' && path === '/api/admin/notices') {
+    const input = sanitizeNoticeInput(await readJsonBody(request));
+    if (input.error) return adminJsonRes({ error: input.error }, 400);
+    const created = await createNotice(db, input.value, now);
+    if (created.error) return adminJsonRes({ error: created.error }, 400);
+    return adminJsonRes({ ok: true, notice: created.notice }, 201);
+  }
+
+  const noticeMatch = path.match(/^\/api\/admin\/notices\/([^/]+)$/);
+  if (noticeMatch) {
+    const noticeId = safeDecodeURIComponent(noticeMatch[1]);
+    if (request.method === 'PATCH') {
+      const input = sanitizeNoticeInput(await readJsonBody(request), { partial: true });
+      if (input.error) return adminJsonRes({ error: input.error }, 400);
+      const updated = await updateNotice(db, noticeId, input.value, now);
+      if (updated.notFound) return adminJsonRes({ error: '公告不存在，可能已被删除。' }, 404);
+      return adminJsonRes({ ok: true, notice: updated.notice });
+    }
+    if (request.method === 'DELETE') {
+      await deleteNotice(db, noticeId);
+      return adminJsonRes({ ok: true, deleted: noticeId });
+    }
   }
 
   if (request.method === 'POST' && path === '/api/admin/check-offline') {

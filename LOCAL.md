@@ -33,6 +33,12 @@ else's usage is missing; (2) after the first install, fixing things must not req
   syncing from a non-family account during a quota cycle has unknown consumption for that cycle. While such a
   peer exists, other members are auto-locked only at `UNVERIFIED_PEER_LOCK_FACTOR` (2×) of their own quota
   instead of 1×, because proportional attribution may be inflating their share.
+- **Family notices** (`packages/server-core/src/notices.mjs`, `ui/script-notices.mjs`, `ui/styles-notices.mjs`):
+  the admin posts plain-text notices under 家庭组管理 → 公告管理 (`/api/admin/notices`); everyone who can open the
+  board reads them from the 公告 button or at `/notices` (`GET /api/notices`, same access rule as the board).
+  Each board refresh carries a small summary (`notices` in `/api/board`) that drives the unread dot and the
+  one-line banner (pinned notice, or the newest unread one). Text is escaped; only http(s) URLs become links.
+  Table `notices`. Server-only: no client release is needed for it.
 - **Versions**: clients report `X.Y.Z-local.N`; `N` is `LOCAL_BUILD` in `packages/core/src/local-build.mjs`.
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.

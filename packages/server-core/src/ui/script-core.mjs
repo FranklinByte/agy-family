@@ -1,5 +1,6 @@
 // Client i18n dictionary, reactive state, formatters, guide modal, skeleton, and fetchBoard.
 
+import { noticeBodyHtml } from './notices.mjs';
 import { renderVersionReports } from './version-recovery.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { formatPendingWindow } from '../../../core/src/quota-display.mjs';
@@ -8,6 +9,7 @@ export function renderScriptCore() {
   return `const __name = (target) => target;
 const safeVersion = ${safeVersion.toString()};
 const renderVersionReports = ${renderVersionReports.toString()};
+const noticeBodyHtml = ${noticeBodyHtml.toString()};
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-recovery-copy]');
   if (!button) return;
@@ -37,6 +39,10 @@ const I18N = {
     adminPanel: '家庭组管理', unlockHead: '解锁家庭组管理控制台',
     adminKeyLbl: '输入部署时生成的管理员密钥 (AGY_FAMILY_ADMIN_KEY)', unlock: '解锁控制台',
     tabMembers: '家庭成员', tabMaster: '主号订阅', tabRules: '配额与规则', tabNotify: '通知设置', tabAudit: '防篡改审计',
+    noticeBtn: '公告', tabNotices: '公告管理', noticeHead: '家庭组公告', noticeTitleLbl: '标题',
+    noticeBodyLbl: '正文（选填 · 纯文本，网址会自动变成可点击的链接）', noticePinLbl: '置顶',
+    noticePinDesc: '排在最前，并一直显示在看板顶部，直到成员自己关掉提示', noticePublishedHead: '已发布的公告',
+    noticeIntro: '在这里发布的公告，所有能打开看板的成员都能在右上角「公告」里看到；新公告会在看板顶部提示一次，置顶公告会一直显示在顶部。',
     addMember: '添加家庭成员', name: '成员姓名 / 昵称', roleLbl: '家庭组角色', roleMember: '家庭成员', roleManager: '主号（家庭组管理员）',
     roleManagerShort: '主号', color: '标识色',
     quotaPctLbl: '配额比例 (%)',
@@ -101,6 +107,10 @@ const I18N = {
     adminPanel: 'Family manager', unlockHead: 'Unlock Family Group Console',
     adminKeyLbl: 'Enter your manager secret (AGY_FAMILY_ADMIN_KEY)', unlock: 'Unlock console',
     tabMembers: 'Members', tabMaster: 'Master quota', tabRules: 'Quotas & rules', tabNotify: 'Notifications', tabAudit: 'Integrity audit',
+    noticeBtn: 'Notices', tabNotices: 'Notices', noticeHead: 'Family notices', noticeTitleLbl: 'Title',
+    noticeBodyLbl: 'Body (optional · plain text, URLs become links)', noticePinLbl: 'Pin',
+    noticePinDesc: 'Listed first and kept at the top of the board until a member hides it', noticePublishedHead: 'Posted notices',
+    noticeIntro: 'Notices posted here are visible to everyone who can open the board, under Notices in the header. New ones are announced once at the top of the board; pinned ones stay there.',
     addMember: 'Add family member', name: 'Name', roleLbl: 'Role', roleMember: 'Family member', roleManager: 'Master (Family Manager)',
     roleManagerShort: 'Master', color: 'Color',
     quotaPctLbl: 'Quota share (%)',
@@ -397,7 +407,7 @@ async function copyText(str) {
 }
 
 function updateAdminHeaderTitle() {
-  const map = { members: 'tabMembers', master: 'tabMaster', rules: 'tabRules', notify: 'tabNotify', audit: 'tabAudit' };
+  const map = { members: 'tabMembers', master: 'tabMaster', rules: 'tabRules', notices: 'tabNotices', notify: 'tabNotify', audit: 'tabAudit' };
   const el = document.getElementById('adminActiveTitle');
   if (el) el.textContent = hasAdminAuth() ? t(map[currentAdminTab] || 'adminPanel') : t('adminPanel');
 }
