@@ -4,7 +4,7 @@
 // self-contained: no imports and no references to anything outside its own body.
 //
 // device: { version, lastSeenAt, diag?, accountStatus? }   (diag = the device self-check, admin views only)
-// opts:   { stableLabel?, now?, lang? }                     (stableLabel = newest stable build, e.g. 0.7.4-local.6)
+// opts:   { stableLabel?, now?, lang? }                     (stableLabel = newest stable build, e.g. 1.0.3)
 //
 // Returns { state, family, behind, idle, issues: [{ level: 'bad' | 'warn' | 'note', text }] } where state is
 //   'old'    still on the upstream client: the member has to run the install command once
@@ -21,9 +21,11 @@ export function assessClientDevice(device, opts) {
   const version = String((device && device.version) || '').trim();
   const lastSeenAt = Number(device && device.lastSeenAt) || 0;
   const diag = (device && device.diag) || null;
+  // A family build is `X.Y.Z` from 1.0.0 up (upstream is 0.x) or one of the first builds, `X.Y.Z-local.N`.
   const parse = (label) => {
-    const m = /^v?(\d+)\.(\d+)\.(\d+)-local\.(\d+)$/.exec(String(label || '').trim());
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])] : null;
+    const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-local\.(\d+))?$/.exec(String(label || '').trim());
+    if (!m || (!m[4] && Number(m[1]) < 1)) return null;
+    return [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] || 0)];
   };
   const mine = parse(version);
   const stable = parse(o.stableLabel);

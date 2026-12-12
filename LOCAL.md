@@ -23,7 +23,7 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **Channels**: `stable` (default) and `canary` (`agy-family autoupdate channel canary`). New builds go to
   canary first; the manager's machine is the canary.
 - **Client downloads from the board** (`packages/server-core/src/client-download.mjs`): `/dl/manifest.json`,
-  `/dl/manifest-canary.json`, `/dl/agy-family.tgz`, `/dl/agy-family-X.Y.Z-local.N.tgz` relay the GitHub Release
+  `/dl/manifest-canary.json`, `/dl/agy-family.tgz`, `/dl/agy-family-X.Y.Z.tgz` relay the GitHub Release
   assets of `CLIENT_RELEASE_REPO` (set in `wrangler.jsonc`).
 - **Device self-check** (`packages/cli/src/diagnostics.mjs`, `packages/server-core/src/device-diag.mjs`):
   each device reports its build, update health, hook state and whether each local sign-in record matches the
@@ -62,7 +62,12 @@ else's usage is missing; (2) after the first install, fixing things must not req
   the package's postinstall runs one sync through the launcher, which moves the build into the self-managed
   install, re-points the Antigravity hooks and reports in. Skipped under root/sudo (files would be root-owned);
   then the same happens on the member's next turn. Failures never fail the install.
-- **Versions**: clients report `X.Y.Z-local.N`; `N` is `LOCAL_BUILD` in `packages/core/src/local-build.mjs`.
+- **Versions**: the family branch has its own plain version number, starting at `1.0.0`: `FAMILY_VERSION` in
+  `packages/core/src/local-build.mjs` (= `version` in `package.json`). That is what clients report, what the
+  board shows, the release tag (`v1.0.0`) and the tarball name. Upstream is at 0.x, so "1.0.0 and up" is how
+  the board tells a family build from an upstream one. The first builds were labelled `0.7.4-local.N`; that
+  form is still parsed everywhere and sorts below every 1.x version. `CLI_VERSION` / `HOOK_CLIENT_VERSION` /
+  `SERVER_VERSION` stay at the upstream base (0.7.4): they drive upstream-compatible checks only.
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.
 
@@ -77,7 +82,7 @@ Existing members only need the first line; their next Antigravity turn migrates 
 
 ## Releasing a client build
 
-1. Bump `LOCAL_BUILD` in `packages/core/src/local-build.mjs` and the `-local.N` suffix of `version` in `package.json`.
+1. Bump `FAMILY_VERSION` in `packages/core/src/local-build.mjs` and `version` in `package.json` to the same number.
 2. Run the tests: `node --test test/<name>.test.mjs` for `local-branch core host hook server sync-interval
    worker-adapter`. On Windows `client-sync` hangs and one `usage-coverage` case fails on untouched upstream code too.
 3. Commit and push `main` (pushing also redeploys the board through Cloudflare Workers Builds, about a minute).

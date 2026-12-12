@@ -10,7 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-import { LOCAL_BUILD, localVersionLabel, parseLocalVersionLabel } from '../packages/core/src/local-build.mjs';
+import { FAMILY_VERSION, localVersionLabel, parseLocalVersionLabel } from '../packages/core/src/local-build.mjs';
 import { safeVersion } from '../packages/core/src/version-recovery.mjs';
 import { collectClientDiag, makeClientDiagBuilder } from '../packages/cli/src/diagnostics.mjs';
 import {
@@ -104,6 +104,12 @@ function makeRelease(version = '0.7.4', build = 2, bytes = makeBuildTgz(`${versi
   return { bytes, manifest: { name: 'agy-family', version, build, file, size: bytes.length, sha256: sha256(bytes) } };
 }
 
+/** A release in the plain numbering (1.0.0 and up): no build counter anywhere. */
+function makePlainRelease(version, bytes = makeBuildTgz(version)) {
+  const file = `agy-family-${version}.tgz`;
+  return { bytes, manifest: { name: 'agy-family', version, file, size: bytes.length, sha256: sha256(bytes) } };
+}
+
 /** Fake board: serves /dl manifests and the stable manifest's tarball, counting requests. */
 function makeBoardFetch(release, { tarballBytes = release.bytes, canary = null } = {}) {
   const calls = [];
@@ -123,11 +129,28 @@ const passSelfTest = () => ({ ok: true });
 
 // ---------------------------------------------------------------------------------------------------------
 
-test('version labels: family builds carry a -local.N tag that stays safe to interpolate', () => {
-  assert.equal(localVersionLabel('0.7.4', 3), '0.7.4-local.3');
-  assert.equal(localVersionLabel('v0.7.4'), `0.7.4-local.${LOCAL_BUILD}`);
-  assert.deepEqual(parseLocalVersionLabel('0.7.4-local.12'), { version: '0.7.4', build: 12 });
+test('version labels: plain numbers from 1.0.0 up; the first -local.N builds are still understood', () => {
+  // This build's own name is a plain version number.
+  assert.match(FAMILY_VERSION, /^[1-9]\d*\.\d+\.\d+$/);
+  assert.equal(localVersionLabel(), FAMILY_VERSION);
+  assert.equal(localVersionLabel('v1.2.3'), '1.2.3');
+  assert.deepEqual(parseLocalVersionLabel('1.0.0'), { version: '1.0.0', build: 0 });
+  assert.deepEqual(parseLocalVersionLabel('v12.3.45'), { version: '12.3.45', build: 0 });
+  // Upstream is at 0.x: a bare 0.x number is not a family build.
   assert.equal(parseLocalVersionLabel('0.7.4'), null);
+  assert.equal(parseLocalVersionLabel('0.9.9'), null);
+  assert.equal(parseLocalVersionLabel('1.0'), null);
+  assert.equal(parseLocalVersionLabel('1.0.0-beta.1'), null);
+  // The first family builds.
+  assert.equal(localVersionLabel('0.7.4', 3), '0.7.4-local.3');
+  assert.deepEqual(parseLocalVersionLabel('0.7.4-local.12'), { version: '0.7.4', build: 12 });
+  // Every 1.x version is newer than any of them, and versions order numerically, not as text.
+  assert.ok(compareLocalLabels('1.0.0', '0.7.4-local.6') > 0);
+  assert.ok(compareLocalLabels('1.0.10', '1.0.9') > 0);
+  assert.ok(compareLocalLabels('1.1.0', '1.0.99') > 0);
+  assert.equal(compareLocalLabels('1.0.0', '1.0.0'), 0);
+  assert.ok(compareLocalLabels('1.0.0', '0.7.4') > 0, 'an upstream number sorts lowest');
+  assert.equal(safeVersion('1.0.0'), '1.0.0');
 
   assert.equal(safeVersion('0.7.4'), '0.7.4');
   assert.equal(safeVersion('v0.7.4-local.2'), '0.7.4-local.2');
@@ -393,7 +416,7 @@ test('runSelfUpdate installs only a tarball that matches the manifest fingerprin
   assert.equal(updated.status, 'updated');
   assert.equal(readManagedState(home).current.label, '0.7.4-local.2');
   assert.ok(newer.calls.every((c) => c.url.startsWith(`${baseUrl}/dl/`) && c.redirect === 'error'), 'only the board origin, no redirects');
-  assert.equal(readUpdateState(home).installedBuild, 2);
+  assert.equal(readUpdateState(home).installedBuild, '0.7.4-local.2');
 
   // Tampered tarball (same size, different bytes): refused before anything is unpacked.
   const flipped = Buffer.from(release.bytes);
@@ -471,7 +494,7 @@ test('device self-check: no emails or hashes leave the device, and the board re-
     ],
   };
   const diag = collectClientDiag({ home, baseVersion: '0.7.4', hookEnabled: true, account, env: {} });
-  assert.equal(diag.build, `0.7.4-local.${LOCAL_BUILD}`);
+  assert.equal(diag.build, FAMILY_VERSION);
   assert.deepEqual(diag.acct, { status: 'mismatch', primary: 'desktop-app-storage', src: [{ s: 'desktop-app-storage', m: false }, { s: 'ide-state', m: true }] });
   assert.equal(diag.hook, true);
   assert.equal(/@|[a-f0-9]{32,}/.test(JSON.stringify(diag)), false);
@@ -745,4 +768,72 @@ test('a build named by the board is fetched at once instead of waiting for the p
   const retried = await maybeAutoUpdate({ ...common, now: t2 + AUTO_UPDATE_FAILURE_BACKOFF_MS + 1, fetchFn: board.fetchFn, installFn: okInstall, hintLabel: '0.7.4-local.8' });
   assert.equal(retried.status, 'updated');
   assert.equal(readUpdateState(home).backoffUntil, 0);
+});
+
+test('plain version numbers end to end: manifest, download name, upgrade from a first-generation build', async (t) => {
+  // Manifest: no build counter; the file name follows the version.
+  const release = makePlainRelease('1.0.1');
+  assert.deepEqual(parseClientManifest(release.manifest), { name: 'agy-family', version: '1.0.1', build: 0, file: 'agy-family-1.0.1.tgz', size: release.bytes.length, sha256: release.manifest.sha256 });
+  assert.equal(parseClientManifest({ ...release.manifest, file: 'agy-family-1.0.1-local.1.tgz' }), null, 'file name must match the version');
+  assert.equal(parseClientManifest({ ...release.manifest, version: '0.9.0', file: 'agy-family-0.9.0.tgz' }), null, 'a bare 0.x release is not ours');
+
+  // Newer-than checks across the two numberings.
+  assert.equal(isNewerClientBuild(release.manifest, { version: '1.0.0' }), true);
+  assert.equal(isNewerClientBuild(release.manifest, { version: '1.0.1' }), false);
+  assert.equal(isNewerClientBuild(release.manifest, { version: '1.1.0' }), false);
+  assert.equal(isNewerClientBuild(release.manifest, { version: '0.7.4', build: 6 }), true, 'first-generation builds upgrade to 1.x');
+  assert.equal(isNewerClientBuild(makeRelease('0.7.4', 6).manifest, { version: '1.0.0' }), false, 'and never the other way round');
+  assert.equal(isNewerClientBuild(makePlainRelease(FAMILY_VERSION).manifest), false, 'by default a manifest is compared with this very build');
+
+  // The board relays the plainly named tarball from its own release tag, and nothing that merely looks similar.
+  const base = `https://github.com/${REPO}/releases`;
+  assert.equal(resolveClientAsset(REPO, 'agy-family-1.0.1.tgz').url, `${base}/download/v1.0.1/agy-family-1.0.1.tgz`);
+  assert.equal(resolveClientAsset(REPO, 'agy-family-12.3.45.tgz').url, `${base}/download/v12.3.45/agy-family-12.3.45.tgz`);
+  for (const bad of ['agy-family-0.9.0.tgz', 'agy-family-1.0.tgz', 'agy-family-1.0.1-beta.tgz', 'agy-family-1.0.1.tgz.sig', 'agy-family-01.0.1.tgz']) {
+    assert.equal(resolveClientAsset(REPO, bad), null, bad);
+  }
+
+  // A device still on a first-generation build installs 1.0.1 through the normal update path.
+  const home = tmpHome(t, 'agy-plain-');
+  const board = makeBoardFetch(release);
+  const res = await runSelfUpdate({
+    home,
+    baseUrl: 'https://board.example',
+    currentVersion: '0.7.4',
+    currentBuild: 6,
+    fetchFn: board.fetchFn,
+    installFn: ({ bytes, manifest }) => installBuildFromTarball({ home, bytes, label: localVersionLabel(manifest.version, manifest.build), selfTestFn: passSelfTest }),
+  });
+  assert.equal(res.status, 'updated');
+  assert.equal(readManagedState(home).current.label, '1.0.1');
+  assert.ok(board.calls.some((c) => c.url.endsWith('/dl/agy-family-1.0.1.tgz')));
+  // Already there: nothing to do.
+  assert.equal((await runSelfUpdate({ home, baseUrl: 'https://board.example', currentVersion: '1.0.1', fetchFn: board.fetchFn, installFn: () => ({ ok: false }) })).status, 'up-to-date');
+
+  // The board's hint uses the same plain labels.
+  const dir = clientConfigDir(home);
+  saveFamilyFeed(dir, { notices: [], build: { stable: '1.0.1', canary: '1.0.2' } });
+  assert.equal(hintedNewerBuild(dir, { channel: 'stable', currentLabel: '1.0.0' }), '1.0.1');
+  assert.equal(hintedNewerBuild(dir, { channel: 'canary', currentLabel: '1.0.1' }), '1.0.2');
+  assert.equal(hintedNewerBuild(dir, { channel: 'stable', currentLabel: '0.7.4-local.6' }), '1.0.1');
+  assert.equal(hintedNewerBuild(dir, { channel: 'stable', currentLabel: '1.0.1' }), '');
+});
+
+test('launcher prefers a freshly installed 1.x package over a managed first-generation build', (t) => {
+  const home = tmpHome(t, 'agy-launch-plain-');
+  // Managed install currently holds a first-generation build.
+  const old = installBuildFromTarball({ home, bytes: makeBuildTgz('0.7.4-local.6', 'OLD-MANAGED'), label: '0.7.4-local.6', selfTestFn: passSelfTest });
+  assert.equal(old.ok, true);
+  // A 1.0.0 npm package next to its own launcher.
+  const pkgRoot = join(home, 'npm', 'node_modules', 'agy-family');
+  mkdirSync(join(pkgRoot, 'packages', 'cli', 'bin'), { recursive: true });
+  writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name: 'agy-family', version: '1.0.0' }));
+  writeFileSync(join(pkgRoot, 'packages', 'cli', 'bin', 'agy-family.mjs'), 'console.log("NEW-BUNDLED");\n');
+  copyFileSync(join(REPO_ROOT, 'packages', 'cli', 'bin', 'launch.mjs'), join(pkgRoot, 'packages', 'cli', 'bin', 'launch.mjs'));
+  const run = () => spawnSync(process.execPath, [join(pkgRoot, 'packages', 'cli', 'bin', 'launch.mjs')], { encoding: 'utf8', env: { ...process.env, USERPROFILE: home, HOME: home } });
+  assert.equal(run().stdout.trim(), 'NEW-BUNDLED');
+  // Once the managed install has caught up (or moved ahead), it wins again.
+  const next = installBuildFromTarball({ home, bytes: makeBuildTgz('1.0.1', 'NEW-MANAGED'), label: '1.0.1', selfTestFn: passSelfTest });
+  assert.equal(next.ok, true);
+  assert.equal(run().stdout.trim(), 'NEW-MANAGED');
 });

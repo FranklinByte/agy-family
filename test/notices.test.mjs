@@ -289,6 +289,16 @@ test('clients learn about a new build from their regular requests', async () => 
   assert.equal(status.ok, true);
   assert.deepEqual(status.family.build, { stable: '0.7.4-local.6', canary: '0.7.4-local.6' });
 
+  // Plain version numbers (1.0.0 and up) carry no build counter; a bare 0.x manifest is not a family build.
+  const plainFetch = async (url) =>
+    new Response(String(url).includes('canary') ? '{"name":"agy-family","version":"1.0.1"}' : '{"name":"agy-family","version":"1.0.0"}', { status: 200 });
+  await latestClientBuilds({ repo: REPO, fetchFn: plainFetch, now: t0 }).refreshing;
+  const plain = latestClientBuilds({ repo: REPO, fetchFn: plainFetch, now: t0 + 1 });
+  assert.deepEqual({ stable: plain.stable, canary: plain.canary }, { stable: '1.0.0', canary: '1.0.1' });
+  const upstreamish = async () => new Response('{"name":"agy-family","version":"0.7.5"}', { status: 200 });
+  await latestClientBuilds({ repo: REPO, fetchFn: upstreamish, now: t0 }).refreshing;
+  assert.equal(latestClientBuilds({ repo: REPO, fetchFn: upstreamish, now: t0 + 1 }).stable, '');
+
   // And it never slows the probe down: with GitHub hanging, the answer still comes back at once.
   let release;
   const hanging = (url) => (String(url).includes('github.com') ? new Promise((resolve) => { release = () => resolve(new Response('{}', { status: 200 })); }) : fetchFn(url));

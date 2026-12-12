@@ -61,7 +61,7 @@ export function isManagedPath(filePath, home = homedir()) {
   return resolve(String(filePath || '')).toLowerCase().startsWith(root.toLowerCase());
 }
 
-/** Compare two `X.Y.Z-local.N` labels: >0 when `a` is newer. Unparseable labels sort lowest. */
+/** Compare two family build labels (`1.2.3`, or the legacy `X.Y.Z-local.N`): >0 when `a` is newer. Unparseable labels sort lowest. */
 export function compareLocalLabels(a, b) {
   const pa = parseLocalVersionLabel(a);
   const pb = parseLocalVersionLabel(b);

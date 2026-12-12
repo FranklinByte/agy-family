@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { LOCAL_BUILD, localVersionLabel } from '../../core/src/local-build.mjs';
+import { FAMILY_VERSION, localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-build.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 import { installBuildFromTarball } from './managed-install.mjs';
 import { compareSemver, normalizeSemver } from './version-notice.mjs';
@@ -85,17 +85,19 @@ export function normalizeUpdateBaseUrl(raw) {
 export function parseClientManifest(raw) {
   if (!raw || typeof raw !== 'object' || raw.name !== 'agy-family') return null;
   const version = normalizeSemver(raw.version);
-  const build = Number(raw.build);
+  // Plain versions (1.0.0 and up) carry no build counter; the first family builds were `X.Y.Z` + `build`.
+  const build = raw.build === undefined || raw.build === null ? 0 : Number(raw.build);
   const size = Number(raw.size);
   const sha256 = String(raw.sha256 || '').trim().toLowerCase();
-  if (!version || !Number.isInteger(build) || build < 1 || build > 999_999) return null;
+  if (!version || !Number.isInteger(build) || build < 0 || build > 999_999) return null;
+  if (!parseLocalVersionLabel(localVersionLabel(version, build))) return null;
   if (!Number.isInteger(size) || size < 1 || size > MAX_TARBALL_BYTES || !SHA256_RE.test(sha256)) return null;
-  const file = `agy-family-${version}-local.${build}.tgz`;
+  const file = `agy-family-${localVersionLabel(version, build)}.tgz`;
   if (raw.file !== file) return null;
   return { name: 'agy-family', version, build, file, size, sha256 };
 }
 
-export function isNewerClientBuild(manifest, { version, build = LOCAL_BUILD } = {}) {
+export function isNewerClientBuild(manifest, { version = FAMILY_VERSION, build = 0 } = {}) {
   if (!manifest) return false;
   const cmp = compareSemver(manifest.version, version);
   return cmp > 0 || (cmp === 0 && manifest.build > build);
@@ -161,8 +163,8 @@ function defaultInstall({ home, bytes, manifest }) {
 export async function runSelfUpdate({
   home = homedir(),
   baseUrl,
-  currentVersion,
-  currentBuild = LOCAL_BUILD,
+  currentVersion = FAMILY_VERSION,
+  currentBuild = 0,
   channel = readUpdateChannel(home),
   force = false,
   fetchFn = globalThis.fetch,
@@ -179,7 +181,7 @@ export async function runSelfUpdate({
     const res = await installFn({ home, bytes, manifest });
     if (!res?.ok) return { status: 'failed', manifest, error: res?.error || 'The new build could not be installed.' };
     writeUpdateState(home, {
-      installedBuild: manifest.build,
+      installedBuild: localVersionLabel(manifest.version, manifest.build),
       installedVersion: manifest.version,
       installedAt: now,
       lastError: '',
@@ -198,8 +200,8 @@ export async function runSelfUpdate({
 export async function maybeAutoUpdate({
   home = homedir(),
   baseUrl,
-  currentVersion,
-  currentBuild = LOCAL_BUILD,
+  currentVersion = FAMILY_VERSION,
+  currentBuild = 0,
   env = process.env,
   now = Date.now(),
   fetchFn = globalThis.fetch,

@@ -21,7 +21,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const IS_HOOK = process.argv.includes('hook-run');
 const IS_STATUSLINE = process.argv.includes('statusline');
-const LABEL_RE = /^(\d+)\.(\d+)\.(\d+)-local\.(\d{1,6})$/;
+// Family build labels: plain `X.Y.Z` (1.0.0 and up), or the first builds' `X.Y.Z-local.N`.
+const LABEL_RE = /^(\d+)\.(\d+)\.(\d+)(?:-local\.(\d{1,6}))?$/;
 const CLI_REL = ['packages', 'cli', 'bin', 'agy-family.mjs'];
 
 function failOpen(err) {
@@ -51,10 +52,10 @@ function readJson(file) {
   }
 }
 
-/** Sortable rank of an `X.Y.Z-local.N` label, or null when it is not one. */
+/** Sortable rank of a build label, or null when it is not one. */
 function rank(label) {
   const m = LABEL_RE.exec(String(label || ''));
-  return m ? m.slice(1).map(Number) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] || 0)] : null;
 }
 
 function isNewer(a, b) {

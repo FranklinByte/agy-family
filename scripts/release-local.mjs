@@ -6,9 +6,9 @@
 //   node scripts/release-local.mjs --promote    # make the current build the stable one every member's client follows
 //
 // Output (dist/):
-//   agy-family-<X.Y.Z>-local.<N>.tgz   immutable tarball named in the manifest (what auto-update downloads)
+//   agy-family-<X.Y.Z>.tgz             immutable tarball named in the manifest (what auto-update downloads)
 //   agy-family.tgz                     same bytes under a stable name (what `npm i -g <board>/dl/agy-family.tgz` fetches)
-//   manifest.json                      { name, version, build, file, size, sha256, publishedAt }
+//   manifest.json                      { name, version, file, size, sha256, publishedAt }
 //
 // The Antigravity installed-app OAuth client is bundled into the tarball as packages/core/src/oauth-client.json.
 // It is never committed: provide it via AGY_OAUTH_CLIENT_ID / AGY_OAUTH_CLIENT_SECRET, an existing
@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LOCAL_BUILD, localVersionLabel } from '../packages/core/src/local-build.mjs';
+import { FAMILY_VERSION } from '../packages/core/src/local-build.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
@@ -44,12 +44,13 @@ const constOf = (file, name) => {
   return m ? m[1] : '';
 };
 const baseVersion = constOf('packages/cli/bin/agy-family.mjs', 'const CLI_VERSION');
-const label = localVersionLabel(baseVersion);
+const label = FAMILY_VERSION;
+if (!/^[1-9]\d*\.\d+\.\d+$/.test(label)) fail(`FAMILY_VERSION must be a plain version from 1.0.0 up; got ${label}.`);
 if (!/^\d+\.\d+\.\d+$/.test(baseVersion)) fail('Could not read CLI_VERSION from packages/cli/bin/agy-family.mjs.');
 if (constOf('packages/cli/src/hook.mjs', 'HOOK_CLIENT_VERSION') !== baseVersion) {
   fail(`HOOK_CLIENT_VERSION in packages/cli/src/hook.mjs must equal CLI_VERSION (${baseVersion}).`);
 }
-if (pkg.version !== label) fail(`package.json version is ${pkg.version}; expected ${label} (bump LOCAL_BUILD and package.json together).`);
+if (pkg.version !== label) fail(`package.json version is ${pkg.version}; expected ${label} (bump FAMILY_VERSION and package.json together).`);
 
 // 2. Bundle the OAuth client (never printed, never committed).
 function resolveOauthClient() {
@@ -94,8 +95,7 @@ for (const required of ['packages/core/src/oauth-client.json', 'packages/cli/src
 const bytes = readFileSync(tarball);
 const manifest = {
   name: 'agy-family',
-  version: baseVersion,
-  build: LOCAL_BUILD,
+  version: label,
   file,
   size: bytes.length,
   sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -121,8 +121,8 @@ const releaseExists = (name) => {
 
 if (args.includes('--publish')) {
   if (!repo) fail('No release repo: pass --repo owner/name or set CLIENT_RELEASE_REPO in wrangler.jsonc.');
-  if (releaseExists(tag)) fail(`Release ${tag} already exists. Bump LOCAL_BUILD and package.json for a new build.`);
-  const notes = flag('--notes') || `agy-family ${tag} (family branch build ${LOCAL_BUILD}).`;
+  if (releaseExists(tag)) fail(`Release ${tag} already exists. Bump FAMILY_VERSION and package.json for a new build.`);
+  const notes = flag('--notes') || `agy-family ${tag} (family branch).`;
   gh(
     ['release', 'create', tag, tarball, join(DIST, 'agy-family.tgz'), join(DIST, 'manifest.json'), '--title', tag, '--notes', notes, '--prerelease'],
     { stdio: 'inherit' },

@@ -32,6 +32,14 @@ test('one device: upstream, behind, broken, wrong account, idle, fine', () => {
   assert.equal(assessClientDevice({ version: '0.7.4-local.2', lastSeenAt: seen }, { now: NOW }).state, 'ok');
   assert.equal(assessClientDevice({ version: '0.7.4-local.9', lastSeenAt: seen }, { stableLabel: '0.8.0-local.1', now: NOW }).state, 'behind');
 
+  // Plain version numbers: 1.0.0 and up is a family build; first-generation builds are behind any of them.
+  const plainOpts = { stableLabel: '1.0.1', now: NOW };
+  assert.equal(assessClientDevice({ version: '1.0.1', lastSeenAt: seen }, plainOpts).state, 'ok');
+  assert.equal(assessClientDevice({ version: '1.0.0', lastSeenAt: seen }, plainOpts).state, 'behind');
+  assert.equal(assessClientDevice({ version: '1.0.10', lastSeenAt: seen }, { stableLabel: '1.0.9', now: NOW }).state, 'ok');
+  assert.equal(assessClientDevice({ version: '0.7.4-local.6', lastSeenAt: seen }, plainOpts).state, 'behind');
+  assert.equal(assessClientDevice({ version: '0.7.5', lastSeenAt: seen }, plainOpts).state, 'old', 'upstream stays at 0.x');
+
   // Self-check details (owner's view only).
   const broken = assessClientDevice({ version: '0.7.4-local.5', lastSeenAt: seen, diag: { updErr: 'disk full', pending: '0.7.4-local.6', hook: false } }, opts);
   assert.equal(broken.state, 'bad');

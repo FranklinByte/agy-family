@@ -25,7 +25,7 @@ export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled =
   const surfaces = Array.isArray(account?.surfaces) ? account.surfaces : [];
   return {
     v: 1,
-    build: localVersionLabel(baseVersion),
+    build: localVersionLabel(),
     channel: readUpdateChannel(home),
     managed: Boolean(managed.current),
     node: String(process.version || '').slice(0, 16),

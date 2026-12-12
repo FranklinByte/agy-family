@@ -1294,7 +1294,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
-    clientVersion: localVersionLabel(HOOK_CLIENT_VERSION),
+    clientVersion: localVersionLabel(),
     buildClientDiag: makeClientDiagBuilder({ home, baseVersion: HOOK_CLIENT_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
     home,
     fileCache: cache,

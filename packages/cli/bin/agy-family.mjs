@@ -47,7 +47,7 @@ import { cancelPendingSync, drainPendingSync, wakePendingSync, withClientSyncLoc
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
-import { localVersionLabel } from '../../core/src/local-build.mjs';
+import { localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-build.mjs';
 import { makeClientDiagBuilder } from '../src/diagnostics.mjs';
 import {
   ackNoticesLocally,
@@ -106,7 +106,9 @@ import {
 
 const CLI_VERSION = '0.7.4';
 // Upstream base version plus this family's own build counter, e.g. `0.7.4-local.1`.
-const CLI_VERSION_LABEL = localVersionLabel(CLI_VERSION);
+// What this build calls itself everywhere a person or the board sees it. (CLI_VERSION above is the upstream
+// base this branch grew from; it only matters for upstream-compatible checks.)
+const CLI_VERSION_LABEL = localVersionLabel();
 const THIS_CLI_PATH = fileURLToPath(import.meta.url);
 const PACKAGE_ROOT = resolve(dirname(THIS_CLI_PATH), '..', '..', '..');
 
@@ -813,7 +815,7 @@ async function main() {
       try {
         await maybeAutoUpdate({
           baseUrl: selfUpdateBaseUrl(),
-          currentVersion: CLI_VERSION,
+          currentVersion: CLI_VERSION_LABEL,
           hintLabel: hintedNewerBuild(configBaseDir(), { channel: readUpdateChannel(), currentLabel: CLI_VERSION_LABEL }),
         });
       } catch {
@@ -1594,7 +1596,7 @@ async function main() {
       process.exit(1);
     }
     console.log(`Updating agy-family (current v${CLI_VERSION_LABEL}) from ${updateSource} ...`);
-    const upd = await runSelfUpdate({ baseUrl: updateSource, currentVersion: CLI_VERSION, force: args.includes('--force') });
+    const upd = await runSelfUpdate({ baseUrl: updateSource, currentVersion: CLI_VERSION_LABEL, force: args.includes('--force') });
     if (upd.status === 'unavailable') {
       console.error(`✗ Could not read a valid client manifest from ${updateSource}/dl/manifest.json. Try again later.`);
       process.exit(1);
@@ -1855,7 +1857,7 @@ async function main() {
       for (const d of devices) {
         const issues = [];
         const diag = d.diag || null;
-        if (!/-local\.\d+$/.test(String(d.clientVersion || ''))) issues.push('还在用原版客户端，需要安装我们的版本');
+        if (!parseLocalVersionLabel(d.clientVersion)) issues.push('还在用原版客户端，需要安装我们的版本');
         if (diag) {
           if (diag.updErr) issues.push(`自动更新失败：${diag.updErr}${diag.pending ? `（待装 v${diag.pending}）` : ''}`);
           if (diag.autoUpdate === false) issues.push('已关闭自动更新');

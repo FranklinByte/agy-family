@@ -2,7 +2,8 @@
 // changed; the board keeps the latest one per device for the admin view. Everything is re-validated here:
 // only known keys, short strings from fixed alphabets, booleans and build labels survive.
 
-const LABEL_RE = /^\d+\.\d+\.\d+-local\.\d{1,6}$/;
+// A family build: plain `X.Y.Z` from 1.0.0 up, or the first builds' `X.Y.Z-local.N`.
+const LABEL_RE = /^(?:[1-9]\d{0,3}\.\d{1,4}\.\d{1,4}|\d{1,4}\.\d{1,4}\.\d{1,4}-local\.\d{1,6})$/;
 const NODE_RE = /^v\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 const NAME_RE = /^[a-z][a-z0-9-]{0,23}$/;
 const STATUSES = new Set(['verified', 'mismatch', 'unknown', 'unbound']);

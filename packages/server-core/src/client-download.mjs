@@ -6,7 +6,8 @@
 // only a fixed set of names is relayed, so this is never an open proxy.
 
 const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
-const VERSIONED_TARBALL_RE = /^agy-family-(\d+\.\d+\.\d+)-local\.(\d{1,6})\.tgz$/;
+// `agy-family-1.2.3.tgz` (family versions start at 1.0.0), or the first builds' `agy-family-0.7.4-local.N.tgz`.
+const VERSIONED_TARBALL_RE = /^agy-family-(?:([1-9]\d{0,3}\.\d{1,4}\.\d{1,4})|(\d{1,4}\.\d{1,4}\.\d{1,4})-local\.(\d{1,6}))\.tgz$/;
 const LATEST_TTL_MS = 5 * 60_000;
 const VERSIONED_TTL_MS = 60 * 60_000;
 const ERROR_TTL_MS = 60_000;
@@ -42,7 +43,7 @@ export function resolveClientAsset(repo, file) {
   const m = VERSIONED_TARBALL_RE.exec(String(file || ''));
   if (m) {
     return {
-      url: `${base}/download/v${m[1]}-local.${Number(m[2])}/${file}`,
+      url: `${base}/download/v${m[1] ? m[1] : `${m[2]}-local.${Number(m[3])}`}/${file}`,
       contentType: 'application/gzip',
       ttlMs: VERSIONED_TTL_MS,
     };
@@ -100,9 +101,10 @@ function manifestLabel(entry) {
   try {
     const manifest = JSON.parse(new TextDecoder().decode(entry.body));
     const version = String(manifest?.version || '');
-    const build = Number(manifest?.build);
-    if (!LABEL_PARTS_RE.test(version) || !Number.isInteger(build) || build < 1 || build > 999_999) return '';
-    return `${version}-local.${build}`;
+    const build = manifest?.build === undefined || manifest?.build === null ? 0 : Number(manifest.build);
+    if (!LABEL_PARTS_RE.test(version) || !Number.isInteger(build) || build < 0 || build > 999_999) return '';
+    if (build > 0) return `${version}-local.${build}`;
+    return Number(version.split('.')[0]) >= 1 ? version : '';
   } catch {
     return '';
   }
