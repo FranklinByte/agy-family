@@ -242,6 +242,9 @@ function adoptIntoManagedInstall() {
   try {
     if (isManagedPath(THIS_CLI_PATH) || !PACKAGE_ROOT.split(/[\\/]/).includes('node_modules')) return;
     const res = ensureManagedInstall({ packageRoot: PACKAGE_ROOT, label: CLI_VERSION_LABEL });
+    if (res.changed && !['hook-run', 'drain-pending', '--version', '-v'].includes(process.argv[2])) {
+      console.error(`ℹ agy-family v${CLI_VERSION_LABEL} 已就绪：之后会从家庭组看板自动更新，无需再手动安装（关闭：agy-family autoupdate off）。`);
+    }
     if (res.changed && inspectAntigravityIntegration().hookEnabled) {
       installAntigravityIntegration({ executable: process.execPath, cliPath: hookCliPath() });
       if (inspectStatusLineTap().installed) {
@@ -791,6 +794,13 @@ async function main() {
   adoptIntoManagedInstall();
 
   if (cmd === 'drain-pending') {
+    // Upgrade check first, and independent of the sync below: if a build ever ships with a broken sync,
+    // it must still be able to replace itself. Throttled and opt-out aware; never throws.
+    try {
+      await maybeAutoUpdate({ baseUrl: selfUpdateBaseUrl(), currentVersion: CLI_VERSION });
+    } catch {
+      // Never let an update problem disturb background syncing.
+    }
     await drainPendingSync({
       worker: args[1],
       getConfig: () => inspectAntigravityIntegration().hookEnabled && readJsonSafe(clientConfigPath()),
@@ -802,12 +812,6 @@ async function main() {
         return runSyncOnce({ cfg, quiet: true, assertCurrent });
       },
     });
-    // After the turn's sync, let this family's own branch upgrade itself from the board (throttled, opt-out aware).
-    try {
-      await maybeAutoUpdate({ baseUrl: selfUpdateBaseUrl(), currentVersion: CLI_VERSION });
-    } catch {
-      // Never let an update problem disturb background syncing.
-    }
     return;
   }
   // The OS may have stopped the detached worker (for example during reboot).
