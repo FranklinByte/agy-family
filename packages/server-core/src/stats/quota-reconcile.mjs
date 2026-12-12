@@ -637,6 +637,11 @@ export function classifyQuotaPoolForModel(rawModel) {
   return s.includes('gemini') ? 'gemini' : null;
 }
 
+/** The owner of the plan (role `manager`): shown on the board like everyone else, never judged against a share. */
+export function isQuotaImmune(member) {
+  return member?.role === 'manager';
+}
+
 /**
  * Derive per-member real weekly subscription quota usage directly from the master / reconciled
  * subscription quota remaining % and each pool's automatic reset window (`weeklyResetAt - 7d`..`now`).
@@ -644,11 +649,6 @@ export function classifyQuotaPoolForModel(rawModel) {
  * - When a weekly pool resets back to 100% (or passes `weeklyResetAt`), every member's current-cycle quota
  *   consumption resets automatically to 0% while all historical `usage_buckets` stay intact in the DB.
  */
-/** The owner of the plan (role `manager`): shown on the board like everyone else, never judged against a share. */
-export function isQuotaImmune(member) {
-  return member?.role === 'manager';
-}
-
 export function computeSubscriptionQuotaAllocation({
   masterSubscriptionQuota, buckets = [], membersRaw = [], devices = [], changes = [], quotasMap = new Map(), settings = {}, now = Date.now(),
 } = {}) {
