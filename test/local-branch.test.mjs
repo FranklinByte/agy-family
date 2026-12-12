@@ -603,7 +603,7 @@ test('family feed: what the board sends is re-validated, reminders repeat until 
   const t0 = Date.UTC(2026, 11, 13, 9, 0, 0);
 
   assert.equal(saveFamilyFeed(dir, undefined, t0), false, 'boards without a feed are left alone');
-  assert.deepEqual(readFamilyFeed(dir), { notices: [], build: { stable: '', canary: '' } });
+  assert.deepEqual(readFamilyFeed(dir), { notices: [], build: { stable: '', canary: '' }, diagRequestedAt: 0 });
 
   saveFamilyFeed(dir, {
     notices: [

@@ -5,7 +5,7 @@ import { encodeInviteUri } from '../../../core/src/invite.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { latestClientBuildsFresh } from '../client-download.mjs';
-import { loadDeviceDiagnostics } from '../device-diag.mjs';
+import { DIAG_REQUEST_MAX_AGE_MS, loadDeviceDiagnostics, sanitizeDeviceDiag, sanitizeDiagReport } from '../device-diag.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
@@ -119,12 +119,28 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       deviceRows = [];
     }
     const deviceDiagnostics = await loadDeviceDiagnostics(db);
+    // Devices that reported (self-check or detailed report) but never completed a sync are listed too.
+    const listedDevices = new Set((deviceRows || []).map((d) => `${d.member_id}\u0000${d.device_id}`));
+    for (const key of deviceDiagnostics.keys()) {
+      if (listedDevices.has(key)) continue;
+      const [memberId, deviceId] = key.split('\u0000');
+      const entry = deviceDiagnostics.get(key);
+      (deviceRows = deviceRows || []).push({ member_id: memberId, device_id: deviceId, client_version: entry.diag?.build || '', last_seen_at: entry.updatedAt, platform: '', neverSynced: true });
+    }
+    let diagRequests = new Map();
+    try {
+      const reqRows = await db.all('SELECT member_id, requested_at FROM diag_requests');
+      diagRequests = new Map((reqRows || []).filter((r) => now - Number(r.requested_at) < DIAG_REQUEST_MAX_AGE_MS).map((r) => [r.member_id, Number(r.requested_at)]));
+    } catch {
+      diagRequests = new Map();
+    }
     const devicesByMember = new Map();
     for (const d of deviceRows || []) {
       const list = devicesByMember.get(d.member_id) || [];
       const diagEntry = deviceDiagnostics.get(`${d.member_id}\u0000${d.device_id}`);
       list.push({
-        ...(diagEntry ? { diag: diagEntry.diag, diagAt: diagEntry.updatedAt } : {}),
+        ...(diagEntry?.diag ? { diag: diagEntry.diag, diagAt: diagEntry.updatedAt } : {}),
+        ...(diagEntry?.reportAt ? { reportAt: diagEntry.reportAt } : {}),
         deviceId: d.device_id,
         platform: d.platform || '',
         clientKind: d.client_kind || '',
@@ -135,6 +151,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         lastSeenAt: d.last_seen_at || null,
         firstSeenAt: d.first_seen_at || null,
         usageThroughAt: d.through_at || null,
+        ...(d.neverSynced ? { neverSynced: true } : {}),
       });
       devicesByMember.set(d.member_id, list);
     }
@@ -192,6 +209,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         lock,
         versionReports: reports.get(m.id) || [],
         devices: devicesByMember.get(m.id) || [],
+        ...(diagRequests.has(m.id) ? { diagRequestedAt: diagRequests.get(m.id) } : {}),
       };
     }));
     // Newest client builds, for the device status overview (which devices are behind).
@@ -358,6 +376,49 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       },
       201,
     );
+  }
+
+  // Ask a member's devices for a detailed diagnostic report; each device answers once after its next turn.
+  const diagnoseMatch = path.match(/^\/api\/admin\/members\/([^/]+)\/diagnose$/);
+  if (diagnoseMatch && (request.method === 'POST' || request.method === 'DELETE')) {
+    const id = safeDecodeURIComponent(diagnoseMatch[1]);
+    const exists = await db.get('SELECT id FROM members WHERE id = ? AND active = 1', [id]);
+    if (!exists) return adminJsonRes({ error: 'Member not found.' }, 404);
+    if (request.method === 'DELETE') {
+      await db.run('DELETE FROM diag_requests WHERE member_id = ?', [id]);
+      return adminJsonRes({ ok: true, requestedAt: null });
+    }
+    await db.run('INSERT INTO diag_requests (member_id, requested_at) VALUES (?, ?) ON CONFLICT (member_id) DO UPDATE SET requested_at = excluded.requested_at', [id, now]);
+    return adminJsonRes({ ok: true, requestedAt: now });
+  }
+
+  // One device's latest self-check and detailed report.
+  const reportMatch = path.match(/^\/api\/admin\/devices\/([^/]+)\/([^/]+)\/report$/);
+  if (reportMatch && request.method === 'GET') {
+    const memberId = safeDecodeURIComponent(reportMatch[1]);
+    const deviceId = safeDecodeURIComponent(reportMatch[2]);
+    let row = null;
+    try {
+      row = await db.get('SELECT diag_json, updated_at, report_json, report_at FROM device_diagnostics WHERE member_id = ? AND device_id = ?', [memberId, deviceId]);
+    } catch {
+      row = null;
+    }
+    if (!row) return adminJsonRes({ error: 'No diagnostics for this device.' }, 404);
+    const parse = (text, fn) => {
+      try {
+        return text ? fn(JSON.parse(text)) : null;
+      } catch {
+        return null;
+      }
+    };
+    return adminJsonRes({
+      memberId,
+      deviceId,
+      diag: parse(row.diag_json, sanitizeDeviceDiag),
+      diagAt: Number(row.updated_at) || null,
+      report: parse(row.report_json, sanitizeDiagReport),
+      reportAt: Number(row.report_at) || null,
+    });
   }
 
   const rotateMatch = path.match(/^\/api\/admin\/members\/([^/]+)\/rotate$/);
@@ -620,6 +681,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         { sql: 'DELETE FROM member_devices WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_diagnostics WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM notice_acks WHERE member_id = ?', params: [id] },
+        { sql: 'DELETE FROM diag_requests WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM subscription_quotas WHERE scope = ?', params: [`member:${id}`] },
         { sql: 'DELETE FROM web_sessions WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM web_tickets WHERE member_id = ?', params: [id] },

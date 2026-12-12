@@ -7,7 +7,7 @@ let activeCustomFocusIdx = -1;
 let confirmResolver = null;
 
 function syncModalScrollLock() {
-  const anyOpen = Boolean(document.querySelector('#adminOverlay.open, #guideOverlay.open, #upgradeOverlay.open, #noticeOverlay.open, #confirmOverlay.open'));
+  const anyOpen = Boolean(document.querySelector('#adminOverlay.open, #guideOverlay.open, #upgradeOverlay.open, #noticeOverlay.open, #diagOverlay.open, #confirmOverlay.open'));
   document.documentElement.classList.toggle('modal-open', anyOpen);
   document.body.classList.toggle('modal-open', anyOpen);
 }

@@ -1,7 +1,14 @@
 // Member status probe (/api/member/status) and usage/quota sync ingestion (/api/sync).
 
 import { isHostedUsageSource, normalizeUsageSource } from '../../../core/src/usage-sources.mjs';
-import { MARK_DEVICE_MISMATCH_SQL, sanitizeDeviceDiag, UPSERT_DEVICE_DIAG_SQL } from '../device-diag.mjs';
+import {
+  MARK_DEVICE_MISMATCH_SQL,
+  MAX_REPORT_BYTES,
+  sanitizeDeviceDiag,
+  sanitizeDiagReport,
+  UPSERT_DEVICE_DIAG_SQL,
+  UPSERT_DEVICE_REPORT_SQL,
+} from '../device-diag.mjs';
 import { buildFamilyFeed } from '../family-feed.mjs';
 import { ackNotices } from '../notices.mjs';
 
@@ -136,6 +143,42 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       {},
       { allowCors: false },
     );
+  }
+
+  // A device reports its self-check outside a sync (the sync failed), and/or a detailed report the owner asked
+  // for (Bearer member token). Everything is re-validated and filtered again; nothing else is stored.
+  if (request.method === 'POST' && path === '/api/member/report') {
+    const repClientIp = extractClientIp(request);
+    const repBlocked = await auth.checkRateLimit('sync-auth', repClientIp, now);
+    if (repBlocked) {
+      return jsonRes({ error: `Too many failed auth attempts. Retry in ${repBlocked.retrySec}s.` }, 429, { 'Retry-After': String(repBlocked.retrySec) });
+    }
+    const repToken = extractBearer(request);
+    const repMember = repToken ? await db.get('SELECT id FROM members WHERE token_hash = ? AND active = 1', [await sha256Hex(repToken)]) : null;
+    if (!repMember) {
+      await auth.recordAuthFailure('sync-auth', repClientIp, now);
+      return jsonRes({ error: 'Invalid or revoked member token.' }, 401);
+    }
+    await auth.clearAuthFailure('sync-auth', repClientIp);
+    const repBody = await readJsonBody(request, MAX_REPORT_BYTES + 16 * 1024);
+    const repDevice = String(repBody?.deviceId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+    if (!repDevice) return jsonRes({ error: 'Missing valid deviceId.' }, 400);
+    // A device that never managed to sync may still report, within the usual per-member device limit.
+    const known = await db.get(
+      'SELECT (SELECT COUNT(*) FROM member_devices WHERE member_id = ? AND device_id = ?) + (SELECT COUNT(*) FROM device_diagnostics WHERE member_id = ? AND device_id = ?) AS here, (SELECT COUNT(*) FROM device_diagnostics WHERE member_id = ?) AS total',
+      [repMember.id, repDevice, repMember.id, repDevice, repMember.id],
+    );
+    if (!Number(known?.here) && Number(known?.total) >= MAX_DEVICES_PER_MEMBER) {
+      return jsonRes({ error: 'Too many devices for this member.' }, 409);
+    }
+    const repDiag = sanitizeDeviceDiag(repBody?.diag);
+    const repReport = repBody?.report === undefined ? null : sanitizeDiagReport(repBody.report);
+    if (repBody?.report !== undefined && !repReport) return jsonRes({ error: 'Report is not usable.' }, 413);
+    const stmts = [];
+    if (repDiag) stmts.push({ sql: UPSERT_DEVICE_DIAG_SQL, params: [repMember.id, repDevice, JSON.stringify(repDiag), now] });
+    if (repReport) stmts.push({ sql: UPSERT_DEVICE_REPORT_SQL, params: [repMember.id, repDevice, JSON.stringify({ ...repReport, receivedAt: now }), now, now] });
+    if (stmts.length) await runBatchedWrites(db, stmts);
+    return jsonRes({ ok: true, diag: Boolean(repDiag), report: Boolean(repReport) }, 200, {}, { allowCors: false });
   }
 
   // A member confirms must-read notices from the client (Bearer member token): `/family ok`, `agy-family notices ok`

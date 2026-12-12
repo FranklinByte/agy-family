@@ -73,6 +73,26 @@ export function assessClientDevice(device, opts) {
     } else if (diag.acct && diag.acct.status === 'unknown') {
       add('note', '读不到本机登录的账号（用量仍会计入）', 'Cannot read the signed-in account (usage is still counted)');
     }
+    const stageNames = {
+      'hook-pre': ['对话开始时', 'turn start'], 'hook-stop': ['对话结束时', 'turn end'], statusline: ['状态栏', 'status line'],
+      sync: ['后台同步', 'sync'], update: ['自动更新', 'auto-update'], launcher: ['启动', 'launcher'], notice: ['公告', 'notices'],
+      cli: ['命令行', 'command line'], report: ['诊断上报', 'report'],
+    };
+    const recent = (Array.isArray(diag.errs) ? diag.errs : []).filter((e) => e && now - Number(e.at) < 24 * 3600 * 1000);
+    if (recent.length) {
+      const total = recent.reduce((sum, e) => sum + (Number(e.n) || 1), 0);
+      const first = recent[0];
+      const where = (stageNames[first.stage] || [first.stage, first.stage])[zh ? 0 : 1];
+      const text = String(first.msg || '');
+      const short = text.length > 90 ? text.slice(0, 89) + '…' : text;
+      // A couple of network hiccups are normal; anything else, or repeated, is worth a look.
+      const transient = recent.every((e) => /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|UND_ERR|fetch failed|aborted|timeout|HTTP_5\d\d/i.test(String(e.code || '') + ' ' + String(e.msg || '')));
+      add(
+        transient && total < 3 ? 'note' : 'warn',
+        '最近 24 小时出错 ' + total + ' 次（' + where + '）：' + short,
+        total + ' error(s) in the last 24 h (' + where + '): ' + short,
+      );
+    }
   } else if (device && device.accountStatus === 'mismatch') {
     add('warn', '账号不匹配（该设备未上报自检信息）', 'Account mismatch (no self-check from this device)');
   }

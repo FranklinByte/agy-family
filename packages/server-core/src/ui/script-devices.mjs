@@ -5,6 +5,17 @@
 export const SCRIPT_DEVICES = `// --- Device status ---
 const DEVICE_NL = String.fromCharCode(10);
 let deviceReminderText = '';
+let diagReportText = '';
+const DEVICE_STAGE_ZH = { 'hook-pre': '对话开始时', 'hook-stop': '对话结束时', statusline: '状态栏', sync: '后台同步', update: '自动更新', launcher: '启动', notice: '公告', cli: '命令行', report: '诊断上报' };
+function deviceStageName(stage) {
+  return lang === 'zh' ? (DEVICE_STAGE_ZH[stage] || stage) : stage;
+}
+function fmtDiagTime(ts) {
+  if (!ts) return '';
+  const d = new Date(Number(ts));
+  const p = (n) => String(n).padStart(2, '0');
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
 
 function deviceStateWord(a) {
   if (a.state === 'old') return lang === 'zh' ? '原版' : 'upstream';
@@ -112,8 +123,15 @@ function renderAdminDeviceHealth(data) {
   const rows = [];
   for (const m of members) {
     const devices = Array.isArray(m.devices) ? m.devices : [];
+    const reqAt = Number(m.diagRequestedAt) || 0;
+    const answered = reqAt && devices.length && devices.every((dev) => Number(dev.reportAt || 0) >= reqAt);
+    const reqState = reqAt && !answered
+      ? '<span class="dh-req">' + esc(lang === 'zh' ? '已请求详细诊断（' + fmtAgo(reqAt) + '），对方下次使用反重力后自动上传' : 'Report requested ' + fmtAgo(reqAt) + '; uploads after their next turn') + '</span>'
+      : '';
     const head = '<div class="dh-member">' + esc(m.name) +
-      (m.role === 'manager' ? ' <span class="ntag ntag-gray">' + esc(lang === 'zh' ? '管理员' : 'manager') + '</span>' : '') + '</div>';
+      (m.role === 'manager' ? ' <span class="ntag ntag-gray">' + esc(lang === 'zh' ? '管理员' : 'manager') + '</span>' : '') +
+      (devices.length ? '<button type="button" class="btn btn-sm" data-diag-request="' + esc(m.id) + '" title="' + esc(lang === 'zh' ? '让这位成员的设备在后台上传一份详细诊断（不含邮箱、路径、密钥和聊天内容），对方无需任何操作' : 'Ask the devices of this member for a detailed report; no action needed on their side') + '">' + esc(lang === 'zh' ? '请求详细诊断' : 'Request report') + '</button>' : '') +
+      reqState + '</div>';
     if (!devices.length) {
       attention += 1;
       otherLines.push('· ' + m.name + (lang === 'zh' ? '：还没有安装客户端并加入' : ': has not installed the client yet'));
@@ -139,11 +157,25 @@ function renderAdminDeviceHealth(data) {
       }
       const cls = a.state === 'old' || a.state === 'bad' ? 'is-bad' : a.state === 'warn' || a.state === 'behind' ? 'is-warn' : a.state === 'idle' ? 'is-idle' : 'is-ok';
       const ico = cls === 'is-ok' ? '✓' : cls === 'is-idle' ? '–' : '!';
+      const errs = dev.diag && Array.isArray(dev.diag.errs) ? dev.diag.errs : [];
+      const errHtml = errs.length
+        ? '<details class="dh-errs"><summary>' + esc(lang === 'zh' ? '最近错误（' + errs.length + ' 种）' : 'Recent errors (' + errs.length + ')') + '</summary>' +
+            errs.map((e) => '<div class="dh-err">' + esc(fmtDiagTime(e.at) + ' · ' + deviceStageName(e.stage) + (e.code ? ' · ' + e.code : '') + ' · ' + e.msg + (Number(e.n) > 1 ? '（×' + e.n + '）' : '')) +
+              (Array.isArray(e.st) && e.st.length ? '<div class="dh-err-st mono">' + esc(e.st.join(' ← ')) + '</div>' : '') + '</div>').join('') +
+          '</details>'
+        : '';
+      const reportBtn = dev.reportAt
+        ? '<button type="button" class="btn btn-sm dh-report-btn" data-device-report="' + esc(m.id + '|' + dev.deviceId) + '" data-device-label="' + esc(m.name + ' · ' + tag + ' ' + (dev.platform || '')) + '">' +
+            esc((lang === 'zh' ? '诊断报告 · ' : 'Report · ') + fmtAgo(dev.reportAt)) + '</button>'
+        : '';
       return '<div class="dh-dev ' + cls + '"><span class="dh-ico">' + ico + '</span><span>' +
           '<span class="mono">' + esc(tag + ' ' + (dev.platform || '?') + ' · v' + (dev.clientVersion || '?')) + '</span>' +
           (dev.diag && dev.diag.channel === 'canary' ? ' <span class="ntag ntag-gray">' + esc(lang === 'zh' ? '先行通道' : 'canary') + '</span>' : '') +
           ' <span class="dh-ago">' + esc((lang === 'zh' ? '最近联络 ' : 'seen ') + fmtAgo(dev.lastSeenAt)) + '</span>' +
+          reportBtn +
+          (dev.neverSynced ? '<div class="dh-issue">' + esc(lang === 'zh' ? '这台设备还没有成功同步过，只上报了出错信息' : 'Never synced; only error reports arrived') + '</div>' : '') +
           a.issues.map((i) => '<div class="dh-issue' + (i.level === 'note' ? ' is-note' : '') + '">' + esc(i.text) + '</div>').join('') +
+          errHtml +
         '</span></div>';
     });
     if (oldHere.length) oldByMember.push('· ' + m.name + '：' + oldHere.join(lang === 'zh' ? '、' : ', '));
@@ -182,11 +214,71 @@ function renderAdminDeviceHealth(data) {
     '<div class="dh-list">' + rows.join('') + '</div>';
 }
 
+function formatDiagReport(label, data) {
+  const lines = [];
+  lines.push((lang === 'zh' ? '设备：' : 'Device: ') + label);
+  if (data.reportAt) lines.push((lang === 'zh' ? '详细诊断上传于：' : 'Report uploaded: ') + new Date(data.reportAt).toLocaleString());
+  if (data.diagAt) lines.push((lang === 'zh' ? '自检更新于：' : 'Self-check updated: ') + new Date(data.diagAt).toLocaleString());
+  lines.push('');
+  lines.push(JSON.stringify({ report: data.report, diag: data.diag }, null, 2));
+  return lines.join(DEVICE_NL);
+}
+
 document.getElementById('adminDeviceHealth').addEventListener('click', async (e) => {
+  const reqBtn = e.target.closest('[data-diag-request]');
+  if (reqBtn) {
+    await withBtnLoading(reqBtn, async () => {
+      try {
+        await adminReq('/api/admin/members/' + encodeURIComponent(reqBtn.getAttribute('data-diag-request')) + '/diagnose', { method: 'POST' });
+        showToast(lang === 'zh' ? '已请求，对方下次使用反重力后会在后台自动上传' : 'Requested; uploads after their next turn');
+        await loadAdmin();
+      } catch (err) {
+        showToast(err.message || String(err), 'err');
+      }
+    });
+    return;
+  }
+  const repBtn = e.target.closest('[data-device-report]');
+  if (repBtn) {
+    const [memberId, deviceId] = String(repBtn.getAttribute('data-device-report')).split('|');
+    const label = repBtn.getAttribute('data-device-label') || '';
+    try {
+      const data = await adminReq('/api/admin/devices/' + encodeURIComponent(memberId) + '/' + encodeURIComponent(deviceId) + '/report');
+      diagReportText = formatDiagReport(label, data);
+      document.getElementById('diagSub').textContent = lang === 'zh'
+        ? label + ' · 不含邮箱、用户名、项目路径、密钥和聊天内容。可以整段复制给 AI 帮忙分析。'
+        : label + ' · contains no e-mails, user names, project paths, secrets or chat content.';
+      document.getElementById('diagText').textContent = diagReportText;
+      document.getElementById('diagOverlay').classList.add('open');
+      syncModalScrollLock();
+    } catch (err) {
+      showToast(err.message || String(err), 'err');
+    }
+    return;
+  }
   if (!e.target.closest('[data-device-copy]') || !deviceReminderText) return;
   try {
     await copyText(deviceReminderText);
     showToast(lang === 'zh' ? '提醒文字已复制，可以直接发到群里' : 'Reminder copied');
+  } catch {
+    showToast(lang === 'zh' ? '复制失败' : 'Copy failed', 'err');
+  }
+});
+function closeDiagModal() {
+  document.getElementById('diagOverlay').classList.remove('open');
+  syncModalScrollLock();
+}
+document.getElementById('closeDiag').addEventListener('click', closeDiagModal);
+document.getElementById('diagOverlay').addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) closeDiagModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.getElementById('diagOverlay').classList.contains('open')) closeDiagModal();
+});
+document.getElementById('diagCopyBtn').addEventListener('click', async () => {
+  try {
+    await copyText(diagReportText);
+    showToast(lang === 'zh' ? '诊断报告已复制' : 'Report copied');
   } catch {
     showToast(lang === 'zh' ? '复制失败' : 'Copy failed', 'err');
   }

@@ -3,6 +3,8 @@
 // only known keys, short strings from fixed alphabets, booleans and build labels survive.
 
 // A family build: plain `X.Y.Z` from 1.0.0 up, or the first builds' `X.Y.Z-local.N`.
+import { scrubDiagnosticText } from '../../core/src/scrub.mjs';
+
 const LABEL_RE = /^(?:[1-9]\d{0,3}\.\d{1,4}\.\d{1,4}|\d{1,4}\.\d{1,4}\.\d{1,4}-local\.\d{1,6})$/;
 const NODE_RE = /^v\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 const NAME_RE = /^[a-z][a-z0-9-]{0,23}$/;
@@ -14,8 +16,28 @@ export const CREATE_DEVICE_DIAGNOSTICS_SQL = `CREATE TABLE IF NOT EXISTS device_
     diag_json TEXT,
     updated_at INTEGER NOT NULL,
     last_mismatch_at INTEGER,
+    report_json TEXT,
+    report_at INTEGER,
     PRIMARY KEY (member_id, device_id)
   )`;
+
+/** For boards whose table was created before detailed reports existed. */
+export const ADD_DEVICE_REPORT_COLUMNS_SQL = [
+  'ALTER TABLE device_diagnostics ADD COLUMN report_json TEXT',
+  'ALTER TABLE device_diagnostics ADD COLUMN report_at INTEGER',
+];
+
+// The owner asked a member's devices for a detailed report (answered by each device once, within a day).
+export const CREATE_DIAG_REQUESTS_SQL = `CREATE TABLE IF NOT EXISTS diag_requests (
+    member_id TEXT PRIMARY KEY,
+    requested_at INTEGER NOT NULL
+  )`;
+export const DIAG_REQUEST_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const MAX_REPORT_BYTES = 48 * 1024;
+
+export const UPSERT_DEVICE_REPORT_SQL = `INSERT INTO device_diagnostics (member_id, device_id, report_json, report_at, updated_at)
+  VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT (member_id, device_id) DO UPDATE SET report_json = excluded.report_json, report_at = excluded.report_at`;
 
 // Last time this device synced while signed into an account the client considers non-family. Its usage in
 // that state is not reported, so for the rest of the quota cycle the member's real consumption is unknown
@@ -29,8 +51,58 @@ export const UPSERT_DEVICE_DIAG_SQL = `INSERT INTO device_diagnostics (member_id
   ON CONFLICT (member_id, device_id) DO UPDATE SET diag_json = excluded.diag_json, updated_at = excluded.updated_at`;
 
 function cleanText(value, max) {
-  // Printable characters only; this text is shown to the admin, never interpreted.
-  return String(value || '').replace(/[^\x20-\x7E一-鿿]/g, '').slice(0, max);
+  // Printable characters only, after the privacy filter (a second pass on top of the device's own); this text
+  // is shown to the admin, never interpreted.
+  return scrubDiagnosticText(String(value || '').replace(/[^\x20-\x7E一-鿿…\n]/g, ''), { max });
+}
+
+const STAGES = new Set(['hook-pre', 'hook-stop', 'statusline', 'sync', 'update', 'launcher', 'notice', 'cli', 'report']);
+const CODE_RE = /^[A-Z][A-Z0-9_]{1,39}$/;
+
+/** Recent client errors carried by a self-check (`diag.errs`), re-validated. */
+export function sanitizeDiagErrors(raw, { limit = 6, frames = 3 } = {}) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const e of raw.slice(0, limit)) {
+    if (!e || typeof e !== 'object' || !STAGES.has(e.stage)) continue;
+    const msg = cleanText(e.msg, 300);
+    const at = Number(e.at);
+    if (!msg || !Number.isFinite(at) || at <= 0) continue;
+    const item = { at, stage: e.stage, msg, n: Math.max(1, Math.min(1_000_000, Math.floor(Number(e.n) || 1))) };
+    if (CODE_RE.test(String(e.code || ''))) item.code = String(e.code);
+    const st = Array.isArray(e.st) ? e.st.slice(0, frames).map((f) => cleanText(f, 200)).filter(Boolean) : [];
+    if (st.length) item.st = st;
+    out.push(item);
+  }
+  return out;
+}
+
+const REPORT_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+
+/**
+ * A detailed diagnostic report, re-validated: plain JSON only (objects, arrays, numbers, booleans, short strings),
+ * limited depth, width and size, every string through the privacy filter. Returns null when unusable.
+ */
+export function sanitizeDiagReport(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== 1) return null;
+  const walk = (value, depth) => {
+    if (value === null || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value === 'string') return cleanText(value, 300);
+    if (depth >= 5) return null;
+    if (Array.isArray(value)) return value.slice(0, 30).map((v) => walk(v, depth + 1));
+    if (typeof value === 'object') {
+      const obj = {};
+      for (const [k, v] of Object.entries(value).slice(0, 40)) {
+        if (REPORT_KEY_RE.test(k)) obj[k] = walk(v, depth + 1);
+      }
+      return obj;
+    }
+    return null;
+  };
+  const clean = walk(raw, 0);
+  const text = JSON.stringify(clean);
+  return text.length <= MAX_REPORT_BYTES ? clean : null;
 }
 
 /** Returns a compact, fully validated self-check object, or null when the input is unusable. */
@@ -62,6 +134,8 @@ export function sanitizeDeviceDiag(raw) {
   const updErr = cleanText(raw.updErr, 120);
   if (updErr) out.updErr = updErr;
   if (LABEL_RE.test(String(raw.pending || ''))) out.pending = String(raw.pending);
+  const errs = sanitizeDiagErrors(raw.errs);
+  if (errs.length) out.errs = errs;
   return out;
 }
 
@@ -69,11 +143,17 @@ export function sanitizeDeviceDiag(raw) {
 export async function loadDeviceDiagnostics(db) {
   const map = new Map();
   try {
-    const rows = await db.all('SELECT member_id, device_id, diag_json, updated_at FROM device_diagnostics');
+    let rows;
+    try {
+      rows = await db.all('SELECT member_id, device_id, diag_json, updated_at, report_at FROM device_diagnostics');
+    } catch {
+      rows = await db.all('SELECT member_id, device_id, diag_json, updated_at FROM device_diagnostics');
+    }
     for (const r of rows || []) {
       try {
         const diag = r.diag_json ? sanitizeDeviceDiag(JSON.parse(r.diag_json)) : null;
-        if (diag) map.set(`${r.member_id}\u0000${r.device_id}`, { diag, updatedAt: Number(r.updated_at) || null });
+        const reportAt = Number(r.report_at) || null;
+        if (diag || reportAt) map.set(`${r.member_id}\u0000${r.device_id}`, { diag, updatedAt: Number(r.updated_at) || null, reportAt });
       } catch {
         // Skip unreadable rows.
       }

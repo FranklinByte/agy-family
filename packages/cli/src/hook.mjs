@@ -8,6 +8,7 @@
 import { manualRecoveryGuide } from '../../core/src/version-recovery.mjs';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { makeClientDiagBuilder } from './diagnostics.mjs';
+import { recordClientError } from './error-log.mjs';
 import {
   ackNoticesLocally,
   dueNoticeReminder,
@@ -898,8 +899,9 @@ export async function handlePreInvocation(
         markNoticesShown(configDir, dueNotices.map((n) => n.id), now);
         return buildZeroTokenResponse(formatNoticeReminder(dueNotices, { boardUrl: cfg.url }));
       }
-    } catch {
+    } catch (err) {
       // A notice problem must never get in the way of the member's work.
+      recordClientError('notice', err, { home, now });
     }
 
     if (!lastRes) return {};

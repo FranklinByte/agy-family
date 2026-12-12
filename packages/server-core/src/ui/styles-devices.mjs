@@ -47,4 +47,27 @@ export const STYLES_DEVICES = `
   .dh-issue { color: var(--ink); }
   .dh-dev.is-bad .dh-issue { color: var(--danger); }
   .dh-issue.is-note, .dh-dev.is-bad .dh-issue.is-note { color: var(--muted); }
+  .dh-member { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .dh-member .btn { height: 22px; padding: 0 8px; font-size: 11px; font-weight: 500; }
+  .dh-req { font-size: 11px; font-weight: 400; color: var(--warn); }
+  .dh-errs { margin-top: 3px; }
+  .dh-errs summary { cursor: pointer; color: var(--body); font-size: 11.5px; }
+  .dh-err { font-size: 11.5px; color: var(--body); margin-top: 3px; padding-left: 10px; border-left: 2px solid var(--hairline-strong); }
+  .dh-err-st { font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; }
+  .dh-dev .dh-report-btn { height: 20px; padding: 0 7px; font-size: 11px; margin-left: 6px; vertical-align: 1px; }
+  .modal-card.diag-modal { width: min(820px, 100%); }
+  .diag-sub { font-size: 12px; color: var(--muted); margin: -8px 0 10px; }
+  .diag-text {
+    font-size: 11.5px;
+    line-height: 1.5;
+    background: var(--canvas-soft);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    padding: 10px 12px;
+    max-height: 60vh;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
 `;

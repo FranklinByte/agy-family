@@ -3,13 +3,15 @@
 // The point is that the family manager can see what is wrong with a member's device without asking the
 // member to run commands: which build runs, whether self-update works, whether Antigravity hooks are on,
 // and whether each local sign-in record matches the bound family account. It contains no email addresses,
-// no hashes, no paths and no usage content — only build labels, booleans and short source names.
+// no hashes, no paths and no usage content — only build labels, booleans and short source names, plus the most
+// recent errors after the privacy filter in core/scrub.mjs (no e-mails, tokens, user names or project paths).
 
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
+import { recentErrorsForDiag } from './error-log.mjs';
 import { readManagedState } from './managed-install.mjs';
 import { isAutoUpdateEnabled, readUpdateChannel, readUpdateState } from './self-update.mjs';
 
@@ -23,6 +25,7 @@ export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled =
   const update = readUpdateState(home);
   const managed = readManagedState(home);
   const surfaces = Array.isArray(account?.surfaces) ? account.surfaces : [];
+  const errs = recentErrorsForDiag(home);
   return {
     v: 1,
     build: localVersionLabel(),
@@ -38,7 +41,19 @@ export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled =
       primary: String(account?.primarySource || 'none').slice(0, 24),
       src: surfaces.slice(0, 8).map((s) => ({ s: String(s.source || '').slice(0, 24), m: s.matches === null ? null : Boolean(s.matches) })),
     },
+    ...(errs.length ? { errs } : {}),
   };
+}
+
+/**
+ * The self-check for a report sent outside a sync (when the sync itself failed): fresh state and errors, with the
+ * account part taken from the last self-check that went out with a sync (detecting it again here would be slow).
+ */
+export function diagForReport({ home = homedir(), hookEnabled = null, env = process.env } = {}) {
+  const diag = collectClientDiag({ home, hookEnabled, account: null, env });
+  const last = readJsonSafe(lastDiagPath(home));
+  if (last?.diag?.acct) diag.acct = last.diag.acct;
+  return diag;
 }
 
 /**
@@ -51,7 +66,7 @@ export function makeClientDiagBuilder({ home = homedir(), baseVersion, hookEnabl
     const hash = createHash('sha256').update(JSON.stringify(diag)).digest('hex');
     const last = readJsonSafe(lastDiagPath(home));
     if (last?.hash === hash && now - Number(last.sentAt || 0) < RESEND_INTERVAL_MS) return null;
-    writeJsonAtomic(lastDiagPath(home), { hash, sentAt: now }, 0o600);
+    writeJsonAtomic(lastDiagPath(home), { hash, sentAt: now, diag }, 0o600);
     return diag;
   };
 }

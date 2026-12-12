@@ -36,6 +36,18 @@ else's usage is missing; (2) after the first install, fixing things must not req
   produces a ready-to-paste reminder naming the members and the install command; a one-line banner on the
   board points there while any device is still on the upstream client. `/api/board` carries
   `clientBuilds.stable` and `recentDevices[].clientVersion`; `/api/admin/overview` carries `clientBuilds`.
+- **Error reporting** (`packages/core/src/scrub.mjs`, `packages/cli/src/error-log.mjs`): failures the client
+  swallows (hooks fail open, background sync, auto-update, notices, launcher rollbacks via
+  `app/launch-error.json`) go to `~/.config/agy-family/error-log.json` (deduplicated, ≤ 20, ≤ 7 days) and the
+  newest ride in the self-check (`diag.errs`). A failed background sync also posts the self-check on its own
+  (`POST /api/member/report`, at most every 10 min). Everything passes `scrubDiagnosticText` on the device and
+  again on the board: no e-mails, tokens, hashes, invite links, user names in paths, or paths outside a short
+  allow-list (agy-family, `~/.gemini`, Antigravity and Node.js locations).
+- **Remote diagnosis**: the owner clicks 请求详细诊断 in 家庭组管理 → 家庭成员 (or runs
+  `agy-family diagnose <name> --request`). The family feed carries `diagRequestedAt`; each of the member's
+  devices uploads one detailed report (install, hooks, update and sync state, Antigravity folders, full error
+  log) after its next turn. Read it with 诊断报告 in the console (copyable) or `agy-family diagnose <name>`.
+  Tables: `device_diagnostics.report_json/report_at`, `diag_requests` (requests expire after 24 h).
 - **Unverified-peer safeguard** (`usage-coverage.mjs`, `quota-reconcile.mjs`, `caps-lock.mjs`): a member seen
   syncing from a non-family account during a quota cycle has unknown consumption for that cycle. While such a
   peer exists, other members are auto-locked only at `UNVERIFIED_PEER_LOCK_FACTOR` (2×) of their own quota

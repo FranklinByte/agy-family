@@ -33,8 +33,11 @@ function cleanText(value, max, { multiline = false } = {}) {
 }
 
 function sanitizeFeed(raw) {
-  const feed = { notices: [], build: { stable: '', canary: '' } };
+  const feed = { notices: [], build: { stable: '', canary: '' }, diagRequestedAt: 0 };
   if (!raw || typeof raw !== 'object') return feed;
+  // When the owner asked this member's devices for a detailed diagnostic report (see error-log.mjs).
+  const requested = Number(raw.diagRequestedAt);
+  if (Number.isFinite(requested) && requested > 0) feed.diagRequestedAt = requested;
   for (const n of Array.isArray(raw.notices) ? raw.notices.slice(0, MAX_FEED_NOTICES) : []) {
     const id = String(n?.id || '');
     const title = cleanText(n?.title, MAX_TITLE);

@@ -13,7 +13,7 @@
 //
 // Keep this file dependency-free and small: it is the one piece that is not replaced on every upgrade.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -92,6 +92,19 @@ function candidates() {
   return bundled ? [...managed, bundled] : managed;
 }
 
+// Leave the reason a build could not be loaded for the client to report (error-log.mjs filters it again).
+function rememberLoadFailure(err, label) {
+  try {
+    const file = join(homedir(), '.config', 'agy-family', 'app', 'launch-error.json');
+    const prev = readJson(file) || {};
+    const home = homedir();
+    const msg = String((err && err.message) || err || '').split(home).join('~').slice(0, 300);
+    const code = /^[A-Z][A-Z0-9_]{1,39}$/.test(String((err && err.code) || '')) ? String(err.code) : '';
+    const same = prev.msg === msg && prev.label === label;
+    writeFileSync(file, JSON.stringify({ at: Date.now(), first: same ? prev.first || prev.at : Date.now(), count: same ? (Number(prev.count) || 1) + 1 : 1, code, msg, label }));
+  } catch {}
+}
+
 async function main() {
   const list = candidates();
   if (!list.length) throw new Error('no usable build found. Reinstall with the command from your family manager.');
@@ -104,6 +117,7 @@ async function main() {
       return;
     } catch (err) {
       lastErr = err;
+      rememberLoadFailure(err, c.label);
     }
   }
   throw lastErr || new Error('no build could be loaded.');

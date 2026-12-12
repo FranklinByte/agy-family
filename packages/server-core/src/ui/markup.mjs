@@ -252,6 +252,19 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   </div>
 </div>
 
+<!-- Device diagnostic report -->
+<div class="overlay" id="diagOverlay">
+  <div class="modal-card diag-modal" role="dialog" aria-modal="true" aria-labelledby="diagModalTitle">
+    <div class="modal-head">
+      <h2 id="diagModalTitle">设备诊断报告</h2>
+      <button class="btn btn-ghost btn-icon" id="closeDiag" title="Close" aria-label="Close">✕</button>
+    </div>
+    <div class="diag-sub" id="diagSub"></div>
+    <pre class="diag-text mono" id="diagText"></pre>
+    <div class="notice-foot"><button type="button" class="btn btn-primary" id="diagCopyBtn">复制全部内容</button></div>
+  </div>
+</div>
+
 <!-- Board & CLI Upgrade Modal -->
 <div class="overlay" id="upgradeOverlay">
   <div class="modal-card upg-modal-card">

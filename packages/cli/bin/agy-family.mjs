@@ -48,7 +48,9 @@ import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
 import { localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-build.mjs';
-import { makeClientDiagBuilder } from '../src/diagnostics.mjs';
+import { diagForReport, makeClientDiagBuilder } from '../src/diagnostics.mjs';
+import { assessClientDevice } from '../../core/src/device-health.mjs';
+import { maybeSendRequestedReport, readClientErrors, recordClientError, reportNow } from '../src/error-log.mjs';
 import {
   ackNoticesLocally,
   flushNoticeAcks,
@@ -186,6 +188,8 @@ Join a Family Group (Member):
   agy-family update [--from <board-url>]        Upgrade agy-family from your family board (verified download) & refresh hooks/skill
   agy-family autoupdate [on|off|status]         Background self-upgrade from your family board after each turn (default: on)
   agy-family notices [ok]                       Show the family owner's must-read notices; add ok to confirm them (stops the reminder)
+  agy-family devices                            (manager) Every member device: build, last contact, problems
+  agy-family diagnose <name> [--request]        (manager) A member's recent errors and detailed report; --request asks for a fresh one
   agy-family devices                            (Manager) Health of every member device: build, last contact, anything needing attention
   agy-family leave                              Disconnect this device and delete local invite token
   agy-family uninstall                          Remove hook, /family skill, and local credentials
@@ -692,8 +696,9 @@ async function runHookCommand(eventArg) {
       return;
     }
     process.stdout.write('{}');
-  } catch {
-    // Always fail open so hook glitches never block Antigravity IDE or CLI turns.
+  } catch (err) {
+    // Always fail open so hook glitches never block Antigravity IDE or CLI turns — but remember what happened.
+    recordClientError(eventArg === 'pre-invocation' ? 'hook-pre' : eventArg === 'stop' ? 'hook-stop' : 'statusline', err);
     if (eventArg !== 'statusline') process.stdout.write('{}');
   }
 }
@@ -813,13 +818,15 @@ async function main() {
     // within a turn or two.
     const checkForUpgrade = async () => {
       try {
-        await maybeAutoUpdate({
+        const upd = await maybeAutoUpdate({
           baseUrl: selfUpdateBaseUrl(),
           currentVersion: CLI_VERSION_LABEL,
           hintLabel: hintedNewerBuild(configBaseDir(), { channel: readUpdateChannel(), currentLabel: CLI_VERSION_LABEL }),
         });
-      } catch {
+        if (upd?.status === 'failed') recordClientError('update', new Error(upd.error || 'update failed'));
+      } catch (err) {
         // Never let an update problem disturb background syncing.
+        recordClientError('update', err);
       }
     };
     await checkForUpgrade();
@@ -831,16 +838,34 @@ async function main() {
         if (readMasterConfig() && readHostConfig()?.adminKey) {
           await runMasterQuotaSync({ quiet: true }).catch(() => {});
         }
-        return runSyncOnce({ cfg, quiet: true, assertCurrent });
+        try {
+          return await runSyncOnce({ cfg, quiet: true, assertCurrent });
+        } catch (err) {
+          // The board cannot learn about this through the sync, so the error goes there on its own.
+          if (!/cancelled|superseded|not current/i.test(String(err?.message || ''))) {
+            recordClientError('sync', err);
+            await reportNow({ cfg, deviceId: getOrCreateSharedDeviceId({ fallbackId: cfg.deviceId }), diag: diagForReport({ hookEnabled: true }) });
+          }
+          throw err;
+        }
       },
     });
     // The sync above brought fresh news from the board: act on a newer build now, and report any notice
     // confirmations that could not be delivered when they were made.
     await checkForUpgrade();
+    const drainedCfg = readJsonSafe(clientConfigPath());
     try {
-      await flushNoticeAcks({ dir: configBaseDir(), cfg: readJsonSafe(clientConfigPath()) });
+      await flushNoticeAcks({ dir: configBaseDir(), cfg: drainedCfg });
     } catch {
       // Retried after the next turn.
+    }
+    // The owner asked for a detailed diagnostic report: answer it once, in the background.
+    if (drainedCfg?.url) {
+      await maybeSendRequestedReport({
+        cfg: drainedCfg,
+        deviceId: getOrCreateSharedDeviceId({ fallbackId: drainedCfg.deviceId }),
+        diag: diagForReport({ hookEnabled: inspectAntigravityIntegration().hookEnabled }),
+      });
     }
     return;
   }
@@ -1827,8 +1852,10 @@ async function main() {
     return;
   }
 
-  if (cmd === 'devices' || cmd === 'health') {
-    // Family manager view: every member device with its build, last contact and anything that needs attention.
+  if (cmd === 'devices' || cmd === 'health' || cmd === 'diagnose') {
+    // Family manager views. `devices`: every member device, its build and anything that needs attention (same
+    // rules as the board). `diagnose [name] [--request]`: recent errors and the detailed report of a member's
+    // devices; --request asks those devices to upload a fresh report after their next turn.
     const hostCfg = resolveHostEntry(readFlag(args, '--group') || '');
     const url = hostCfg?.url || '';
     const adminKey = savedBoardCredentials(url, { host: hostCfg }).adminKey;
@@ -1837,48 +1864,80 @@ async function main() {
       process.exit(1);
     }
     const overview = await adminApiRequest({ url, adminKey, path: '/api/admin/overview' });
+    const stable = overview.clientBuilds?.stable || '';
     const now = Date.now();
     const ago = (ts) => {
       if (!ts) return '从未';
       const mins = Math.max(0, Math.round((now - Number(ts)) / 60_000));
       return mins < 60 ? `${mins} 分钟前` : mins < 48 * 60 ? `${Math.round(mins / 60)} 小时前` : `${Math.round(mins / 1440)} 天前`;
     };
+    const stageZh = { 'hook-pre': '对话开始时', 'hook-stop': '对话结束时', statusline: '状态栏', sync: '后台同步', update: '自动更新', launcher: '启动', notice: '公告', cli: '命令行', report: '诊断上报' };
+    const active = (overview.members || []).filter((m) => m.active !== 0 && m.active !== false);
+    const positional = args.slice(1).filter((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--group');
+    const wanted = positional.join(' ').trim().toLowerCase();
+    const chosen = wanted ? active.filter((m) => String(m.name || '').toLowerCase().includes(wanted) || m.id === wanted) : active;
+    if (wanted && !chosen.length) {
+      console.error(`没有找到名字里含“${positional.join(' ')}”的成员。成员：${active.map((m) => m.name).join('、')}`);
+      process.exit(1);
+    }
+
+    if (cmd === 'diagnose' && args.includes('--request')) {
+      if (!wanted) {
+        console.error('请指定成员，例如：agy-family diagnose tpry --request');
+        process.exit(1);
+      }
+      for (const m of chosen) {
+        await adminApiRequest({ url, adminKey, path: `/api/admin/members/${encodeURIComponent(m.id)}/diagnose`, method: 'POST' });
+        console.log(`✓ 已请求 ${m.name} 的设备上传详细诊断。对方下次使用反重力后几分钟内会在后台自动上传，无需任何操作。`);
+      }
+      console.log(`稍后运行：agy-family diagnose ${positional.join(' ')}`);
+      return;
+    }
+
     let attention = 0;
-    console.log(`${overview.settings?.boardTitle || '家庭组'} — 设备健康（${url}）\n`);
-    for (const m of overview.members || []) {
-      if (m.active === 0 || m.active === false) continue;
+    console.log(`${overview.settings?.boardTitle || '家庭组'} — ${cmd === 'diagnose' ? '设备诊断' : '设备健康'}（${url}）${stable ? ` · 最新正式版 v${stable}` : ''}\n`);
+    for (const m of chosen) {
       const devices = m.devices || [];
-      console.log(`${m.name}${m.role === 'manager' ? ' [管理员]' : ''} · 份额 ${m.quota_pct ?? m.quotaPct ?? '自动'}%`);
+      const reqAt = Number(m.diagRequestedAt) || 0;
+      console.log(`${m.name}${m.role === 'manager' ? ' [管理员]' : ''} · 份额 ${m.quota_pct ?? m.quotaPct ?? '自动'}%${reqAt ? ` · 已请求详细诊断（${ago(reqAt)}）` : ''}`);
       if (devices.length === 0) {
         attention += 1;
         console.log('  ⚠ 还没有任何设备加入（没装客户端或没执行 join）');
         continue;
       }
       for (const d of devices) {
-        const issues = [];
-        const diag = d.diag || null;
-        if (!parseLocalVersionLabel(d.clientVersion)) issues.push('还在用原版客户端，需要安装我们的版本');
-        if (diag) {
-          if (diag.updErr) issues.push(`自动更新失败：${diag.updErr}${diag.pending ? `（待装 v${diag.pending}）` : ''}`);
-          if (diag.autoUpdate === false) issues.push('已关闭自动更新');
-          if (diag.hook === false) issues.push('Antigravity hook 未启用，用量不会自动上报');
-          if (diag.managed === false) issues.push('尚未切换到自管理安装');
-          if (diag.acct?.status === 'mismatch') {
-            const wrong = (diag.acct.src || []).filter((x) => x.m === false).map((x) => x.s);
-            issues.push(`当前登录的不是绑定的家庭组账号${wrong.length ? `（不一致的登录记录：${wrong.join('、')}）` : ''}`);
-          } else if (diag.acct?.status === 'unknown') {
-            issues.push('读不到本机登录的账号（用量仍会计入）');
+        const a = assessClientDevice({ version: d.clientVersion, lastSeenAt: d.lastSeenAt, diag: d.diag, accountStatus: m.account_status }, { stableLabel: stable, now });
+        const needs = ['old', 'bad', 'warn'].includes(a.state);
+        if (needs) attention += 1;
+        const mark = needs ? '⚠' : a.state === 'idle' ? '–' : '✓';
+        console.log(`  ${mark} #${String(d.deviceId || '').slice(-4)} ${d.platform || '?'} · v${d.clientVersion || '?'}${d.diag?.channel === 'canary' ? ' (先行通道)' : ''} · 最近联络 ${ago(d.lastSeenAt)}${d.reportAt ? ` · 诊断报告 ${ago(d.reportAt)}` : ''}`);
+        if (d.neverSynced) console.log('      - 这台设备还没有成功同步过，只上报了出错信息');
+        for (const issue of a.issues) console.log(`      - ${issue.text}`);
+        if (cmd !== 'diagnose') continue;
+        const errs = Array.isArray(d.diag?.errs) ? d.diag.errs : [];
+        if (errs.length) {
+          console.log('      最近错误：');
+          for (const e of errs) {
+            console.log(`        ${new Date(e.at).toLocaleString()} · ${stageZh[e.stage] || e.stage}${e.code ? ` · ${e.code}` : ''} · ${e.msg}${Number(e.n) > 1 ? `（×${e.n}）` : ''}`);
+            for (const frame of e.st || []) console.log(`          ${frame}`);
           }
-        } else if (m.account_status === 'mismatch') {
-          issues.push('账号不匹配（该设备未上报自检信息）');
         }
-        if (d.lastSeenAt && now - Number(d.lastSeenAt) > 48 * 3_600_000) issues.push('超过 2 天没有联络看板');
-        if (issues.length) attention += 1;
-        console.log(`  ${issues.length ? '⚠' : '✓'} #${String(d.deviceId || '').slice(-4)} ${d.platform || '?'} · v${d.clientVersion || '?'}${diag?.channel === 'canary' ? ' (先行通道)' : ''} · 最近联络 ${ago(d.lastSeenAt)}`);
-        for (const issue of issues) console.log(`      - ${issue}`);
+        if (d.reportAt) {
+          try {
+            const rep = await adminApiRequest({ url, adminKey, path: `/api/admin/devices/${encodeURIComponent(m.id)}/${encodeURIComponent(d.deviceId)}/report` });
+            console.log(`      详细诊断（上传于 ${new Date(rep.reportAt).toLocaleString()}）：`);
+            console.log(JSON.stringify(rep.report, null, 2).split('\n').map((l) => `        ${l}`).join('\n'));
+          } catch (err) {
+            console.log(`      （读取详细诊断失败：${err?.message || err}）`);
+          }
+        }
       }
     }
-    console.log(attention ? `\n有 ${attention} 处需要留意。` : '\n全部正常。');
+    if (cmd === 'diagnose') {
+      console.log(`\n需要更多信息时：agy-family diagnose ${wanted ? positional.join(' ') : '<成员名>'} --request（对方无需操作）`);
+    } else {
+      console.log(attention ? `\n有 ${attention} 处需要留意。查看某位成员的错误详情：agy-family diagnose <成员名>` : '\n全部正常。');
+    }
     return;
   }
 
@@ -2332,6 +2391,7 @@ async function main() {
 }
 
 main().catch((err) => {
+  recordClientError(process.argv[2] === 'hook-run' ? (process.argv[3] === 'stop' ? 'hook-stop' : process.argv[3] === 'statusline' ? 'statusline' : 'hook-pre') : 'cli', err);
   if (process.argv[2] === 'hook-run') {
     if (process.argv[3] !== 'statusline') process.stdout.write('{}');
     return;
