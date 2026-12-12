@@ -69,7 +69,9 @@ else's usage is missing; (2) after the first install, fixing things must not req
   upgrades right away instead of waiting for the 6 h periodic check (`hintLabel` in `maybeAutoUpdate`; the same
   build is retried at most every 30 min, a failed install backs off 2 h). The board reads the labels from the
   release manifests it already relays (5 min cache), so a promoted build reaches an active member within
-  minutes, between two turns.
+  minutes, between two turns. The check also runs after every background sync (a busy member keeps the
+  worker alive for as long as turns keep coming), and an upgraded worker hands its queue to one running the
+  new build (`shouldExit` in `drainPendingSync`).
 - **One-command switch-over** (`packages/cli/bin/postinstall.mjs`): after `npm i -g <board>/dl/agy-family.tgz`
   the package's postinstall runs one sync through the launcher, which moves the build into the self-managed
   install, re-points the Antigravity hooks and reports in. Skipped under root/sudo (files would be root-owned);

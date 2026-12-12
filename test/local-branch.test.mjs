@@ -25,7 +25,9 @@ import {
   readFamilyFeed,
   saveFamilyFeed,
 } from '../packages/cli/src/family-feed.mjs';
-import { clientConfigDir, handlePreInvocation, parseFamilySlashCommand } from '../packages/cli/src/hook.mjs';
+import { clientConfigDir, handlePreInvocation, handleStop, installAntigravityIntegration, parseFamilySlashCommand } from '../packages/cli/src/hook.mjs';
+import { drainPendingSync, wakePendingSync } from '../packages/cli/src/pending-sync.mjs';
+import { rememberServerSyncInterval } from '../packages/core/src/index.mjs';
 import {
   compareLocalLabels,
   ensureManagedInstall,
@@ -836,4 +838,51 @@ test('launcher prefers a freshly installed 1.x package over a managed first-gene
   const next = installBuildFromTarball({ home, bytes: makeBuildTgz('1.0.1', 'NEW-MANAGED'), label: '1.0.1', selfTestFn: passSelfTest });
   assert.equal(next.ok, true);
   assert.equal(run().stdout.trim(), 'NEW-MANAGED');
+});
+
+test('a busy member gets an upgrade between turns: the old worker hands its queue to the new build', async (t) => {
+  const home = tmpHome(t, 'agy-handoff-');
+  const cfg = { url: 'https://board.example', token: 'agf_test', memberId: 'mem_1' };
+  mkdirSync(clientConfigDir(home), { recursive: true });
+  writeFileSync(join(clientConfigDir(home), 'client.json'), JSON.stringify(cfg));
+  const workers = [];
+  const options = { home, cliPath: '/bin/launcher.mjs', spawnFn(_exe, args) {
+    workers.push(args[2]);
+    return { pid: process.pid, unref() {} }; // looks alive, like a real running worker
+  } };
+  installAntigravityIntegration(options);
+  let clock = 100_000;
+  rememberServerSyncInterval({ home, intervalSeconds: 60, now: clock });
+  handleStop(options);
+  assert.equal(workers.length, 1);
+
+  // Turns keep coming while the old worker syncs; after its second sync it learns that it was upgraded.
+  let upgraded = false;
+  const uploads = [];
+  const result = await drainPendingSync({
+    home,
+    worker: workers[0],
+    getConfig: () => cfg,
+    now: () => clock,
+    wait: async (ms) => { clock += ms; },
+    shouldExit: () => upgraded,
+    sync: async () => {
+      uploads.push(clock);
+      handleStop(options); // the member's next turn ends during this sync
+      if (uploads.length === 2) upgraded = true;
+      return { usageSyncComplete: true };
+    },
+  });
+  assert.equal(result, 'handoff');
+  assert.equal(uploads.length, 2, 'stopped right after the upgrade instead of looping on');
+
+  // The queued work is still there, and the next wake starts a worker (now running the new build).
+  wakePendingSync({ ...options, cfg });
+  assert.equal(workers.length, 2);
+  const later = [];
+  await drainPendingSync({ home, worker: workers[1], getConfig: () => cfg, now: () => clock, wait: async (ms) => { clock += ms; }, sync: async () => {
+    later.push(clock);
+    return { usageSyncComplete: true };
+  } });
+  assert.equal(later.length, 1, 'the pending sync from the last turn was not lost');
 });

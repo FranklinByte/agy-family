@@ -72,7 +72,9 @@ export function wakePendingSync({ home, cfg, cliPath, executable = process.execP
   });
 }
 
-export async function drainPendingSync({ home = homedir(), worker, getConfig, sync, now = Date.now, wait = sleep }) {
+// `shouldExit`: checked before each round. When it says yes (this process was just upgraded), the worker lets go
+// of the queue without dropping any pending work, so a worker running the new build can take over at once.
+export async function drainPendingSync({ home = homedir(), worker, getConfig, sync, now = Date.now, wait = sleep, shouldExit = () => false }) {
   if (!worker) return;
   const readOwn = () => queue(home, false, (db, row) => {
     if (row?.worker !== worker) return null;
@@ -80,6 +82,10 @@ export async function drainPendingSync({ home = homedir(), worker, getConfig, sy
     return row;
   });
   for (;;) {
+    if (shouldExit()) {
+      queue(home, false, (db) => db.prepare('UPDATE pending SET worker=NULL, pid=NULL, lease_until=0 WHERE worker=?').run(worker));
+      return 'handoff';
+    }
     const row = readOwn();
     if (!row) return;
     const cfg = getConfig();

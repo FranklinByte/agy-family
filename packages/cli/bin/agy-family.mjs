@@ -816,6 +816,9 @@ async function main() {
     // The board names its newest build in every status probe and sync; when that is newer than this one, the
     // check runs right away instead of waiting for the periodic one, so a release reaches an active member
     // within a turn or two.
+    // A busy member keeps this worker alive for as long as turns keep coming, so the check also runs after every
+    // sync below. Once a new build is installed, this (old) process hands the queue to a worker running it.
+    let upgraded = false;
     const checkForUpgrade = async () => {
       try {
         const upd = await maybeAutoUpdate({
@@ -823,23 +826,54 @@ async function main() {
           currentVersion: CLI_VERSION_LABEL,
           hintLabel: hintedNewerBuild(configBaseDir(), { channel: readUpdateChannel(), currentLabel: CLI_VERSION_LABEL }),
         });
+        if (upd?.status === 'updated') upgraded = true;
         if (upd?.status === 'failed') recordClientError('update', new Error(upd.error || 'update failed'));
       } catch (err) {
         // Never let an update problem disturb background syncing.
         recordClientError('update', err);
       }
     };
+    const handOff = () => {
+      try {
+        wakePendingSync({ home: homedir(), cfg: readJsonSafe(clientConfigPath()), cliPath: hookCliPath() });
+      } catch {
+        // The next turn starts a worker anyway.
+      }
+    };
+    // Things the board may have asked for in the response it just sent: a newer build, notice confirmations
+    // still to deliver, a detailed diagnostic report.
+    const afterBoardContact = async () => {
+      await checkForUpgrade();
+      const contactCfg = readJsonSafe(clientConfigPath());
+      if (!contactCfg?.url) return;
+      try {
+        await flushNoticeAcks({ dir: configBaseDir(), cfg: contactCfg });
+      } catch {
+        // Retried after the next sync.
+      }
+      await maybeSendRequestedReport({
+        cfg: contactCfg,
+        deviceId: getOrCreateSharedDeviceId({ fallbackId: contactCfg.deviceId }),
+        diag: diagForReport({ hookEnabled: inspectAntigravityIntegration().hookEnabled }),
+      });
+    };
     await checkForUpgrade();
-    await drainPendingSync({
+    if (upgraded) {
+      handOff();
+      return;
+    }
+    const drained = await drainPendingSync({
       worker: args[1],
+      shouldExit: () => upgraded,
       getConfig: () => inspectAntigravityIntegration().hookEnabled && readJsonSafe(clientConfigPath()),
       sync: async (cfg, assertCurrent) => {
         assertCurrent();
         if (readMasterConfig() && readHostConfig()?.adminKey) {
           await runMasterQuotaSync({ quiet: true }).catch(() => {});
         }
+        let syncResult;
         try {
-          return await runSyncOnce({ cfg, quiet: true, assertCurrent });
+          syncResult = await runSyncOnce({ cfg, quiet: true, assertCurrent });
         } catch (err) {
           // The board cannot learn about this through the sync, so the error goes there on its own.
           if (!/cancelled|superseded|not current/i.test(String(err?.message || ''))) {
@@ -848,25 +882,16 @@ async function main() {
           }
           throw err;
         }
+        await afterBoardContact();
+        return syncResult;
       },
     });
-    // The sync above brought fresh news from the board: act on a newer build now, and report any notice
-    // confirmations that could not be delivered when they were made.
-    await checkForUpgrade();
-    const drainedCfg = readJsonSafe(clientConfigPath());
-    try {
-      await flushNoticeAcks({ dir: configBaseDir(), cfg: drainedCfg });
-    } catch {
-      // Retried after the next turn.
+    if (drained === 'handoff' || upgraded) {
+      handOff();
+      return;
     }
-    // The owner asked for a detailed diagnostic report: answer it once, in the background.
-    if (drainedCfg?.url) {
-      await maybeSendRequestedReport({
-        cfg: drainedCfg,
-        deviceId: getOrCreateSharedDeviceId({ fallbackId: drainedCfg.deviceId }),
-        diag: diagForReport({ hookEnabled: inspectAntigravityIntegration().hookEnabled }),
-      });
-    }
+    await afterBoardContact();
+    if (upgraded) handOff();
     return;
   }
   // The OS may have stopped the detached worker (for example during reboot).
