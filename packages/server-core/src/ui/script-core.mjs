@@ -773,7 +773,7 @@ function renderGuideBody() {
       '</div>' +
       '<div class="guide-card"><strong>统一 CLI 一行接入（Windows / macOS / Linux · 桌面 IDE 与 agy CLI 通用）</strong>' +
       '<div style="color:var(--body);margin-top:6px;line-height:1.6">复制家庭组管理员发来的 1 行命令在终端执行（需 Node.js ≥ 22.13），即可同时托管本机 <strong>Antigravity 桌面版 IDE + agy CLI</strong>，开启对话级自动同步并全局注册 <code>/family</code> 零 Token 指令：</div>' +
-      '<div class="code-block mono">npm i -g agy-family &amp;&amp; agy-family join "agyfam://join?d=..."</div>' +
+      '<div class="code-block mono">npm i -g ' + esc(location.origin) + '/dl/agy-family.tgz &amp;&amp; agy-family join "agyfam://join?d=..."</div>' +
       '<div style="color:var(--muted);font-size:11.5px;margin-top:6px">在桌面 IDE 或 CLI 对话框随时输入 <code>/family</code>、<code>/family 7d</code>、<code>/family open</code>、<code>/family sync</code>、<code>/family audit</code>（0 Token 消耗）。</div></div>' +
       '<div class="guide-card"><strong>隐私承诺与非家庭组号自动免计</strong>' +
       '<div style="color:var(--body);margin-top:6px;line-height:1.6">仅只读扫描本机对话的数值统计（按小时汇总 / 模型 / Token 计数），<strong>绝不上传 Prompt、代码、路径或 Google 凭据</strong>；若管理员绑定了家庭组邮箱 <code>SHA-256</code> 指纹，切到个人/工作号期间产生的用量会自动排除免计。</div></div>';
@@ -793,7 +793,7 @@ function renderGuideBody() {
       '</div>' +
       '<div class="guide-card"><strong>Unified One-Line CLI Setup (Windows / macOS / Linux · Desktop IDE &amp; agy CLI)</strong>' +
       '<div style="color:var(--body);margin-top:6px;line-height:1.6">Run the 1-line command from your family manager (requires Node.js ≥ 22.13) to cover both <strong>Antigravity Desktop IDE and agy CLI</strong>, enable per-turn delta sync, and register <code>/family</code> everywhere:</div>' +
-      '<div class="code-block mono">npm i -g agy-family &amp;&amp; agy-family join "agyfam://join?d=..."</div>' +
+      '<div class="code-block mono">npm i -g ' + esc(location.origin) + '/dl/agy-family.tgz &amp;&amp; agy-family join "agyfam://join?d=..."</div>' +
       '<div style="color:var(--muted);font-size:11.5px;margin-top:6px">Type <code>/family</code>, <code>/family 7d</code>, <code>/family open</code>, <code>/family sync</code>, or <code>/family audit</code> anytime in IDE or CLI with 0 tokens.</div></div>' +
       '<div class="guide-card"><strong>Privacy &amp; Non-Family Account Auto-Skip</strong>' +
       '<div style="color:var(--body);margin-top:6px;line-height:1.6">Scans only local read-only SQLite numeric stats — never prompts, code, paths, or credentials. When a family email SHA-256 is bound, switching to any other Google account automatically skips non-family usage.</div></div>';

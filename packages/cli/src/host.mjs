@@ -503,8 +503,11 @@ export async function createMemberInvite({
   if (inviteUri && !/^agyfam:\/\/join\?d=[A-Za-z0-9_-]{8,4096}$/.test(inviteUri)) {
     throw new Error('Server returned an invalid invite URI format.');
   }
-  const joinCommand = inviteUri ? `npm i -g agy-family && agy-family join "${inviteUri}"` : '';
-  return { ...res, inviteUri, joinCommand };
+  // Members install this family's own client build straight from the board they will sync with.
+  const installCommand = `npm i -g ${normalizeBaseUrl(url)}/dl/agy-family.tgz`;
+  const joinOnlyCommand = inviteUri ? `agy-family join "${inviteUri}"` : '';
+  const joinCommand = inviteUri ? `${installCommand} && ${joinOnlyCommand}` : '';
+  return { ...res, inviteUri, joinCommand, installCommand, joinOnlyCommand };
 }
 
 export async function deployToCloudflare({

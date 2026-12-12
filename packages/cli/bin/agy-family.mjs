@@ -47,6 +47,15 @@ import { cancelPendingSync, drainPendingSync, wakePendingSync, withClientSyncLoc
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
+import { localVersionLabel } from '../../core/src/local-build.mjs';
+import {
+  isAutoUpdateEnabled,
+  maybeAutoUpdate,
+  normalizeUpdateBaseUrl,
+  readUpdateState,
+  runSelfUpdate,
+  setAutoUpdateEnabled,
+} from '../src/self-update.mjs';
 import { startNodeServer } from '../../server-node/src/server.mjs';
 import {
   handlePreInvocation,
@@ -78,6 +87,8 @@ import {
 } from '../src/prompt.mjs';
 
 const CLI_VERSION = '0.7.4';
+// Upstream base version plus this family's own build counter, e.g. `0.7.4-local.1`.
+const CLI_VERSION_LABEL = localVersionLabel(CLI_VERSION);
 const THIS_CLI_PATH = fileURLToPath(import.meta.url);
 const PACKAGE_ROOT = resolve(dirname(THIS_CLI_PATH), '..', '..', '..');
 
@@ -133,7 +144,7 @@ function readFlag(args, name) {
 }
 
 function printHelp() {
-  console.log(`agy-family v${CLI_VERSION} — Google Family Group Transparent Usage Board & /family Hook CLI
+  console.log(`agy-family v${CLI_VERSION_LABEL} — Google Family Group Transparent Usage Board & /family Hook CLI
 One CLI for both joining a Google Family Group and hosting your own family group board.
 
 Overview & Quick Access:
@@ -152,7 +163,8 @@ Join a Family Group (Member):
   agy-family audit                              Inspect the exact last transmitted JSON payload
   agy-family pricing [sync]                     View or sync 3-tier model pricing cache (models.dev / litellm)
   agy-family hook [on|off|status]               Manage Antigravity IDE + CLI /family command & Stop auto-sync hook
-  agy-family update [--server]                  Upgrade agy-family CLI to latest & refresh hooks/skill (--server also upgrades cloud board)
+  agy-family update [--from <board-url>]        Upgrade agy-family from your family board (verified download) & refresh hooks/skill
+  agy-family autoupdate [on|off|status]         Background self-upgrade from your family board after each turn (default: on)
   agy-family leave                              Disconnect this device and delete local invite token
   agy-family uninstall                          Remove hook, /family skill, and local credentials
 
@@ -200,16 +212,9 @@ function redactHostForJson(host, reveal = false) {
   };
 }
 
-function resolveNpmCliScript() {
-  const execDir = dirname(process.execPath);
-  const candidates = [
-    join(execDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    join(execDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  ];
-  for (const c of candidates) {
-    if (existsSync(c)) return c;
-  }
-  return null;
+// Board this client upgrades itself from: an explicit --from, else the joined board, else the hosted one.
+function selfUpdateBaseUrl(explicit = '') {
+  return normalizeUpdateBaseUrl(explicit || readJsonSafe(clientConfigPath())?.url || readHostConfig()?.url || '');
 }
 
 function formatMasterQuotaLine(mq) {
@@ -367,7 +372,7 @@ async function uploadUsage({
   const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, stats } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
-    clientVersion: CLI_VERSION,
+    clientVersion: CLI_VERSION_LABEL,
     home,
     fileCache: cache,
     syncedHashes: prevHashes,
@@ -753,6 +758,18 @@ async function main() {
         return runSyncOnce({ cfg, quiet: true, assertCurrent });
       },
     });
+    // After the turn's sync, let this family's own branch upgrade itself from the board (throttled, opt-out aware).
+    try {
+      await maybeAutoUpdate({
+        baseUrl: selfUpdateBaseUrl(),
+        currentVersion: CLI_VERSION,
+        onUpdated: () => {
+          spawnSync(process.execPath, [THIS_CLI_PATH, 'hook', 'on'], { stdio: 'ignore', windowsHide: true });
+        },
+      });
+    } catch {
+      // Never let an update problem disturb background syncing.
+    }
     return;
   }
   // The OS may have stopped the detached worker (for example during reboot).
@@ -775,7 +792,7 @@ async function main() {
   }
 
   if (cmd === '--version' || cmd === '-v') {
-    console.log(CLI_VERSION);
+    console.log(CLI_VERSION_LABEL);
     return;
   }
 
@@ -1101,7 +1118,7 @@ async function main() {
       return mode || '';
     };
 
-    console.log(`agy-family v${CLI_VERSION} — 家庭组与账号总览\n`);
+    console.log(`agy-family v${CLI_VERSION_LABEL} — 家庭组与账号总览\n`);
 
     console.log('👤 本机当前 Antigravity 账号:');
     if (localAcct) {
@@ -1440,20 +1457,41 @@ async function main() {
     return;
   }
 
+  if (cmd === 'autoupdate' || cmd === 'auto-update') {
+    const sub = args[1] || 'status';
+    if (sub === 'on' || sub === 'off') setAutoUpdateEnabled(sub === 'on');
+    const st = readUpdateState();
+    console.log(`agy-family v${CLI_VERSION_LABEL} — auto-update: ${isAutoUpdateEnabled() ? 'on' : 'off'}`);
+    if (st.lastCheckAt) console.log(`  Last check : ${new Date(st.lastCheckAt).toLocaleString()}`);
+    if (st.lastError) {
+      console.log(`  Last error : ${st.lastError}${st.pendingBuild ? ` (v${st.pendingBuild} is waiting — run "agy-family update")` : ''}`);
+    }
+    console.log('  Updates come only from your family board (/dl/manifest.json), verified by size and SHA-256.');
+    console.log('  Switch with: agy-family autoupdate on|off');
+    return;
+  }
+
   if (cmd === 'update' || cmd === 'upgrade') {
     const alsoDeploy = args.includes('--server') || args.includes('--deploy');
-    const isWin = process.platform === 'win32';
-    console.log(`Updating agy-family (current v${CLI_VERSION}) via npm...`);
-    const npmCli = resolveNpmCliScript();
-    const installRes = npmCli
-      ? spawnSync(process.execPath, [npmCli, 'install', '-g', 'agy-family@latest'], { stdio: 'inherit' })
-      : spawnSync(isWin ? 'npm.cmd' : 'npm', ['install', '-g', 'agy-family@latest'], {
-          stdio: 'inherit',
-          shell: isWin,
-        });
-    if (installRes.status !== 0) {
-      console.error('✗ Failed to upgrade agy-family via npm. Try running manually:\n  npm i -g agy-family@latest && agy-family hook on');
-      process.exit(installRes.status || 1);
+    const updateSource = selfUpdateBaseUrl(readFlag(args, '--from'));
+    if (!updateSource) {
+      console.error('✗ No family board to update from. Join a board first, or pass: agy-family update --from https://<your-board>');
+      process.exit(1);
+    }
+    console.log(`Updating agy-family (current v${CLI_VERSION_LABEL}) from ${updateSource} ...`);
+    const upd = await runSelfUpdate({ baseUrl: updateSource, currentVersion: CLI_VERSION, force: args.includes('--force') });
+    if (upd.status === 'unavailable') {
+      console.error(`✗ Could not read a valid client manifest from ${updateSource}/dl/manifest.json. Try again later.`);
+      process.exit(1);
+    }
+    if (upd.status === 'failed') {
+      console.error(`✗ Update failed: ${upd.error}\n  Try running manually:\n  npm i -g ${updateSource}/dl/agy-family.tgz && agy-family hook on`);
+      process.exit(1);
+    }
+    if (upd.status === 'up-to-date') {
+      console.log(`✓ Already on the latest build (v${localVersionLabel(upd.manifest.version, upd.manifest.build)}).`);
+    } else {
+      console.log(`✓ Installed v${localVersionLabel(upd.manifest.version, upd.manifest.build)}.`);
     }
     console.log('\nRefreshing Antigravity hooks & /family skill...');
     const hookRes = spawnSync(process.execPath, [THIS_CLI_PATH, 'hook', 'on'], {
@@ -1735,9 +1773,10 @@ async function main() {
       );
     }
     console.log('\nOption 1 — Paste into Antigravity / AI chat (recommended for non-technical or Windows members):');
-    console.log(`  帮我安装并加入 Antigravity 家庭组看板：先确认本机 Node.js >= 22.13，然后执行 ${res.joinCommand}，完成后跑一次 agy-family status 确认同步正常。`);
+    console.log(`  帮我安装并加入 Antigravity 家庭组看板：先确认本机 Node.js >= 22.13，并确认 Antigravity 登录的是家庭组账号；然后先执行 ${res.installCommand} ，再执行 ${res.joinOnlyCommand} ；完成后在 Antigravity 里发一条消息，再跑一次 agy-family status 确认同步正常。`);
     console.log('\nOption 2 — Run directly in terminal (Windows / macOS / Linux):');
-    console.log(`  ${res.joinCommand}`);
+    console.log(`  ${res.installCommand}`);
+    console.log(`  ${res.joinOnlyCommand}`);
     console.log('\nThen open the web board anytime with: agy-family open');
     console.log('\nRaw invite code:');
     console.log(`  ${res.inviteUri}`);

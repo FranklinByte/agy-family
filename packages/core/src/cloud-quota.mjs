@@ -27,9 +27,20 @@ export const CLOUD_CODE_DAILY_BASE = 'https://daily-cloudcode-pa.googleapis.com'
 export const CLOUD_CODE_PROD_BASE = 'https://cloudcode-pa.googleapis.com';
 export const CLOUD_CODE_AUTOPUSH_BASE = 'https://autopush-cloudcode-pa.sandbox.googleapis.com';
 export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
-// Use client-supplied credentials or AGY_OAUTH_CLIENT_ID and AGY_OAUTH_CLIENT_SECRET.
-export const ANTIGRAVITY_OAUTH_CLIENT_ID = '';
-export const ANTIGRAVITY_OAUTH_CLIENT_SECRET = '';
+// The Antigravity installed-app OAuth client is not kept in this repository. Release builds bundle it as
+// `oauth-client.json` next to this module (written by scripts/release-local.mjs, git-ignored); client-supplied
+// credentials and AGY_OAUTH_CLIENT_ID / AGY_OAUTH_CLIENT_SECRET still take precedence where they are read.
+function readBundledOauthClient() {
+  try {
+    const raw = JSON.parse(readFileSync(new URL('./oauth-client.json', import.meta.url), 'utf8'));
+    return { clientId: String(raw?.clientId || '').trim(), clientSecret: String(raw?.clientSecret || '').trim() };
+  } catch {
+    return { clientId: '', clientSecret: '' };
+  }
+}
+const BUNDLED_OAUTH_CLIENT = readBundledOauthClient();
+export const ANTIGRAVITY_OAUTH_CLIENT_ID = BUNDLED_OAUTH_CLIENT.clientId;
+export const ANTIGRAVITY_OAUTH_CLIENT_SECRET = BUNDLED_OAUTH_CLIENT.clientSecret;
 
 const LOAD_CODE_ASSIST_PATH = 'v1internal:loadCodeAssist';
 const ONBOARD_USER_PATH = 'v1internal:onboardUser';

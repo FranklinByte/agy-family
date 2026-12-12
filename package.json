@@ -1,6 +1,6 @@
 {
   "name": "agy-family",
-  "version": "0.7.4",
+  "version": "0.7.4-local.1",
   "description": "Zero-privacy-leak transparent usage dashboard, /family slash command, and fair-use budget guardrail for Google One / Antigravity family groups.",
   "license": "MIT",
   "type": "module",
@@ -24,12 +24,12 @@
   "author": "xy-tuoren",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xy-tuoren/agy-family.git"
+    "url": "git+https://github.com/FranklinByte/agy-family.git"
   },
   "bugs": {
-    "url": "https://github.com/xy-tuoren/agy-family/issues"
+    "url": "https://github.com/FranklinByte/agy-family/issues"
   },
-  "homepage": "https://github.com/xy-tuoren/agy-family#readme",
+  "homepage": "https://github.com/FranklinByte/agy-family#readme",
   "keywords": [
     "antigravity",
     "google-one",

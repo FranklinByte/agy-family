@@ -6,6 +6,7 @@
 // - Stop hook: triggers a detached, throttled background delta sync right after each turn.
 
 import { manualRecoveryGuide } from '../../core/src/version-recovery.mjs';
+import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -86,7 +87,7 @@ Never print or expose secrets (\`AGY_FAMILY_ADMIN_KEY\`, \`host.json\`/\`hosts.j
 - **Bind master quota / invite member / link board**:
   \`agy-family master bind\` · \`agy-family invite "<Name>" --email "<gmail>" --quota 20\` · \`agy-family host link --url <url> --admin-key <key>\`
 - **Member join / upgrade / uninstall**:
-  \`npm i -g agy-family && agy-family join "agyfam://join?d=..."\` · \`agy-family update\` · \`agy-family uninstall [--purge-hosts]\`
+  \`npm i -g <board-url>/dl/agy-family.tgz\` then \`agy-family join "agyfam://join?d=..."\` · \`agy-family update\` · \`agy-family uninstall [--purge-hosts]\`
 - **Quick diagnostics**:
   - \`Invalid or revoked member token\`: ask manager for a fresh invite and re-run \`agy-family join "..."\`.
   - Admin console re-prompts after key rotation / \`v0.6.40\` upgrade: run \`agy-family open\` to issue a fresh key-bound \`HttpOnly\` admin session.
@@ -1237,7 +1238,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
-    clientVersion: HOOK_CLIENT_VERSION,
+    clientVersion: localVersionLabel(HOOK_CLIENT_VERSION),
     home,
     fileCache: cache,
     syncedHashes: prevHashes,

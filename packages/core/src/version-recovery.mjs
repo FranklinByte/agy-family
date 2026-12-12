@@ -1,6 +1,7 @@
-// Only a dotted release number may be interpolated into recovery instructions.
+// Only a dotted release number (optionally with this family's `-local.N` build tag) may be interpolated
+// into recovery instructions.
 export function safeVersion(value) {
-  return typeof value === 'string' && /^v?\d+\.\d+\.\d+$/i.test(value) && value.length <= 24
+  return typeof value === 'string' && /^v?\d+\.\d+\.\d+(-local\.\d{1,6})?$/i.test(value) && value.length <= 24
     ? value.replace(/^v/i, '') : '';
 }
 

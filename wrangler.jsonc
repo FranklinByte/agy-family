@@ -23,6 +23,10 @@
     "BOARD_TITLE": "Antigravity 家庭组",
     "DEFAULT_DAILY_CAP_USD": "10",
     "DEFAULT_WEEKLY_CAP_USD": "50",
-    "DEFAULT_CYCLE_CAP_USD": "150"
+    "DEFAULT_CYCLE_CAP_USD": "150",
+    // GitHub repo whose Release assets hold this family's own client build, relayed at /dl/* (see client-download.mjs)
+    "CLIENT_RELEASE_REPO": "FranklinByte/agy-family",
+    // This board runs the family's own branch; do not advertise upstream releases as board updates
+    "DISABLE_UPDATE_CHECK": "1"
   }
 }

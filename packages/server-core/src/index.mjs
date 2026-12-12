@@ -16,6 +16,7 @@ import { handleAdminRoute } from './routes/admin.mjs';
 import { createAuthHelpers, handleAuthRoute } from './routes/auth.mjs';
 import { handleSyncRoute } from './routes/sync.mjs';
 import { checkLatestRelease } from './release-check.mjs';
+import { handleClientDownloadRoute } from './client-download.mjs';
 import { ensureSchema } from './schema.mjs';
 import {
   buildBoardCsv,
@@ -118,6 +119,16 @@ export function createApp({
           { allowCors: settings.boardAccessMode !== 'cli-only' },
         );
       }
+
+      // Family's own client build (tarball + manifest), relayed from its GitHub Release assets
+      const downloadRes = await handleClientDownloadRoute({
+        request,
+        path,
+        now,
+        repo: envDefaults.clientReleaseRepo,
+        fetchFn,
+      });
+      if (downloadRes) return downloadRes;
 
       // Favicon (SVG icon served at both /favicon.svg and /favicon.ico)
       if (request.method === 'GET' && (path === '/favicon.svg' || path === '/favicon.ico')) {
