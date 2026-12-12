@@ -14,6 +14,19 @@ import { LOCAL_BUILD, localVersionLabel, parseLocalVersionLabel } from '../packa
 import { safeVersion } from '../packages/core/src/version-recovery.mjs';
 import { collectClientDiag, makeClientDiagBuilder } from '../packages/cli/src/diagnostics.mjs';
 import {
+  ackNoticesLocally,
+  dueNoticeReminder,
+  flushNoticeAcks,
+  formatNoticeReminder,
+  hintedNewerBuild,
+  markNoticesShown,
+  NOTICE_REMIND_INTERVAL_MS,
+  pendingNotices,
+  readFamilyFeed,
+  saveFamilyFeed,
+} from '../packages/cli/src/family-feed.mjs';
+import { clientConfigDir, handlePreInvocation, parseFamilySlashCommand } from '../packages/cli/src/hook.mjs';
+import {
   compareLocalLabels,
   ensureManagedInstall,
   installBuildFromTarball,
@@ -27,6 +40,7 @@ import {
 import {
   AUTO_UPDATE_CHECK_INTERVAL_MS,
   AUTO_UPDATE_FAILURE_BACKOFF_MS,
+  AUTO_UPDATE_HINT_RECHECK_MS,
   fetchClientManifest,
   isAutoUpdateEnabled,
   isNewerClientBuild,
@@ -411,7 +425,7 @@ test('maybeAutoUpdate is throttled, backs off after failures, and honours the op
   const common = { home, baseUrl, currentVersion: '0.7.4', currentBuild: 1, env: {} };
   const okInstall = () => ({ ok: true });
 
-  // Failure: records the error and waits a day.
+  // Failure: records the error and backs off.
   const failed = await maybeAutoUpdate({ ...common, now: t0, fetchFn: makeBoardFetch(release).fetchFn, installFn: () => ({ ok: false, error: 'disk full' }) });
   assert.equal(failed.status, 'failed');
   let state = readUpdateState(home);
@@ -558,4 +572,177 @@ test('auto-lock holds back for other members while a peer has unknown usage', ()
   assert.equal(evaluate(pool(55, { suspectPeers: ['Bob'] })).locked, true);
   // Under quota: nothing to do either way.
   assert.equal(evaluate(pool(20, { suspectPeers: ['Bob'] })).locked, false);
+});
+
+test('family feed: what the board sends is re-validated, reminders repeat until confirmed', async (t) => {
+  const home = tmpHome(t, 'agy-feed-');
+  const dir = clientConfigDir(home);
+  const t0 = Date.UTC(2026, 11, 13, 9, 0, 0);
+
+  assert.equal(saveFamilyFeed(dir, undefined, t0), false, 'boards without a feed are left alone');
+  assert.deepEqual(readFamilyFeed(dir), { notices: [], build: { stable: '', canary: '' } });
+
+  saveFamilyFeed(dir, {
+    notices: [
+      { id: 'ntc_aaaaaaaaaaaa', title: '  明天\n换装  ', body: 'line1\r\nline2\u001b[31m red \u0007', createdAt: t0 },
+      { id: '../../etc/passwd', title: 'bad id' },
+      { id: 'ntc_bbbbbbbbbbbb', title: '' },
+      { id: 'ntc_cccccccccccc', title: '第二条', body: 'x'.repeat(5000), truncated: true },
+    ],
+    build: { stable: '0.7.4-local.6', canary: 'rm -rf /' },
+    extra: 'ignored',
+  }, t0);
+  const feed = readFamilyFeed(dir);
+  assert.deepEqual(feed.notices.map((n) => n.id), ['ntc_aaaaaaaaaaaa', 'ntc_cccccccccccc']);
+  assert.equal(feed.notices[0].title, '明天 换装');
+  assert.equal(feed.notices[0].body, 'line1\nline2 red');
+  assert.equal(feed.notices[1].body.length, 1200);
+  assert.deepEqual(feed.build, { stable: '0.7.4-local.6', canary: '' });
+
+  // Build hint: only when newer than what runs here; canary devices take the newer of the two.
+  assert.equal(hintedNewerBuild(dir, { channel: 'stable', currentLabel: '0.7.4-local.5' }), '0.7.4-local.6');
+  assert.equal(hintedNewerBuild(dir, { channel: 'stable', currentLabel: '0.7.4-local.6' }), '');
+  assert.equal(hintedNewerBuild(dir, { channel: 'stable', currentLabel: 'garbage' }), '');
+  saveFamilyFeed(dir, { notices: feed.notices, build: { stable: '0.7.4-local.5', canary: '0.7.4-local.7' } }, t0);
+  assert.equal(hintedNewerBuild(dir, { channel: 'stable', currentLabel: '0.7.4-local.5' }), '');
+  assert.equal(hintedNewerBuild(dir, { channel: 'canary', currentLabel: '0.7.4-local.5' }), '0.7.4-local.7');
+
+  // Due at once, then quiet until the interval has passed.
+  assert.equal(dueNoticeReminder(dir, t0).length, 2);
+  markNoticesShown(dir, ['ntc_aaaaaaaaaaaa', 'ntc_cccccccccccc'], t0);
+  assert.deepEqual(dueNoticeReminder(dir, t0 + NOTICE_REMIND_INTERVAL_MS - 1), []);
+  assert.equal(dueNoticeReminder(dir, t0 + NOTICE_REMIND_INTERVAL_MS).length, 2);
+  // A notice that arrives later is due immediately and brings the others along.
+  saveFamilyFeed(dir, { notices: [...feed.notices, { id: 'ntc_dddddddddddd', title: '新来的' }] }, t0 + 1000);
+  assert.equal(dueNoticeReminder(dir, t0 + 2000).length, 3);
+
+  const text = formatNoticeReminder(pendingNotices(dir), { boardUrl: 'https://fam.example.com/' });
+  assert.ok(text.includes('【明天 换装】') && text.includes('line1\nline2 red'));
+  assert.ok(text.includes('……全文见 https://fam.example.com/notices'));
+  assert.ok(text.includes('/family ok') && text.includes('请重新发送'));
+  assert.ok(!text.includes('\u001b'));
+
+  // Confirming stops the reminder locally at once, and is reported to the board when it can be reached.
+  assert.equal(ackNoticesLocally(dir, ['ntc_aaaaaaaaaaaa', 'not-an-id'], t0 + 3000), 1);
+  assert.deepEqual(pendingNotices(dir).map((n) => n.id), ['ntc_cccccccccccc', 'ntc_dddddddddddd']);
+  const cfg = { url: 'https://fam.example.com', token: 'agf_tok' };
+  const down = await flushNoticeAcks({ dir, cfg, fetchFn: async () => { throw new Error('offline'); } });
+  assert.equal(down.sent, 0);
+  const sentBodies = [];
+  const up = await flushNoticeAcks({
+    dir,
+    cfg,
+    fetchFn: async (url, init) => {
+      sentBodies.push({ url: String(url), auth: init.headers.Authorization, body: JSON.parse(init.body) });
+      return new Response('{"ok":true}', { status: 200 });
+    },
+  });
+  assert.equal(up.sent, 1);
+  assert.deepEqual(sentBodies, [{ url: 'https://fam.example.com/api/member/notices/ack', auth: 'Bearer agf_tok', body: { ids: ['ntc_aaaaaaaaaaaa'] } }]);
+  // Nothing left to report: no request at all.
+  assert.equal((await flushNoticeAcks({ dir, cfg, fetchFn: async () => { throw new Error('must not be called'); } })).sent, 0);
+});
+
+test('inside Antigravity a must-read notice takes over one turn, repeats every 2 hours, and stops on /family ok', async (t) => {
+  const home = tmpHome(t, 'agy-notice-hook-');
+  const dir = clientConfigDir(home);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'client.json'), JSON.stringify({ url: 'https://fam.example.com', token: 'agf_test', memberId: 'mem_1' }));
+
+  assert.deepEqual(parseFamilySlashCommand('/family ok'), { kind: 'ack' });
+  assert.deepEqual(parseFamilySlashCommand('/family 已读'), { kind: 'ack' });
+  assert.deepEqual(parseFamilySlashCommand('/family notices'), { kind: 'notices' });
+  assert.equal(parseFamilySlashCommand('/family ok then tell me why'), null, 'longer sentences still go to the model');
+
+  const board = { notices: [{ id: 'ntc_111111111111', title: '明天统一换版本', body: '装一次即可，之后自动更新。', createdAt: 1 }], acks: [] };
+  const fetchFn = async (url, init = {}) => {
+    const { pathname } = new URL(url);
+    if (pathname === '/api/member/status') {
+      return new Response(JSON.stringify({ ok: true, checkedAt: 1, memberId: 'mem_1', role: 'member', lock: { locked: false }, family: { notices: board.notices } }), { status: 200 });
+    }
+    if (pathname === '/api/member/notices/ack') {
+      board.acks.push(...JSON.parse(init.body).ids);
+      board.notices = board.notices.filter((n) => !board.acks.includes(n.id));
+      return new Response('{"ok":true}', { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  const t0 = Date.UTC(2026, 11, 13, 10, 0, 0);
+  const turn = (text, now, extra = {}) => handlePreInvocation({ invocationNum: 0, lastUserInput: text, ...extra }, { home, fetchFn, now });
+
+  // First turn after the notice arrives: shown directly to the member, 0 tokens, turn ended.
+  const first = await turn('帮我改一下这个函数', t0);
+  assert.equal(first.terminationBehavior, 'terminate');
+  assert.equal(first.injectSteps[0].systemMessage, undefined, 'never enters the model context');
+  const shown = first.injectSteps[0].errorMessage.userMessage;
+  assert.ok(shown.includes('【明天统一换版本】') && shown.includes('装一次即可') && shown.includes('/family ok'));
+
+  // The resent message goes through; so does everything for the next two hours.
+  assert.deepEqual(await turn('帮我改一下这个函数', t0 + 5_000), {});
+  assert.deepEqual(await turn('继续', t0 + NOTICE_REMIND_INTERVAL_MS - 60_000), {});
+  // Never in the middle of a turn.
+  assert.deepEqual(await turn('继续', t0 + NOTICE_REMIND_INTERVAL_MS + 1, { invocationNum: 3 }), {});
+  // Still unconfirmed after two hours: reminded again.
+  const again = await turn('继续', t0 + NOTICE_REMIND_INTERVAL_MS + 1);
+  assert.equal(again.terminationBehavior, 'terminate');
+
+  // /family notices shows it once more; /family ok confirms, tells the board, and ends the reminders.
+  const list = await turn('/family notices', t0 + NOTICE_REMIND_INTERVAL_MS + 10_000);
+  assert.ok(list.injectSteps[0].errorMessage.userMessage.includes('待确认的家庭组公告（1 条）'));
+  const ok = await turn('/family ok', t0 + NOTICE_REMIND_INTERVAL_MS + 20_000);
+  assert.ok(ok.injectSteps[0].errorMessage.userMessage.includes('已确认 1 条公告'));
+  assert.deepEqual(board.acks, ['ntc_111111111111']);
+  assert.deepEqual(await turn('继续', t0 + 3 * NOTICE_REMIND_INTERVAL_MS), {});
+  const none = await turn('/family ok', t0 + 3 * NOTICE_REMIND_INTERVAL_MS + 1000);
+  assert.ok(none.injectSteps[0].errorMessage.userMessage.includes('当前没有需要确认的公告'));
+
+  // Confirmed while the board was unreachable: the reminder still stops on this device.
+  board.notices = [{ id: 'ntc_222222222222', title: '第二条', body: '', createdAt: 2 }];
+  const t1 = t0 + 4 * NOTICE_REMIND_INTERVAL_MS;
+  assert.equal((await turn('hi', t1)).terminationBehavior, 'terminate');
+  const offline = async (url) => {
+    if (new URL(url).pathname === '/api/member/notices/ack') throw new Error('offline');
+    return fetchFn(url);
+  };
+  await handlePreInvocation({ invocationNum: 0, lastUserInput: '/family ok' }, { home, fetchFn: offline, now: t1 + 1000 });
+  assert.deepEqual(await turn('hi', t1 + NOTICE_REMIND_INTERVAL_MS + 5000), {}, 'the board still lists it, but this device has confirmed');
+});
+
+test('a build named by the board is fetched at once instead of waiting for the periodic check', async (t) => {
+  const home = tmpHome(t, 'agy-hint-');
+  const baseUrl = 'https://board.example';
+  const t0 = Date.UTC(2026, 11, 13, 8, 0, 0);
+  const common = { home, baseUrl, currentVersion: '0.7.4', currentBuild: 5, env: {} };
+  const installs = [];
+  const okInstall = ({ manifest }) => { installs.push(manifest.build); return { ok: true }; };
+
+  // A regular check finds nothing new and schedules the next one hours away.
+  let board = makeBoardFetch(makeRelease('0.7.4', 5));
+  assert.equal((await maybeAutoUpdate({ ...common, now: t0, fetchFn: board.fetchFn, installFn: okInstall })).status, 'up-to-date');
+  assert.equal((await maybeAutoUpdate({ ...common, now: t0 + 60_000, fetchFn: board.fetchFn, installFn: okInstall })).status, 'throttled');
+
+  // One minute later the board says build 6 is out: installed right away.
+  board = makeBoardFetch(makeRelease('0.7.4', 6));
+  const hinted = await maybeAutoUpdate({ ...common, now: t0 + 60_000, fetchFn: board.fetchFn, installFn: okInstall, hintLabel: '0.7.4-local.6' });
+  assert.equal(hinted.status, 'updated');
+  assert.deepEqual(installs, [6]);
+
+  // The same hint is not chased again within the recheck window (e.g. while the old process is still running).
+  const t1 = t0 + 120_000;
+  assert.equal((await maybeAutoUpdate({ ...common, now: t1, fetchFn: board.fetchFn, installFn: okInstall, hintLabel: '0.7.4-local.6' })).status, 'throttled');
+  assert.deepEqual(installs, [6]);
+  // A different build is.
+  board = makeBoardFetch(makeRelease('0.7.4', 7));
+  assert.equal((await maybeAutoUpdate({ ...common, now: t1 + 1000, fetchFn: board.fetchFn, installFn: okInstall, hintLabel: '0.7.4-local.7' })).status, 'updated');
+
+  // A failed install backs off, and a hint does not override that back-off.
+  board = makeBoardFetch(makeRelease('0.7.4', 8));
+  const t2 = t1 + AUTO_UPDATE_HINT_RECHECK_MS + 5000;
+  const failed = await maybeAutoUpdate({ ...common, now: t2, fetchFn: board.fetchFn, installFn: () => ({ ok: false, error: 'self-test failed' }), hintLabel: '0.7.4-local.8' });
+  assert.equal(failed.status, 'failed');
+  assert.equal(readUpdateState(home).backoffUntil, t2 + AUTO_UPDATE_FAILURE_BACKOFF_MS);
+  assert.equal((await maybeAutoUpdate({ ...common, now: t2 + AUTO_UPDATE_HINT_RECHECK_MS + 1, fetchFn: board.fetchFn, installFn: okInstall, hintLabel: '0.7.4-local.8' })).status, 'throttled');
+  const retried = await maybeAutoUpdate({ ...common, now: t2 + AUTO_UPDATE_FAILURE_BACKOFF_MS + 1, fetchFn: board.fetchFn, installFn: okInstall, hintLabel: '0.7.4-local.8' });
+  assert.equal(retried.status, 'updated');
+  assert.equal(readUpdateState(home).backoffUntil, 0);
 });

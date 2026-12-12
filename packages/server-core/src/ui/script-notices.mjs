@@ -6,12 +6,34 @@ let noticeSummary = null;
 let noticeList = null;
 let noticeSeenBefore = 0;
 let noticeAutoOpened = false;
+let noticeForcedKey = '';
 let editingNoticeId = '';
 let adminNoticeCache = [];
+let adminNoticeMemberCount = 0;
 const NOTICE_ICON_SVG = '<svg class="callout-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6.4v3.2h2.2l4.6 2.9V3.5L4.7 6.4H2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M11.6 6.2a2.6 2.6 0 0 1 0 3.6M12.9 4.6a4.9 4.9 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 
 function noticeSeenAt() {
   try { return Number(localStorage.getItem('agf_notice_seen_at')) || 0; } catch { return 0; }
+}
+// Must-read notices this browser has confirmed. A signed-in member's confirmation is also stored on the board.
+function noticeLocalAcks() {
+  try {
+    const list = JSON.parse(localStorage.getItem('agf_notice_acked') || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+function rememberNoticeAck(id) {
+  const list = noticeLocalAcks().filter((x) => x !== id);
+  list.push(id);
+  try { localStorage.setItem('agf_notice_acked', JSON.stringify(list.slice(-300))); } catch {}
+}
+function pendingReminders() {
+  const acked = noticeLocalAcks();
+  const list = noticeSummary && Array.isArray(noticeSummary.remind) ? noticeSummary.remind : [];
+  return list.filter((r) => r && acked.indexOf(r.id) === -1);
+}
+function isNoticePending(n) {
+  return Boolean(n && n.remind && !n.acked && noticeLocalAcks().indexOf(n.id) === -1);
 }
 function noticeBannerKey(n) {
   return n ? n.id + ':' + n.updatedAt : '';
@@ -32,13 +54,16 @@ function isNoticeModalOpen() {
 // Called on every board refresh with the small summary the board payload carries.
 function renderNoticeSummary(summary) {
   const prev = noticeSummary;
-  noticeSummary = summary && typeof summary === 'object' ? summary : { count: 0, latestAt: 0, latest: null, pinned: null };
+  noticeSummary = summary && typeof summary === 'object' ? summary : { count: 0, latestAt: 0, latest: null, pinned: null, remind: [] };
   const unread = Number(noticeSummary.latestAt) > noticeSeenAt();
+  const pending = pendingReminders();
   const dot = document.getElementById('noticeDot');
-  if (dot) dot.hidden = !unread;
+  if (dot) dot.hidden = !unread && !pending.length;
   const btn = document.getElementById('noticeBtn');
   if (btn) {
-    btn.title = unread
+    btn.title = pending.length
+      ? (lang === 'zh' ? '有 ' + pending.length + ' 条公告需要确认' : pending.length + ' notice(s) need confirming')
+      : unread
       ? (lang === 'zh' ? '有新公告' : 'New notice')
       : (lang === 'zh' ? '查看车主发布的公告' : 'Notices from the family owner');
   }
@@ -48,7 +73,17 @@ function renderNoticeSummary(summary) {
     const target = noticeSummary.pinned || (unread ? noticeSummary.latest : null);
     let dismissed = '';
     try { dismissed = localStorage.getItem('agf_notice_dismissed') || ''; } catch {}
-    if (target && dismissed !== noticeBannerKey(target)) {
+    if (pending.length) {
+      // A must-read notice cannot be waved away from the banner: it stays until it is confirmed.
+      banner.className = 'callout show notice-banner';
+      banner.dataset.noticeKey = '';
+      banner.innerHTML = NOTICE_ICON_SVG +
+        '<div class="notice-banner-text"><span class="callout-strong">' + esc(lang === 'zh' ? '需要确认的公告：' : 'Please confirm: ') + '</span>' +
+          esc(pending[0].title) + (pending.length > 1 ? esc(lang === 'zh' ? '　等 ' + pending.length + ' 条' : ' (+' + (pending.length - 1) + ')') : '') + '</div>' +
+        '<div class="notice-banner-actions">' +
+          '<button type="button" class="btn btn-sm btn-primary" data-notice-open>' + esc(lang === 'zh' ? '查看并确认' : 'Read') + '</button>' +
+        '</div>';
+    } else if (target && dismissed !== noticeBannerKey(target)) {
       const label = target.pinned
         ? (lang === 'zh' ? '置顶公告：' : 'Pinned notice: ')
         : (lang === 'zh' ? '新公告：' : 'New notice: ');
@@ -78,6 +113,16 @@ function renderNoticeSummary(summary) {
     noticeAutoOpened = true;
     if (location.pathname === '/notices' || (location.hash || '').indexOf('notices') !== -1) openNoticeModal();
   }
+
+  // Must-read notices open by themselves: on every visit, and again when a new one arrives, until confirmed.
+  // (Not on top of the management console, where the owner is busy writing them.)
+  const forcedKey = pending.map((p) => p.id).join(',');
+  if (!forcedKey) {
+    noticeForcedKey = '';
+  } else if (forcedKey !== noticeForcedKey && !document.getElementById('adminOverlay').classList.contains('open')) {
+    noticeForcedKey = forcedKey;
+    if (!isNoticeModalOpen()) openNoticeModal();
+  }
 }
 
 function renderNoticeList() {
@@ -85,26 +130,33 @@ function renderNoticeList() {
   const sub = document.getElementById('noticeSub');
   const foot = document.getElementById('noticeFoot');
   if (!body) return;
-  const list = noticeList || [];
+  // Notices still waiting for confirmation come first.
+  const list = (noticeList || []).slice().sort((a, b) => Number(isNoticePending(b)) - Number(isNoticePending(a)));
+  const pendingCount = list.filter(isNoticePending).length;
   if (sub) {
-    sub.textContent = list.length
-      ? (lang === 'zh' ? '共 ' + list.length + ' 条 · 由车主发布，所有成员可见' : list.length + ' notices · posted by the family owner')
-      : '';
+    sub.textContent = !list.length ? ''
+      : pendingCount
+        ? (lang === 'zh' ? '有 ' + pendingCount + ' 条公告需要你确认。确认之前，每次打开看板和使用反重力时都会再提醒。' : pendingCount + ' notice(s) need your confirmation. Until then you are reminded on every visit and inside Antigravity.')
+        : (lang === 'zh' ? '共 ' + list.length + ' 条 · 由车主发布，所有成员可见' : list.length + ' notices · posted by the family owner');
   }
   if (!list.length) {
     body.innerHTML = '<div class="notice-empty">' + esc(lang === 'zh' ? '暂无公告。车主发布后会显示在这里。' : 'No notices yet.') + '</div>';
   } else {
     body.innerHTML = '<div class="notice-list">' + list.map((n) => {
       const edited = Number(n.updatedAt) - Number(n.createdAt) > 60000;
-      return '<article class="notice-item' + (n.pinned ? ' is-pinned' : '') + '">' +
+      const needsAck = isNoticePending(n);
+      return '<article class="notice-item' + (n.pinned ? ' is-pinned' : '') + (needsAck ? ' is-remind' : '') + '">' +
         '<div class="notice-item-head">' +
           '<h3 class="notice-title">' + esc(n.title) + '</h3>' +
+          (needsAck ? '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '需确认' : 'Must read') + '</span>' : '') +
           (n.pinned ? '<span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') +
           (Number(n.createdAt) > noticeSeenBefore ? '<span class="ntag ntag-good">' + esc(lang === 'zh' ? '新' : 'New') + '</span>' : '') +
         '</div>' +
         '<div class="notice-meta mono">' + esc(fmtNoticeTime(n.createdAt)) +
           (edited ? ' · ' + esc((lang === 'zh' ? '编辑于 ' : 'edited ') + fmtNoticeTime(n.updatedAt)) : '') + '</div>' +
         (n.body ? '<div class="notice-body">' + noticeBodyHtml(n.body) + '</div>' : '') +
+        (needsAck ? '<div class="notice-ack-row"><button type="button" class="btn btn-primary" data-notice-ack="' + esc(n.id) + '">' +
+          esc(lang === 'zh' ? '知道了，本公告不再提醒' : 'Got it, stop reminding me') + '</button></div>' : '') +
       '</article>';
     }).join('') + '</div>';
   }
@@ -163,6 +215,25 @@ document.getElementById('closeNotice').addEventListener('click', closeNoticeModa
 document.getElementById('noticeOverlay').addEventListener('click', (e) => {
   if (e.target === e.currentTarget) closeNoticeModal();
 });
+document.getElementById('noticeBody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-notice-ack]');
+  if (!btn) return;
+  const id = btn.getAttribute('data-notice-ack');
+  rememberNoticeAck(id);
+  renderNoticeList();
+  if (noticeSummary) renderNoticeSummary(noticeSummary);
+  showToast(lang === 'zh' ? '已确认，这条公告不再提醒' : 'Confirmed');
+  // Signed-in members are also recorded on the board, which stops the reminder inside Antigravity.
+  try {
+    await fetch('/api/notices/ack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agy-family', ...viewHeaders() },
+      credentials: 'same-origin',
+      redirect: 'error',
+      body: JSON.stringify({ ids: [id] }),
+    });
+  } catch {}
+});
 document.getElementById('noticeFoot').addEventListener('click', (e) => {
   if (!e.target.closest('[data-notice-manage]')) return;
   closeNoticeModal();
@@ -200,6 +271,8 @@ function syncNoticeFormUi() {
     cancelBtn.textContent = lang === 'zh' ? '取消编辑' : 'Cancel';
   }
   if (counter && bodyEl) counter.textContent = bodyEl.value.length + ' / 4000';
+  const againRow = document.getElementById('noticeRemindAgainRow');
+  if (againRow) againRow.style.display = editing ? '' : 'none';
 }
 
 function resetNoticeForm() {
@@ -207,8 +280,19 @@ function resetNoticeForm() {
   document.getElementById('noticeTitleInput').value = '';
   document.getElementById('noticeBodyInput').value = '';
   document.getElementById('noticePinnedInput').checked = false;
+  document.getElementById('noticeRemindInput').checked = true;
+  document.getElementById('noticeRemindAgainInput').checked = false;
   document.getElementById('noticeFormMsg').textContent = '';
   syncNoticeFormUi();
+}
+
+// Who confirmed a must-read notice, e.g. "已确认 2/5：小明、小红". Only members signed in with their own invite count.
+function adminNoticeAckLine(n) {
+  const names = (n.ackedBy || []).map((a) => a.name);
+  const head = lang === 'zh'
+    ? '已确认 ' + names.length + '/' + adminNoticeMemberCount
+    : 'Confirmed ' + names.length + '/' + adminNoticeMemberCount;
+  return names.length ? head + (lang === 'zh' ? '：' : ': ') + names.join(lang === 'zh' ? '、' : ', ') : head;
 }
 
 function renderAdminNotices() {
@@ -222,9 +306,11 @@ function renderAdminNotices() {
     '<div class="log-row notice-admin-row">' +
       '<div>' +
         '<div class="notice-admin-title">' + esc(n.title) +
+          (n.remind ? ' <span class="ntag ntag-over">' + esc(lang === 'zh' ? '强制提醒' : 'Must read') + '</span>' : '') +
           (n.pinned ? ' <span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') + '</div>' +
         (n.body ? '<div class="notice-admin-preview">' + esc(n.body) + '</div>' : '') +
         '<div style="font-size:11px;color:var(--muted);margin-top:3px" class="mono">' + esc(fmtNoticeTime(n.createdAt)) + '</div>' +
+        (n.remind ? '<div class="notice-admin-acks">' + esc(adminNoticeAckLine(n)) + '</div>' : '') +
       '</div>' +
       '<div class="notice-admin-actions">' +
         '<button type="button" class="btn btn-sm" data-notice-edit="' + esc(n.id) + '">' + esc(lang === 'zh' ? '编辑' : 'Edit') + '</button>' +
@@ -240,6 +326,7 @@ async function loadAdminNotices() {
   try {
     const data = await adminReq('/api/admin/notices');
     adminNoticeCache = Array.isArray(data.notices) ? data.notices : [];
+    adminNoticeMemberCount = Number(data.memberCount) || 0;
   } catch (err) {
     if (el) el.innerHTML = '<div style="font-size:12px;color:var(--danger)">' + esc(err.message || String(err)) + '</div>';
     return;
@@ -261,6 +348,8 @@ document.getElementById('noticeSaveBtn').addEventListener('click', async (e) => 
   const title = document.getElementById('noticeTitleInput').value.trim();
   const body = document.getElementById('noticeBodyInput').value;
   const pinned = document.getElementById('noticePinnedInput').checked;
+  const remind = document.getElementById('noticeRemindInput').checked;
+  const remindAgain = document.getElementById('noticeRemindAgainInput').checked;
   msg.style.color = 'var(--danger)';
   msg.textContent = '';
   if (!title) {
@@ -271,10 +360,12 @@ document.getElementById('noticeSaveBtn').addEventListener('click', async (e) => 
   await withBtnLoading(e.currentTarget, async () => {
     try {
       const wasEditing = Boolean(editingNoticeId);
-      await adminReq(wasEditing ? '/api/admin/notices/' + encodeURIComponent(editingNoticeId) : '/api/admin/notices', {
+      const saved = await adminReq(wasEditing ? '/api/admin/notices/' + encodeURIComponent(editingNoticeId) : '/api/admin/notices', {
         method: wasEditing ? 'PATCH' : 'POST',
-        body: JSON.stringify({ title, body, pinned }),
+        body: JSON.stringify(wasEditing ? { title, body, pinned, remind, remindAgain } : { title, body, pinned, remind }),
       });
+      // The author has obviously read it: do not pop it up in this browser.
+      if (saved && saved.notice && saved.notice.id) rememberNoticeAck(saved.notice.id);
       resetNoticeForm();
       showToast(wasEditing ? (lang === 'zh' ? '公告已更新' : 'Notice updated') : (lang === 'zh' ? '公告已发布' : 'Notice posted'));
       await refreshNoticesEverywhere();
@@ -293,6 +384,8 @@ document.getElementById('adminNoticeList').addEventListener('click', async (e) =
     document.getElementById('noticeTitleInput').value = n.title;
     document.getElementById('noticeBodyInput').value = n.body || '';
     document.getElementById('noticePinnedInput').checked = Boolean(n.pinned);
+    document.getElementById('noticeRemindInput').checked = Boolean(n.remind);
+    document.getElementById('noticeRemindAgainInput').checked = false;
     document.getElementById('noticeFormMsg').textContent = '';
     syncNoticeFormUi();
     document.getElementById('noticeTitleInput').focus();

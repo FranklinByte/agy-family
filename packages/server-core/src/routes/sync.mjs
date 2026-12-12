@@ -2,6 +2,8 @@
 
 import { isHostedUsageSource, normalizeUsageSource } from '../../../core/src/usage-sources.mjs';
 import { MARK_DEVICE_MISMATCH_SQL, sanitizeDeviceDiag, UPSERT_DEVICE_DIAG_SQL } from '../device-diag.mjs';
+import { buildFamilyFeed } from '../family-feed.mjs';
+import { ackNotices } from '../notices.mjs';
 
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
@@ -128,11 +130,37 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         capStatus: capSnap.capStatus,
         capReason: capSnap.capReason,
         lock,
+        family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now }),
       },
       200,
       {},
       { allowCors: false },
     );
+  }
+
+  // A member confirms must-read notices from the client (Bearer member token): `/family ok`, `agy-family notices ok`
+  if (request.method === 'POST' && path === '/api/member/notices/ack') {
+    const ackClientIp = extractClientIp(request);
+    const ackBlocked = await auth.checkRateLimit('sync-auth', ackClientIp, now);
+    if (ackBlocked) {
+      return jsonRes(
+        { error: `Too many failed auth attempts. Retry in ${ackBlocked.retrySec}s.` },
+        429,
+        { 'Retry-After': String(ackBlocked.retrySec) },
+      );
+    }
+    const ackToken = extractBearer(request);
+    const ackMember = ackToken
+      ? await db.get('SELECT id FROM members WHERE token_hash = ? AND active = 1', [await sha256Hex(ackToken)])
+      : null;
+    if (!ackMember) {
+      await auth.recordAuthFailure('sync-auth', ackClientIp, now);
+      return jsonRes({ error: 'Invalid or revoked member token.' }, 401);
+    }
+    await auth.clearAuthFailure('sync-auth', ackClientIp);
+    const ackBody = await readJsonBody(request, 16 * 1024);
+    const acked = await ackNotices(db, ackMember.id, ackBody?.ids, now);
+    return jsonRes({ ok: true, acked }, 200, {}, { allowCors: false });
   }
 
   // Member Usage Sync (Bearer member token)
@@ -1191,6 +1219,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         ...capSnap,
       },
       syncIntervalSeconds: clampSyncIntervalSeconds(settings.syncIntervalSeconds),
+      family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now }),
       pool: {
         quotaMode: todayBoard.summary.quotaMode,
         poolTotalCredits: todayBoard.summary.poolTotalCredits,

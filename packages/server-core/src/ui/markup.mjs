@@ -580,7 +580,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         <!-- Tab: Family Notices -->
         <div class="tab-pane" id="pane-notices">
           <div style="font-size:12px;color:var(--body);background:var(--canvas-soft);border:1px solid var(--hairline);border-radius:var(--r-md);padding:9px 12px;margin-bottom:12px;line-height:1.5" data-i18n="noticeIntro">
-            在这里发布的公告，所有能打开看板的成员都能在右上角「公告」里看到；新公告会在看板顶部提示一次，置顶公告会一直显示在顶部。
+            在这里发布的公告，所有能打开看板的成员都能在右上角「公告」里看到。开着「强制提醒」的公告会在成员打开看板时自动弹出，并在他们使用反重力时直接显示出来，每隔 2 小时再提醒一次，直到本人确认「不再提醒」。
           </div>
           <div class="sec-h" id="noticeFormHead" style="margin-top:0">发布公告</div>
           <div class="field">
@@ -592,6 +592,26 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
             <textarea id="noticeBodyInput" maxlength="4000" rows="6"></textarea>
           </div>
           <div class="settings-group settings-group-list">
+            <label class="setting-row setting-switch-row" for="noticeRemindInput">
+              <span class="setting-row-copy">
+                <span class="setting-row-title" data-i18n="noticeRemindLbl">强制提醒</span>
+                <span class="setting-row-desc" data-i18n="noticeRemindDesc">成员打开看板时自动弹出；使用反重力时拦下一次对话直接显示，之后每 2 小时再提醒，直到本人确认</span>
+              </span>
+              <span class="agf-switch">
+                <input type="checkbox" role="switch" id="noticeRemindInput" class="agf-switch-input" checked />
+                <span class="agf-switch-track" aria-hidden="true"><span class="agf-switch-thumb"></span></span>
+              </span>
+            </label>
+            <label class="setting-row setting-switch-row" for="noticeRemindAgainInput" id="noticeRemindAgainRow" style="display:none">
+              <span class="setting-row-copy">
+                <span class="setting-row-title" data-i18n="noticeRemindAgainLbl">保存后重新提醒所有人</span>
+                <span class="setting-row-desc" data-i18n="noticeRemindAgainDesc">清除这条公告的已确认记录，改过的内容会再次提醒每一位成员</span>
+              </span>
+              <span class="agf-switch">
+                <input type="checkbox" role="switch" id="noticeRemindAgainInput" class="agf-switch-input" />
+                <span class="agf-switch-track" aria-hidden="true"><span class="agf-switch-thumb"></span></span>
+              </span>
+            </label>
             <label class="setting-row setting-switch-row" for="noticePinnedInput">
               <span class="setting-row-copy">
                 <span class="setting-row-title" data-i18n="noticePinLbl">置顶</span>

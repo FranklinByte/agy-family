@@ -1,6 +1,6 @@
 {
   "name": "agy-family",
-  "version": "0.7.4-local.4",
+  "version": "0.7.4-local.5",
   "description": "Zero-privacy-leak transparent usage dashboard, /family slash command, and fair-use budget guardrail for Google One / Antigravity family groups.",
   "license": "MIT",
   "type": "module",
@@ -44,6 +44,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "postinstall": "node packages/cli/bin/postinstall.mjs",
     "serve": "node packages/server-node/src/server.mjs",
     "cli": "node packages/cli/bin/agy-family.mjs",
     "deploy": "npx wrangler d1 migrations apply DB --remote && npx wrangler deploy",

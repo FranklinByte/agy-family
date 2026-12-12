@@ -21,7 +21,10 @@ import { installBuildFromTarball } from './managed-install.mjs';
 import { compareSemver, normalizeSemver } from './version-notice.mjs';
 
 export const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
-export const AUTO_UPDATE_FAILURE_BACKOFF_MS = 24 * 60 * 60 * 1000;
+export const AUTO_UPDATE_FAILURE_BACKOFF_MS = 2 * 60 * 60 * 1000;
+// When the board says a newer build exists, look at once instead of waiting for the periodic check — but ask
+// about the same build at most this often, in case this device cannot use it (other channel, pinned, etc.).
+export const AUTO_UPDATE_HINT_RECHECK_MS = 30 * 60 * 1000;
 const UPDATE_IN_PROGRESS_LEASE_MS = 10 * 60 * 1000;
 const MAX_TARBALL_BYTES = 8 * 1024 * 1024;
 const MANIFEST_TIMEOUT_MS = 8_000;
@@ -202,12 +205,25 @@ export async function maybeAutoUpdate({
   fetchFn = globalThis.fetch,
   installFn = defaultInstall,
   onUpdated = () => {},
+  hintLabel = '',
 } = {}) {
   if (!isAutoUpdateEnabled({ home, env })) return { status: 'disabled' };
   const state = readUpdateState(home);
-  if (Number(state.nextCheckAt) > now || Number(state.inProgressUntil) > now) return { status: 'throttled' };
+  if (Number(state.inProgressUntil) > now) return { status: 'throttled' };
+  // `hintLabel`: the board just told this device that a newer build is out (see family-feed.mjs). That skips the
+  // periodic wait, but never a failure back-off, and the same build is not chased more than once per recheck window.
+  const hinted =
+    Boolean(hintLabel) &&
+    Number(state.backoffUntil || 0) <= now &&
+    !(state.hintLabel === hintLabel && now - Number(state.hintCheckedAt || 0) < AUTO_UPDATE_HINT_RECHECK_MS && now >= Number(state.hintCheckedAt || 0));
+  if (!hinted && Number(state.nextCheckAt) > now) return { status: 'throttled' };
 
-  writeUpdateState(home, { lastCheckAt: now, nextCheckAt: now + AUTO_UPDATE_CHECK_INTERVAL_MS, inProgressUntil: now + UPDATE_IN_PROGRESS_LEASE_MS });
+  writeUpdateState(home, {
+    lastCheckAt: now,
+    nextCheckAt: now + AUTO_UPDATE_CHECK_INTERVAL_MS,
+    inProgressUntil: now + UPDATE_IN_PROGRESS_LEASE_MS,
+    ...(hinted ? { hintLabel, hintCheckedAt: now } : {}),
+  });
   let result;
   try {
     result = await runSelfUpdate({ home, baseUrl, currentVersion, currentBuild, fetchFn, installFn, now });
@@ -218,12 +234,13 @@ export async function maybeAutoUpdate({
     writeUpdateState(home, {
       inProgressUntil: 0,
       nextCheckAt: now + AUTO_UPDATE_FAILURE_BACKOFF_MS,
+      backoffUntil: now + AUTO_UPDATE_FAILURE_BACKOFF_MS,
       lastError: String(result.error || '').slice(0, 200),
       pendingBuild: result.manifest ? localVersionLabel(result.manifest.version, result.manifest.build) : '',
     });
     return result;
   }
-  writeUpdateState(home, { inProgressUntil: 0, ...(result.status === 'up-to-date' ? { lastError: '', pendingBuild: '' } : {}) });
+  writeUpdateState(home, { inProgressUntil: 0, backoffUntil: 0, ...(result.status === 'up-to-date' ? { lastError: '', pendingBuild: '' } : {}) });
   if (result.status === 'updated') {
     try {
       onUpdated(result.manifest);

@@ -36,9 +36,25 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **Family notices** (`packages/server-core/src/notices.mjs`, `ui/script-notices.mjs`, `ui/styles-notices.mjs`):
   the admin posts plain-text notices under 家庭组管理 → 公告管理 (`/api/admin/notices`); everyone who can open the
   board reads them from the 公告 button or at `/notices` (`GET /api/notices`, same access rule as the board).
-  Each board refresh carries a small summary (`notices` in `/api/board`) that drives the unread dot and the
-  one-line banner (pinned notice, or the newest unread one). Text is escaped; only http(s) URLs become links.
-  Table `notices`. Server-only: no client release is needed for it.
+  Text is escaped; only http(s) URLs become links. Tables `notices`, `notice_acks`.
+- **Must-read notices** (`remind`, on by default): the board pops them up on every visit until the visitor
+  clicks 不再提醒 (`POST /api/notices/ack`; stored per member when signed in, else in the browser). Inside
+  Antigravity the client takes over one turn to show them (`errorMessage` + terminate, 0 tokens, never in the
+  model context), then again every 2 h (`NOTICE_REMIND_INTERVAL_MS`) until the member sends `/family ok`
+  (or `agy-family notices ok`), which is reported to the board (`POST /api/member/notices/ack`) so the member's
+  other devices stop too and the admin list shows who confirmed. Editing with 重新提醒所有人 clears confirmations.
+- **Family feed** (`packages/server-core/src/family-feed.mjs`, `packages/cli/src/family-feed.mjs`): every
+  `/api/member/status` probe (at most once a minute, at the start of a turn) and every `/api/sync` response
+  carries `family: { notices, build: { stable, canary } }`. The client stores it in `family-feed.json`.
+- **Immediate upgrades**: when `family.build` names a build newer than the running one, the background worker
+  upgrades right away instead of waiting for the 6 h periodic check (`hintLabel` in `maybeAutoUpdate`; the same
+  build is retried at most every 30 min, a failed install backs off 2 h). The board reads the labels from the
+  release manifests it already relays (5 min cache), so a promoted build reaches an active member within
+  minutes, between two turns.
+- **One-command switch-over** (`packages/cli/bin/postinstall.mjs`): after `npm i -g <board>/dl/agy-family.tgz`
+  the package's postinstall runs one sync through the launcher, which moves the build into the self-managed
+  install, re-points the Antigravity hooks and reports in. Skipped under root/sudo (files would be root-owned);
+  then the same happens on the member's next turn. Failures never fail the install.
 - **Versions**: clients report `X.Y.Z-local.N`; `N` is `LOCAL_BUILD` in `packages/core/src/local-build.mjs`.
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.

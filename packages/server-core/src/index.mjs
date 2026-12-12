@@ -8,6 +8,7 @@ import {
   htmlRes,
   isHttpsRequest,
   jsonRes,
+  readJsonBody,
   resolveEffectiveMinClientVersion,
   safeDecodeURIComponent,
   SERVER_VERSION,
@@ -17,7 +18,7 @@ import { createAuthHelpers, handleAuthRoute } from './routes/auth.mjs';
 import { handleSyncRoute } from './routes/sync.mjs';
 import { checkLatestRelease } from './release-check.mjs';
 import { handleClientDownloadRoute } from './client-download.mjs';
-import { listNotices, loadNoticeSummary } from './notices.mjs';
+import { ackNotices, listNotices, loadNoticeSummary } from './notices.mjs';
 import { ensureSchema } from './schema.mjs';
 import {
   buildBoardCsv,
@@ -172,7 +173,7 @@ export function createApp({
         const board = await buildBoardPayload(db, { period, from, to, source, envDefaults, now });
         const payload = { ...board, serverVersion, viewer: access.viewer };
         try {
-          payload.notices = await loadNoticeSummary(db);
+          payload.notices = await loadNoticeSummary(db, { memberId: access.viewer?.memberId || '' });
         } catch {
           // Notices are optional; the board must render even if they cannot be read.
         }
@@ -191,7 +192,22 @@ export function createApp({
         const settings = await loadSettings(db, envDefaults);
         const access = await auth.requireBoardAccess(request, url, settings, now);
         if (!access.ok) return access.response;
-        return jsonRes({ notices: await listNotices(db) }, 200, {}, { allowCors: false });
+        return jsonRes({ notices: await listNotices(db, { memberId: access.viewer?.memberId || '' }) }, 200, {}, { allowCors: false });
+      }
+
+      // "Don't remind me again" on the board. A signed-in member's confirmation is stored for that member, which
+      // also silences the reminder inside Antigravity; an anonymous visitor's is kept by the browser only.
+      if (request.method === 'POST' && path === '/api/notices/ack') {
+        if (request.headers.get('X-Requested-With') !== 'agy-family') {
+          return jsonRes({ error: 'Cross-site request blocked.' }, 403, {}, { allowCors: false });
+        }
+        const settings = await loadSettings(db, envDefaults);
+        const access = await auth.requireBoardAccess(request, url, settings, now);
+        if (!access.ok) return access.response;
+        const body = await readJsonBody(request, 16 * 1024);
+        const memberId = access.viewer?.memberId || '';
+        const acked = memberId ? await ackNotices(db, memberId, body?.ids, now) : [];
+        return jsonRes({ ok: true, stored: Boolean(memberId), acked }, 200, {}, { allowCors: false });
       }
 
       // Board CSV Settlement Export

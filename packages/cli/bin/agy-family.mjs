@@ -50,6 +50,14 @@ import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult
 import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { makeClientDiagBuilder } from '../src/diagnostics.mjs';
 import {
+  ackNoticesLocally,
+  flushNoticeAcks,
+  formatNotices,
+  hintedNewerBuild,
+  pendingNotices,
+  saveFamilyFeed,
+} from '../src/family-feed.mjs';
+import {
   isAutoUpdateEnabled,
   maybeAutoUpdate,
   normalizeUpdateBaseUrl,
@@ -175,6 +183,7 @@ Join a Family Group (Member):
   agy-family hook [on|off|status]               Manage Antigravity IDE + CLI /family command & Stop auto-sync hook
   agy-family update [--from <board-url>]        Upgrade agy-family from your family board (verified download) & refresh hooks/skill
   agy-family autoupdate [on|off|status]         Background self-upgrade from your family board after each turn (default: on)
+  agy-family notices [ok]                       Show the family owner's must-read notices; add ok to confirm them (stops the reminder)
   agy-family devices                            (Manager) Health of every member device: build, last contact, anything needing attention
   agy-family leave                              Disconnect this device and delete local invite token
   agy-family uninstall                          Remove hook, /family skill, and local credentials
@@ -466,6 +475,7 @@ async function uploadUsage({
   const localSavedAt = Date.now();
   writePrivateJson(lastResultPath(home), { ...res, localSavedAt });
   writeLockStateFromSyncResult(res, { cfg, home, now: localSavedAt });
+  saveFamilyFeed(configBaseDir(home), res?.family, localSavedAt);
   rememberServerSyncInterval({ home, intervalSeconds: res?.syncIntervalSeconds });
   if (res.usageSyncComplete) noteAutoSyncCompleted({ home });
   syncLocalPricingCache({ home, force: false }).catch(() => {});
@@ -796,11 +806,21 @@ async function main() {
   if (cmd === 'drain-pending') {
     // Upgrade check first, and independent of the sync below: if a build ever ships with a broken sync,
     // it must still be able to replace itself. Throttled and opt-out aware; never throws.
-    try {
-      await maybeAutoUpdate({ baseUrl: selfUpdateBaseUrl(), currentVersion: CLI_VERSION });
-    } catch {
-      // Never let an update problem disturb background syncing.
-    }
+    // The board names its newest build in every status probe and sync; when that is newer than this one, the
+    // check runs right away instead of waiting for the periodic one, so a release reaches an active member
+    // within a turn or two.
+    const checkForUpgrade = async () => {
+      try {
+        await maybeAutoUpdate({
+          baseUrl: selfUpdateBaseUrl(),
+          currentVersion: CLI_VERSION,
+          hintLabel: hintedNewerBuild(configBaseDir(), { channel: readUpdateChannel(), currentLabel: CLI_VERSION_LABEL }),
+        });
+      } catch {
+        // Never let an update problem disturb background syncing.
+      }
+    };
+    await checkForUpgrade();
     await drainPendingSync({
       worker: args[1],
       getConfig: () => inspectAntigravityIntegration().hookEnabled && readJsonSafe(clientConfigPath()),
@@ -812,6 +832,14 @@ async function main() {
         return runSyncOnce({ cfg, quiet: true, assertCurrent });
       },
     });
+    // The sync above brought fresh news from the board: act on a newer build now, and report any notice
+    // confirmations that could not be delivered when they were made.
+    await checkForUpgrade();
+    try {
+      await flushNoticeAcks({ dir: configBaseDir(), cfg: readJsonSafe(clientConfigPath()) });
+    } catch {
+      // Retried after the next turn.
+    }
     return;
   }
   // The OS may have stopped the detached worker (for example during reboot).
@@ -1501,6 +1529,36 @@ async function main() {
         console.log('ℹ Saved hosted-board admin keys (host.json / hosts.json) were preserved. Pass "--purge-hosts" to delete them too.');
       }
     }
+    return;
+  }
+
+  if (cmd === 'notices' || cmd === 'notice') {
+    const cfg = readJsonSafe(clientConfigPath());
+    if (!cfg?.url) {
+      console.log('尚未加入家庭组，没有公告。');
+      return;
+    }
+    const dir = configBaseDir();
+    const pending = pendingNotices(dir);
+    const allLink = `${String(cfg.url).replace(/\/+$/, '')}/notices`;
+    const sub = String(args[1] || '').toLowerCase();
+    if (['ok', 'ack', 'read'].includes(sub)) {
+      if (!pending.length) {
+        console.log(`当前没有需要确认的公告。全部公告：${allLink}`);
+        return;
+      }
+      ackNoticesLocally(dir, pending.map((n) => n.id));
+      const sent = await flushNoticeAcks({ dir, cfg });
+      console.log(`✓ 已确认 ${pending.length} 条公告，之后不再提醒。${sent.error ? '（暂时没连上看板，稍后会自动上报）' : ''}`);
+      return;
+    }
+    if (!pending.length) {
+      console.log(`当前没有需要确认的公告。全部公告：${allLink}`);
+      return;
+    }
+    console.log(`待确认的家庭组公告（${pending.length} 条）\n`);
+    console.log(formatNotices(pending, { boardUrl: cfg.url }));
+    console.log('\n确认已读（之后不再提醒）：agy-family notices ok');
     return;
   }
 
