@@ -2483,7 +2483,7 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
     .seg-group button { padding: 0 8px; font-size: 11.5px; }
     .header-actions { width: 100%; gap: 5px; flex-wrap: wrap; }
     .topbar .header-actions .btn { height: 28px; padding: 0 8px; font-size: 12px; }
-    #themeBtn, #githubNavBtn { width: 28px; padding: 0; }
+    #themeBtn { width: 28px; padding: 0; }
     #adminBtn { margin-left: auto; }
     .shell { padding: 10px 10px 18px; gap: 8px; }
     .kpi-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }

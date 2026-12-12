@@ -1483,7 +1483,8 @@ export const STYLES_BASE = `  :root {
     flex-wrap: wrap;
   }
   .topbar .btn { height: 30px; }
-  #themeBtn, #githubNavBtn { width: 30px; padding: 0; text-decoration: none; }
+  #themeBtn { width: 30px; padding: 0; }
+  #githubNavBtn { text-decoration: none; }
   .btn-icon { width: 28px; height: 28px; padding: 0; }
 
   /* Cursor Buttons (8px radius, hairline-only, single Cursor Orange primary) */

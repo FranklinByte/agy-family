@@ -18,12 +18,14 @@ export const STYLES_NOTICES = `
     cursor: pointer;
   }
   .callout.notice-banner .callout-icon { color: var(--primary); }
+  /* The "read" button sits right after the title, not at the far edge of a wide screen; only the ✕ stays right. */
   .notice-banner-text {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .notice-banner-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .notice-banner-actions { display: flex; align-items: center; gap: 4px; flex: 1 0 auto; margin-left: 4px; }
+  .notice-banner-actions [data-notice-dismiss] { margin-left: auto; }
   .notice-banner-actions .btn { height: 24px; padding: 0 9px; font-size: 11.5px; }
   .notice-banner-actions .btn-icon { width: 24px; padding: 0; }
 
