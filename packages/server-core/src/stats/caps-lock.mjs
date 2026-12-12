@@ -283,6 +283,21 @@ export function isSubstantialProvisionalPoolUsage(pool, { isZeroQuota = false } 
   );
 }
 
+// While a peer's consumption in the cycle is unknown (`suspectPeers`), a member is only auto-locked once the
+// attributed share reaches this multiple of their own quota. Proportional attribution inflates everyone's
+// share by (true total / reported total); with a factor of 2 an innocent member can only be locked if the
+// unknown peer used more than every reporting member combined.
+export const UNVERIFIED_PEER_LOCK_FACTOR = 2;
+
+export function isHeldForUnverifiedPeer(pool, { isZeroQuota = false } = {}) {
+  if (!pool || !pool.available || isZeroQuota) return false;
+  if (!Array.isArray(pool.suspectPeers) || pool.suspectPeers.length === 0) return false;
+  const quota = Number(pool.memberQuotaPct);
+  const used = Number(pool.memberPoolPct);
+  if (!Number.isFinite(quota) || quota <= 0 || !Number.isFinite(used)) return false;
+  return used < quota * UNVERIFIED_PEER_LOCK_FACTOR;
+}
+
 function collectUniquePendingNames(...lists) {
   const out = [];
   const seen = new Set();
@@ -391,8 +406,10 @@ export function evaluateMemberLockState({
       const cProvisional = Boolean(tpPool?.provisional);
       const gSubstantial = gOver && gProvisional && isSubstantialProvisionalPoolUsage(gPool, { isZeroQuota });
       const cSubstantial = cOver && cProvisional && isSubstantialProvisionalPoolUsage(tpPool, { isZeroQuota });
-      const gLockable = gOver && (!gProvisional || gSubstantial);
-      const cLockable = cOver && (!cProvisional || cSubstantial);
+      const gPeerHeld = gOver && isHeldForUnverifiedPeer(gPool, { isZeroQuota });
+      const cPeerHeld = cOver && isHeldForUnverifiedPeer(tpPool, { isZeroQuota });
+      const gLockable = gOver && !gPeerHeld && (!gProvisional || gSubstantial);
+      const cLockable = cOver && !cPeerHeld && (!cProvisional || cSubstantial);
       const gDeferred = gOver && !gLockable;
       const cDeferred = cOver && !cLockable;
       const deferredPools = [];
@@ -452,7 +469,10 @@ export function evaluateMemberLockState({
       }
 
       if (gDeferred || cDeferred) {
+        const heldForPeer = (gDeferred && gPeerHeld) || (cDeferred && cPeerHeld);
         const deferPending = collectUniquePendingNames(
+          gDeferred && gPeerHeld ? gPool.suspectPeers : null,
+          cDeferred && cPeerHeld ? tpPool.suspectPeers : null,
           gDeferred ? gPool.pendingMembers : null,
           cDeferred ? tpPool.pendingMembers : null,
           fallbackPending,
@@ -466,7 +486,7 @@ export function evaluateMemberLockState({
           until: null,
           lockedAt: null,
           deferred: true,
-          deferReason: 'provisional',
+          deferReason: heldForPeer ? 'unverified-peer' : 'provisional',
           deferredPools,
           pendingMembers: deferPending,
           policy,

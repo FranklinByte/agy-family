@@ -1,6 +1,7 @@
 // Member status probe (/api/member/status) and usage/quota sync ingestion (/api/sync).
 
 import { isHostedUsageSource, normalizeUsageSource } from '../../../core/src/usage-sources.mjs';
+import { MARK_DEVICE_MISMATCH_SQL, sanitizeDeviceDiag, UPSERT_DEVICE_DIAG_SQL } from '../device-diag.mjs';
 
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
@@ -752,6 +753,14 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       sql: 'UPDATE members SET last_seen_at = ?, last_client_kind = ?, last_client_version = ?, last_email_hash = COALESCE(?, last_email_hash), last_account_status = ? WHERE id = ?',
       params: [now, clientKind, clientVersion, reportedEmailHash, accountStatus, member.id],
     });
+    // Family branch: keep the device's latest self-check for the admin view (sent only when it changed).
+    const deviceDiag = sanitizeDeviceDiag(body.client?.diag);
+    if (deviceDiag) {
+      writeStmts.push({ sql: UPSERT_DEVICE_DIAG_SQL, params: [member.id, deviceId, JSON.stringify(deviceDiag), now] });
+    }
+    if (accountStatus === 'mismatch') {
+      writeStmts.push({ sql: MARK_DEVICE_MISMATCH_SQL, params: [member.id, deviceId, now, now] });
+    }
     writeStmts.push({
       sql: UPSERT_MEMBER_DEVICE_SQL,
       params: [

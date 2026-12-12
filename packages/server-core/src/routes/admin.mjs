@@ -4,6 +4,7 @@ import { deviceVersionReports } from '../version-reports.mjs';
 import { encodeInviteUri } from '../../../core/src/invite.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
+import { loadDeviceDiagnostics } from '../device-diag.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
   adminJsonRes,
@@ -115,10 +116,13 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     } catch {
       deviceRows = [];
     }
+    const deviceDiagnostics = await loadDeviceDiagnostics(db);
     const devicesByMember = new Map();
     for (const d of deviceRows || []) {
       const list = devicesByMember.get(d.member_id) || [];
+      const diagEntry = deviceDiagnostics.get(`${d.member_id}\u0000${d.device_id}`);
       list.push({
+        ...(diagEntry ? { diag: diagEntry.diag, diagAt: diagEntry.updatedAt } : {}),
         deviceId: d.device_id,
         platform: d.platform || '',
         clientKind: d.client_kind || '',
@@ -603,6 +607,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         { sql: 'DELETE FROM device_sync_coverage WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_version_state WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM member_devices WHERE member_id = ?', params: [id] },
+        { sql: 'DELETE FROM device_diagnostics WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM subscription_quotas WHERE scope = ?', params: [`member:${id}`] },
         { sql: 'DELETE FROM web_sessions WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM web_tickets WHERE member_id = ?', params: [id] },

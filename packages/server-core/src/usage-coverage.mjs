@@ -51,12 +51,15 @@ export async function recordPoolChanges(db, before, after) {
   else for (const { sql, params } of updates) await db.run(sql, params);
 }
 
-export const deviceCoverageSql = `SELECT d.*, c.through_at FROM member_devices d LEFT JOIN device_sync_coverage c
-  ON c.member_id=d.member_id AND c.device_id=d.device_id ORDER BY d.last_seen_at DESC`;
+export const deviceCoverageSql = `SELECT d.*, c.through_at, g.last_mismatch_at FROM member_devices d LEFT JOIN device_sync_coverage c
+  ON c.member_id=d.member_id AND c.device_id=d.device_id LEFT JOIN device_diagnostics g
+  ON g.member_id=d.member_id AND g.device_id=d.device_id ORDER BY d.last_seen_at DESC`;
 
 export function assessQuotaWindows({ quota, changes, devices, members, buckets, classify, costOf, now, quotasMap = null }) {
   const byMember = new Map(members.map((m) => [m.id, new Map()]));
   const memberNameById = new Map(members.map((m) => [m.id, String(m.name || m.id).trim() || m.id]));
+  // Members seen syncing from a non-family account: whatever they used in that state is not reported.
+  const lastMismatchByMember = new Map();
   for (const d of devices) {
     const known = byMember.get(d.member_id);
     if (!known || !d.device_id) continue;
@@ -64,6 +67,8 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
     const rawSeen = d.last_seen_at ?? d.lastSeenAt;
     const lastSeenAt = rawSeen != null && Number.isFinite(Number(rawSeen)) && Number(rawSeen) > 0 ? Number(rawSeen) : null;
     known.set(d.device_id, { throughAt, lastSeenAt });
+    const mismatchAt = Number(d.last_mismatch_at) || 0;
+    if (mismatchAt > (lastMismatchByMember.get(d.member_id) || 0)) lastMismatchByMember.set(d.member_id, mismatchAt);
   }
   const out = {};
   if (!quota?.configured) return out;
@@ -132,12 +137,17 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
         uncoveredMembers.push(memberNameById.get(memberId) || memberId);
       }
     }
+    const suspectMemberIds = [];
+    for (const [memberId, at] of lastMismatchByMember.entries()) {
+      if (at >= cycleStartMs) suspectMemberIds.push(memberId);
+    }
     const coverageDenom = expectedMembers > 0 ? expectedMembers : members.length;
     const reason = pct >= 100 ? null : coveredMembers < coverageDenom ? 'coverage' : !matchingActivity ? 'no-matching-usage' : null;
     out[pool] = { info: { pool, remainingPct: pct, previousPct, dropPct: previousPct == null ? null : Math.round((previousPct - pct) * 10) / 10,
       observedAt, resetAt, cycleStartMs, coveredMembers, memberCount: coverageDenom,
       uncoveredMemberIds: reason === 'coverage' ? uncoveredMemberIds : [],
       uncoveredMembers: reason === 'coverage' ? uncoveredMembers : [],
+      suspectMemberIds, suspectMembers: suspectMemberIds.map((id) => memberNameById.get(id) || id),
       usd: Math.round(usd * 10_000) / 10_000, tokens, steps,
       status: reason ? 'pending' : 'ready', reason }, totals: { usd, tokens, steps }, usage };
   }

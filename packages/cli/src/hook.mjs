@@ -7,6 +7,7 @@
 
 import { manualRecoveryGuide } from '../../core/src/version-recovery.mjs';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
+import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -1239,6 +1240,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
     deviceId,
     clientKind: 'cli',
     clientVersion: localVersionLabel(HOOK_CLIENT_VERSION),
+    buildClientDiag: makeClientDiagBuilder({ home, baseVersion: HOOK_CLIENT_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
     home,
     fileCache: cache,
     syncedHashes: prevHashes,

@@ -28,6 +28,10 @@ export function resolveClientAsset(repo, file) {
   if (file === 'manifest.json') {
     return { url: `${base}/latest/download/manifest.json`, contentType: 'application/json; charset=utf-8', ttlMs: LATEST_TTL_MS };
   }
+  if (file === 'manifest-canary.json') {
+    // Builds are published here first (a fixed `canary` release) and only later promoted to `latest`.
+    return { url: `${base}/download/canary/manifest.json`, contentType: 'application/json; charset=utf-8', ttlMs: LATEST_TTL_MS };
+  }
   if (file === 'agy-family.tgz') {
     return { url: `${base}/latest/download/agy-family.tgz`, contentType: 'application/gzip', ttlMs: LATEST_TTL_MS };
   }

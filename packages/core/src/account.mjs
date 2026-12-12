@@ -595,6 +595,15 @@ export async function detectLocalActiveAccountHash({
     primarySource = 'hook-cache';
   }
 
+  // Diagnostic view for the board: which sign-in records exist and whether each matches the binding.
+  // Deliberately free of emails and hashes.
+  const matches = (hash) => (cleanExpected ? hash === cleanExpected : null);
+  const surfaces = [
+    ...guiSurfaces.map((surface) => ({ source: surface.source, matches: matches(surface.hash) })),
+    ...(cliHash ? [{ source: cliSource || 'cli-token', matches: matches(cliHash) }] : []),
+    ...(explicitHint ? [{ source: 'hint', matches: matches(explicitHint) }] : []),
+  ];
+
   return {
     emailHash: primaryHash,
     source: primarySource,
@@ -602,6 +611,7 @@ export async function detectLocalActiveAccountHash({
       desktop: resolvedDesktop,
       cli: resolvedCli,
     },
+    surfaces,
   };
 }
 

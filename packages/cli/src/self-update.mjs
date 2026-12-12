@@ -1,19 +1,23 @@
-// Self-update for this family's own branch: the client installs and upgrades itself from the board it
-// already syncs with (`<board>/dl/manifest.json` + `<board>/dl/<tarball>`), never from the npm registry.
+// Self-update for this family's own branch: the client upgrades itself from the board it already syncs with
+// (`<board>/dl/manifest.json` + `<board>/dl/<tarball>`), never from the npm registry.
 //
 // Guarantees:
-// - Only the member's own board origin is contacted (HTTPS, or localhost for development).
-// - The manifest is strictly validated and the tarball must match its size and SHA-256 before npm sees it.
-// - Never downgrades; failures back off and leave the installed client untouched.
+// - Only the member's own board origin is contacted (HTTPS, or loopback for development), without redirects.
+// - The manifest is strictly validated and the tarball must match its size and SHA-256 before it is unpacked.
+// - The new build is installed next to the running one, self-tested, and only then made current
+//   (see managed-install.mjs); the previous build stays available for automatic rollback.
+// - Never downgrades; failures back off and leave the running client untouched.
 // - Automatic mode can be switched off with `agy-family autoupdate off` or AGY_FAMILY_NO_AUTO_UPDATE=1.
+//
+// Channels: `stable` (default) follows /dl/manifest.json. `canary` also looks at /dl/manifest-canary.json and
+// takes whichever is newer, so a build can be proven on the manager's machine before everyone gets it.
 
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { LOCAL_BUILD } from '../../core/src/local-build.mjs';
+import { join } from 'node:path';
+import { LOCAL_BUILD, localVersionLabel } from '../../core/src/local-build.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
+import { installBuildFromTarball } from './managed-install.mjs';
 import { compareSemver, normalizeSemver } from './version-notice.mjs';
 
 export const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -23,6 +27,7 @@ const MAX_TARBALL_BYTES = 8 * 1024 * 1024;
 const MANIFEST_TIMEOUT_MS = 8_000;
 const TARBALL_TIMEOUT_MS = 60_000;
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const CHANNELS = ['stable', 'canary'];
 
 export function updateStatePath(home = homedir()) {
   return join(clientConfigDir(home), 'update-state.json');
@@ -48,6 +53,18 @@ export function setAutoUpdateEnabled(enabled, { home = homedir() } = {}) {
   return writeUpdateState(home, { autoUpdate: Boolean(enabled) });
 }
 
+export function readUpdateChannel(home = homedir()) {
+  const ch = String(readUpdateState(home).channel || '').toLowerCase();
+  return CHANNELS.includes(ch) ? ch : 'stable';
+}
+
+export function setUpdateChannel(channel, { home = homedir() } = {}) {
+  const ch = String(channel || '').toLowerCase();
+  if (!CHANNELS.includes(ch)) throw new Error(`Unknown channel "${channel}" (expected stable or canary).`);
+  // A channel switch should take effect on the next background check.
+  return writeUpdateState(home, { channel: ch, nextCheckAt: 0 });
+}
+
 /** Accept only an https board origin (or a loopback http one for local development). */
 export function normalizeUpdateBaseUrl(raw) {
   try {
@@ -61,7 +78,7 @@ export function normalizeUpdateBaseUrl(raw) {
   }
 }
 
-/** Strictly validate a `/dl/manifest.json` payload; returns the clean manifest or null. */
+/** Strictly validate a manifest payload; returns the clean manifest or null. */
 export function parseClientManifest(raw) {
   if (!raw || typeof raw !== 'object' || raw.name !== 'agy-family') return null;
   const version = normalizeSemver(raw.version);
@@ -85,17 +102,31 @@ function timeoutSignal(ms) {
   return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
 }
 
-export async function fetchClientManifest({ baseUrl, fetchFn = globalThis.fetch } = {}) {
+async function fetchManifestFile(base, name, fetchFn) {
+  try {
+    const res = await fetchFn(`${base}/dl/${name}`, {
+      method: 'GET',
+      redirect: 'error',
+      headers: { Accept: 'application/json' },
+      signal: timeoutSignal(MANIFEST_TIMEOUT_MS),
+    });
+    if (!res || !res.ok) return null;
+    return parseClientManifest(await res.json());
+  } catch {
+    return null;
+  }
+}
+
+/** Newest valid manifest the given channel may use, or null. */
+export async function fetchClientManifest({ baseUrl, channel = 'stable', fetchFn = globalThis.fetch } = {}) {
   const base = normalizeUpdateBaseUrl(baseUrl);
   if (!base) return null;
-  const res = await fetchFn(`${base}/dl/manifest.json`, {
-    method: 'GET',
-    redirect: 'error',
-    headers: { Accept: 'application/json' },
-    signal: timeoutSignal(MANIFEST_TIMEOUT_MS),
-  });
-  if (!res || !res.ok) return null;
-  return parseClientManifest(await res.json());
+  const stable = await fetchManifestFile(base, 'manifest.json', fetchFn);
+  if (channel !== 'canary') return stable;
+  const canary = await fetchManifestFile(base, 'manifest-canary.json', fetchFn);
+  if (!canary) return stable;
+  if (!stable) return canary;
+  return isNewerClientBuild(canary, stable) ? canary : stable;
 }
 
 /** Download the manifest's tarball from the board and return its bytes only if size and SHA-256 match. */
@@ -116,27 +147,8 @@ export async function downloadVerifiedTarball({ baseUrl, manifest, fetchFn = glo
   return bytes;
 }
 
-export function resolveNpmCliScript(execPath = process.execPath) {
-  const execDir = dirname(execPath);
-  const candidates = [
-    join(execDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    join(execDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  ];
-  return candidates.find((c) => existsSync(c)) || null;
-}
-
-function installTarballGlobally(tarballPath, { quiet = false, spawnSyncFn = spawnSync } = {}) {
-  const stdio = quiet ? 'ignore' : 'inherit';
-  const npmCli = resolveNpmCliScript();
-  const isWin = process.platform === 'win32';
-  const res = npmCli
-    ? spawnSyncFn(process.execPath, [npmCli, 'install', '-g', tarballPath], { stdio, windowsHide: true })
-    : spawnSyncFn(isWin ? 'npm.cmd' : 'npm', ['install', '-g', tarballPath], { stdio, shell: isWin, windowsHide: true });
-  return res.status === 0;
-}
-
-function updatesDir(home) {
-  return join(clientConfigDir(home), 'updates');
+function defaultInstall({ home, bytes, manifest }) {
+  return installBuildFromTarball({ home, bytes, label: localVersionLabel(manifest.version, manifest.build) });
 }
 
 /**
@@ -148,41 +160,31 @@ export async function runSelfUpdate({
   baseUrl,
   currentVersion,
   currentBuild = LOCAL_BUILD,
+  channel = readUpdateChannel(home),
   force = false,
-  quiet = false,
   fetchFn = globalThis.fetch,
-  installFn = installTarballGlobally,
+  installFn = defaultInstall,
   now = Date.now(),
 } = {}) {
-  let manifest;
-  try {
-    manifest = await fetchClientManifest({ baseUrl, fetchFn });
-  } catch {
-    manifest = null;
-  }
+  const manifest = await fetchClientManifest({ baseUrl, channel, fetchFn });
   if (!manifest) return { status: 'unavailable' };
   if (!force && !isNewerClientBuild(manifest, { version: currentVersion, build: currentBuild })) {
     return { status: 'up-to-date', manifest };
   }
-
-  const dir = updatesDir(home);
-  const tarballPath = join(dir, manifest.file);
   try {
     const bytes = await downloadVerifiedTarball({ baseUrl, manifest, fetchFn });
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    for (const old of readdirSync(dir)) {
-      if (old !== manifest.file) rmSync(join(dir, old), { force: true });
-    }
-    writeFileSync(tarballPath, bytes, { mode: 0o600 });
-    if (!installFn(tarballPath, { quiet })) {
-      return { status: 'failed', manifest, error: 'npm could not install the package globally (it may need administrator rights).' };
-    }
-    writeUpdateState(home, { installedBuild: manifest.build, installedVersion: manifest.version, installedAt: now, lastError: '' });
+    const res = await installFn({ home, bytes, manifest });
+    if (!res?.ok) return { status: 'failed', manifest, error: res?.error || 'The new build could not be installed.' };
+    writeUpdateState(home, {
+      installedBuild: manifest.build,
+      installedVersion: manifest.version,
+      installedAt: now,
+      lastError: '',
+      pendingBuild: '',
+    });
     return { status: 'updated', manifest };
   } catch (err) {
     return { status: 'failed', manifest, error: err?.message || 'Update failed.' };
-  } finally {
-    rmSync(tarballPath, { force: true });
   }
 }
 
@@ -198,7 +200,7 @@ export async function maybeAutoUpdate({
   env = process.env,
   now = Date.now(),
   fetchFn = globalThis.fetch,
-  installFn = installTarballGlobally,
+  installFn = defaultInstall,
   onUpdated = () => {},
 } = {}) {
   if (!isAutoUpdateEnabled({ home, env })) return { status: 'disabled' };
@@ -208,7 +210,7 @@ export async function maybeAutoUpdate({
   writeUpdateState(home, { lastCheckAt: now, nextCheckAt: now + AUTO_UPDATE_CHECK_INTERVAL_MS, inProgressUntil: now + UPDATE_IN_PROGRESS_LEASE_MS });
   let result;
   try {
-    result = await runSelfUpdate({ home, baseUrl, currentVersion, currentBuild, quiet: true, fetchFn, installFn, now });
+    result = await runSelfUpdate({ home, baseUrl, currentVersion, currentBuild, fetchFn, installFn, now });
   } catch (err) {
     result = { status: 'failed', error: err?.message || 'Update failed.' };
   }
@@ -217,16 +219,16 @@ export async function maybeAutoUpdate({
       inProgressUntil: 0,
       nextCheckAt: now + AUTO_UPDATE_FAILURE_BACKOFF_MS,
       lastError: String(result.error || '').slice(0, 200),
-      pendingBuild: result.manifest ? `${result.manifest.version}-local.${result.manifest.build}` : '',
+      pendingBuild: result.manifest ? localVersionLabel(result.manifest.version, result.manifest.build) : '',
     });
     return result;
   }
-  writeUpdateState(home, { inProgressUntil: 0, ...(result.status === 'updated' ? { pendingBuild: '' } : {}) });
+  writeUpdateState(home, { inProgressUntil: 0, ...(result.status === 'up-to-date' ? { lastError: '', pendingBuild: '' } : {}) });
   if (result.status === 'updated') {
     try {
       onUpdated(result.manifest);
     } catch {
-      // Hook refresh is best-effort; the next manual command refreshes it too.
+      // Best-effort notification only.
     }
   }
   return result;

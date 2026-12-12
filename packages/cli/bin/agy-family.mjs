@@ -48,14 +48,24 @@ import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
+import { makeClientDiagBuilder } from '../src/diagnostics.mjs';
 import {
   isAutoUpdateEnabled,
   maybeAutoUpdate,
   normalizeUpdateBaseUrl,
+  readUpdateChannel,
   readUpdateState,
   runSelfUpdate,
   setAutoUpdateEnabled,
+  setUpdateChannel,
 } from '../src/self-update.mjs';
+import {
+  ensureManagedInstall,
+  isManagedPath,
+  managedLauncherPath,
+  readManagedState,
+  removeManagedInstall,
+} from '../src/managed-install.mjs';
 import { startNodeServer } from '../../server-node/src/server.mjs';
 import {
   handlePreInvocation,
@@ -165,6 +175,7 @@ Join a Family Group (Member):
   agy-family hook [on|off|status]               Manage Antigravity IDE + CLI /family command & Stop auto-sync hook
   agy-family update [--from <board-url>]        Upgrade agy-family from your family board (verified download) & refresh hooks/skill
   agy-family autoupdate [on|off|status]         Background self-upgrade from your family board after each turn (default: on)
+  agy-family devices                            (Manager) Health of every member device: build, last contact, anything needing attention
   agy-family leave                              Disconnect this device and delete local invite token
   agy-family uninstall                          Remove hook, /family skill, and local credentials
 
@@ -215,6 +226,31 @@ function redactHostForJson(host, reveal = false) {
 // Board this client upgrades itself from: an explicit --from, else the joined board, else the hosted one.
 function selfUpdateBaseUrl(explicit = '') {
   return normalizeUpdateBaseUrl(explicit || readJsonSafe(clientConfigPath())?.url || readHostConfig()?.url || '');
+}
+
+// Path written into Antigravity hooks and used to spawn background work: the stable launcher once the
+// self-managed install exists (so upgrades never have to touch hooks.json), else this very file.
+function hookCliPath() {
+  const launcher = managedLauncherPath();
+  return existsSync(launcher) ? launcher : THIS_CLI_PATH;
+}
+
+// The npm-installed copy is only a bootstrap: on first run it adopts itself into the self-managed install
+// (~/.config/agy-family/app) and repoints existing hooks at the stable launcher. Development checkouts
+// (anything outside node_modules) are left alone.
+function adoptIntoManagedInstall() {
+  try {
+    if (isManagedPath(THIS_CLI_PATH) || !PACKAGE_ROOT.split(/[\\/]/).includes('node_modules')) return;
+    const res = ensureManagedInstall({ packageRoot: PACKAGE_ROOT, label: CLI_VERSION_LABEL });
+    if (res.changed && inspectAntigravityIntegration().hookEnabled) {
+      installAntigravityIntegration({ executable: process.execPath, cliPath: hookCliPath() });
+      if (inspectStatusLineTap().installed) {
+        installStatusLineTap({ executable: process.execPath, cliPath: hookCliPath() });
+      }
+    }
+  } catch {
+    // The bootstrap copy keeps working as-is if adoption fails.
+  }
 }
 
 function formatMasterQuotaLine(mq) {
@@ -373,6 +409,7 @@ async function uploadUsage({
     deviceId,
     clientKind: 'cli',
     clientVersion: CLI_VERSION_LABEL,
+    buildClientDiag: makeClientDiagBuilder({ home, baseVersion: CLI_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
     home,
     fileCache: cache,
     syncedHashes: prevHashes,
@@ -634,7 +671,7 @@ async function runHookCommand(eventArg) {
       const response = handleStop({
         home: homedir(),
         executable: process.execPath,
-        cliPath: THIS_CLI_PATH,
+        cliPath: hookCliPath(),
       });
       process.stdout.write(JSON.stringify(response || {}));
       return;
@@ -653,12 +690,12 @@ async function performJoin({ rawInvite, noHook = false }) {
   if (!noHook) {
     const info = installAntigravityIntegration({
       executable: process.execPath,
-      cliPath: THIS_CLI_PATH,
+      cliPath: hookCliPath(),
     });
     console.log(`✓ Installed /family zero-token command & auto-sync hook (${info.hooksFile})`);
     const tap = installStatusLineTap({
       executable: process.execPath,
-      cliPath: THIS_CLI_PATH,
+      cliPath: hookCliPath(),
     });
     console.log(
       `✓ Enabled zero-secret statusLine quota capture (${tap.chained ? 'chained seamlessly with your existing statusLine' : 'standalone'})`,
@@ -695,7 +732,7 @@ async function bindMasterAccountLocally({
   const cfgFile = writeMasterConfig(saved);
   const tap = installStatusLineTap({
     executable: process.execPath,
-    cliPath: THIS_CLI_PATH,
+    cliPath: hookCliPath(),
   });
 
   const displayAcct = cleanAddr || resolvedMask || '(will lock onto active agy account)';
@@ -746,6 +783,13 @@ async function main() {
   const args = process.argv.slice(2);
   const cmd = args[0] || 'help';
 
+  // Probe used before a freshly unpacked build is activated: report the label and touch nothing else.
+  if (process.env.AGY_FAMILY_SELF_TEST === '1') {
+    if (cmd === '--version' || cmd === '-v') console.log(CLI_VERSION_LABEL);
+    return;
+  }
+  adoptIntoManagedInstall();
+
   if (cmd === 'drain-pending') {
     await drainPendingSync({
       worker: args[1],
@@ -760,13 +804,7 @@ async function main() {
     });
     // After the turn's sync, let this family's own branch upgrade itself from the board (throttled, opt-out aware).
     try {
-      await maybeAutoUpdate({
-        baseUrl: selfUpdateBaseUrl(),
-        currentVersion: CLI_VERSION,
-        onUpdated: () => {
-          spawnSync(process.execPath, [THIS_CLI_PATH, 'hook', 'on'], { stdio: 'ignore', windowsHide: true });
-        },
-      });
+      await maybeAutoUpdate({ baseUrl: selfUpdateBaseUrl(), currentVersion: CLI_VERSION });
     } catch {
       // Never let an update problem disturb background syncing.
     }
@@ -777,7 +815,7 @@ async function main() {
   if (!(cmd === 'sync' && args.includes('--dry-run')) && !['join', 'leave', 'uninstall', 'hook'].includes(cmd) && !(cmd === 'hook-run' && args[1] === 'stop')) {
     try {
       if (existsSync(join(configBaseDir(), 'pending-sync.db')) && inspectAntigravityIntegration().hookEnabled) {
-        wakePendingSync({ home: homedir(), cfg: readJsonSafe(clientConfigPath()), cliPath: THIS_CLI_PATH });
+        wakePendingSync({ home: homedir(), cfg: readJsonSafe(clientConfigPath()), cliPath: hookCliPath() });
       }
     } catch { /* Recovery must not interrupt the foreground command. */ }
   }
@@ -901,11 +939,11 @@ async function main() {
     if (action === 'on' || action === 'install') {
       const info = installAntigravityIntegration({
         executable: process.execPath,
-        cliPath: THIS_CLI_PATH,
+        cliPath: hookCliPath(),
       });
       const tap = installStatusLineTap({
         executable: process.execPath,
-        cliPath: THIS_CLI_PATH,
+        cliPath: hookCliPath(),
       });
       console.log(
         `✓ Enabled /family slash command, Stop auto-sync & zero-secret statusLine quota capture:\n  Skill      : ${info.skillFile}\n  Hooks      : ${info.hooksFile}\n  statusLine : active (${tap.chained ? 'chained with existing statusLine' : 'standalone'})`,
@@ -1414,6 +1452,11 @@ async function main() {
     const purgeHosts = args.includes('--purge-hosts');
     uninstallAntigravityIntegration();
     uninstallStatusLineTap();
+    try {
+      removeManagedInstall();
+    } catch {
+      // Files of the running build may be busy; they are harmless leftovers.
+    }
     removeMasterConfig();
     const cfgDir = configBaseDir();
     for (const f of [
@@ -1460,14 +1503,24 @@ async function main() {
   if (cmd === 'autoupdate' || cmd === 'auto-update') {
     const sub = args[1] || 'status';
     if (sub === 'on' || sub === 'off') setAutoUpdateEnabled(sub === 'on');
+    if (sub === 'channel' && args[2]) {
+      try {
+        setUpdateChannel(args[2]);
+      } catch (err) {
+        console.error(`✗ ${err.message}`);
+        process.exit(1);
+      }
+    }
     const st = readUpdateState();
-    console.log(`agy-family v${CLI_VERSION_LABEL} — auto-update: ${isAutoUpdateEnabled() ? 'on' : 'off'}`);
+    const managed = readManagedState();
+    console.log(`agy-family v${CLI_VERSION_LABEL} — auto-update: ${isAutoUpdateEnabled() ? 'on' : 'off'} · channel: ${readUpdateChannel()}`);
+    console.log(`  Installed  : ${managed.current ? `v${managed.current.label}${managed.previous ? ` (previous v${managed.previous.label} kept for rollback)` : ''}` : 'npm copy only (self-managed install not set up yet)'}`);
     if (st.lastCheckAt) console.log(`  Last check : ${new Date(st.lastCheckAt).toLocaleString()}`);
     if (st.lastError) {
       console.log(`  Last error : ${st.lastError}${st.pendingBuild ? ` (v${st.pendingBuild} is waiting — run "agy-family update")` : ''}`);
     }
     console.log('  Updates come only from your family board (/dl/manifest.json), verified by size and SHA-256.');
-    console.log('  Switch with: agy-family autoupdate on|off');
+    console.log('  Switch with: agy-family autoupdate on|off · agy-family autoupdate channel stable|canary');
     return;
   }
 
@@ -1485,7 +1538,7 @@ async function main() {
       process.exit(1);
     }
     if (upd.status === 'failed') {
-      console.error(`✗ Update failed: ${upd.error}\n  Try running manually:\n  npm i -g ${updateSource}/dl/agy-family.tgz && agy-family hook on`);
+      console.error(`✗ Update failed: ${upd.error}\n  The current build keeps running. To reinstall from scratch:\n  npm i -g ${updateSource}/dl/agy-family.tgz`);
       process.exit(1);
     }
     if (upd.status === 'up-to-date') {
@@ -1498,7 +1551,7 @@ async function main() {
       stdio: 'inherit',
     });
     if (hookRes.status !== 0) {
-      installAntigravityIntegration({ executable: process.execPath, cliPath: THIS_CLI_PATH });
+      installAntigravityIntegration({ executable: process.execPath, cliPath: hookCliPath() });
     }
     const hosted = resolveHostEntry('');
     if (alsoDeploy) {
@@ -1707,6 +1760,61 @@ async function main() {
     if (!joinSelf && !existingHost) {
       console.log('  Join yourself : agy-family deploy --self --member "YourName" --email "master@gmail.com"');
     }
+    return;
+  }
+
+  if (cmd === 'devices' || cmd === 'health') {
+    // Family manager view: every member device with its build, last contact and anything that needs attention.
+    const hostCfg = resolveHostEntry(readFlag(args, '--group') || '');
+    const url = hostCfg?.url || '';
+    const adminKey = savedBoardCredentials(url, { host: hostCfg }).adminKey;
+    if (!url || !adminKey) {
+      console.error('This command is for the family manager: no hosted board with an admin key is linked on this machine.');
+      process.exit(1);
+    }
+    const overview = await adminApiRequest({ url, adminKey, path: '/api/admin/overview' });
+    const now = Date.now();
+    const ago = (ts) => {
+      if (!ts) return '从未';
+      const mins = Math.max(0, Math.round((now - Number(ts)) / 60_000));
+      return mins < 60 ? `${mins} 分钟前` : mins < 48 * 60 ? `${Math.round(mins / 60)} 小时前` : `${Math.round(mins / 1440)} 天前`;
+    };
+    let attention = 0;
+    console.log(`${overview.settings?.boardTitle || '家庭组'} — 设备健康（${url}）\n`);
+    for (const m of overview.members || []) {
+      if (m.active === 0 || m.active === false) continue;
+      const devices = m.devices || [];
+      console.log(`${m.name}${m.role === 'manager' ? ' [管理员]' : ''} · 份额 ${m.quota_pct ?? m.quotaPct ?? '自动'}%`);
+      if (devices.length === 0) {
+        attention += 1;
+        console.log('  ⚠ 还没有任何设备加入（没装客户端或没执行 join）');
+        continue;
+      }
+      for (const d of devices) {
+        const issues = [];
+        const diag = d.diag || null;
+        if (!/-local\.\d+$/.test(String(d.clientVersion || ''))) issues.push('还在用原版客户端，需要安装我们的版本');
+        if (diag) {
+          if (diag.updErr) issues.push(`自动更新失败：${diag.updErr}${diag.pending ? `（待装 v${diag.pending}）` : ''}`);
+          if (diag.autoUpdate === false) issues.push('已关闭自动更新');
+          if (diag.hook === false) issues.push('Antigravity hook 未启用，用量不会自动上报');
+          if (diag.managed === false) issues.push('尚未切换到自管理安装');
+          if (diag.acct?.status === 'mismatch') {
+            const wrong = (diag.acct.src || []).filter((x) => x.m === false).map((x) => x.s);
+            issues.push(`当前登录的不是绑定的家庭组账号${wrong.length ? `（不一致的登录记录：${wrong.join('、')}）` : ''}`);
+          } else if (diag.acct?.status === 'unknown') {
+            issues.push('读不到本机登录的账号（用量仍会计入）');
+          }
+        } else if (m.account_status === 'mismatch') {
+          issues.push('账号不匹配（该设备未上报自检信息）');
+        }
+        if (d.lastSeenAt && now - Number(d.lastSeenAt) > 48 * 3_600_000) issues.push('超过 2 天没有联络看板');
+        if (issues.length) attention += 1;
+        console.log(`  ${issues.length ? '⚠' : '✓'} #${String(d.deviceId || '').slice(-4)} ${d.platform || '?'} · v${d.clientVersion || '?'}${diag?.channel === 'canary' ? ' (先行通道)' : ''} · 最近联络 ${ago(d.lastSeenAt)}`);
+        for (const issue of issues) console.log(`      - ${issue}`);
+      }
+    }
+    console.log(attention ? `\n有 ${attention} 处需要留意。` : '\n全部正常。');
     return;
   }
 

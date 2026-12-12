@@ -1,0 +1,57 @@
+// Device self-check reported to the family board (family branch).
+//
+// The point is that the family manager can see what is wrong with a member's device without asking the
+// member to run commands: which build runs, whether self-update works, whether Antigravity hooks are on,
+// and whether each local sign-in record matches the bound family account. It contains no email addresses,
+// no hashes, no paths and no usage content — only build labels, booleans and short source names.
+
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { localVersionLabel } from '../../core/src/local-build.mjs';
+import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
+import { readManagedState } from './managed-install.mjs';
+import { isAutoUpdateEnabled, readUpdateChannel, readUpdateState } from './self-update.mjs';
+
+const RESEND_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+function lastDiagPath(home) {
+  return join(clientConfigDir(home), 'last-diag.json');
+}
+
+export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled = null, account = null, env = process.env } = {}) {
+  const update = readUpdateState(home);
+  const managed = readManagedState(home);
+  const surfaces = Array.isArray(account?.surfaces) ? account.surfaces : [];
+  return {
+    v: 1,
+    build: localVersionLabel(baseVersion),
+    channel: readUpdateChannel(home),
+    managed: Boolean(managed.current),
+    node: String(process.version || '').slice(0, 16),
+    ...(hookEnabled === null ? {} : { hook: Boolean(hookEnabled) }),
+    autoUpdate: isAutoUpdateEnabled({ home, env }),
+    ...(update.lastError ? { updErr: String(update.lastError).slice(0, 120) } : {}),
+    ...(update.pendingBuild ? { pending: String(update.pendingBuild).slice(0, 24) } : {}),
+    acct: {
+      status: String(account?.accountStatus || 'unknown').slice(0, 16),
+      primary: String(account?.primarySource || 'none').slice(0, 24),
+      src: surfaces.slice(0, 8).map((s) => ({ s: String(s.source || '').slice(0, 24), m: s.matches === null ? null : Boolean(s.matches) })),
+    },
+  };
+}
+
+/**
+ * Callback for `buildSyncPayload({ buildClientDiag })`. To keep board writes low, the self-check is attached
+ * only when it changed since the last time it was sent, or every 6 hours.
+ */
+export function makeClientDiagBuilder({ home = homedir(), baseVersion, hookEnabled = null, now = Date.now(), env = process.env } = {}) {
+  return (account) => {
+    const diag = collectClientDiag({ home, baseVersion, hookEnabled, account, env });
+    const hash = createHash('sha256').update(JSON.stringify(diag)).digest('hex');
+    const last = readJsonSafe(lastDiagPath(home));
+    if (last?.hash === hash && now - Number(last.sentAt || 0) < RESEND_INTERVAL_MS) return null;
+    writeJsonAtomic(lastDiagPath(home), { hash, sentAt: now }, 0o600);
+    return diag;
+  };
+}

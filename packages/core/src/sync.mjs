@@ -93,6 +93,7 @@ export async function buildSyncPayload({
   deviceId,
   clientKind = 'cli',
   clientVersion = DEFAULT_CLIENT_VERSION,
+  buildClientDiag = null,
   home,
   roots = null,
   sourceFilter = 'all',
@@ -222,6 +223,16 @@ export async function buildSyncPayload({
         ? mismatchSentinelHash
         : primaryActiveHash || null;
 
+  // Device self-check for the board's admin view (family branch). Never allowed to break a sync.
+  let clientDiag = null;
+  if (typeof buildClientDiag === 'function') {
+    try {
+      clientDiag = buildClientDiag({ accountStatus: effectiveStatus, primarySource, surfaces: detected.surfaces || [] }) || null;
+    } catch {
+      clientDiag = null;
+    }
+  }
+
   const rawPlat = typeof process !== 'undefined' ? process.platform : '';
   const platformLabel = rawPlat === 'darwin' ? 'macOS' : rawPlat === 'win32' ? 'Windows' : rawPlat === 'linux' ? 'Linux' : '';
   const subscriptionQuota = extractLocalSubscriptionQuota({
@@ -258,6 +269,7 @@ export async function buildSyncPayload({
       kind: clientKind === 'extension' ? 'extension' : 'cli',
       version: String(clientVersion || DEFAULT_CLIENT_VERSION).slice(0, 24),
       ...(platformLabel ? { platform: platformLabel } : {}),
+      ...(clientDiag ? { diag: clientDiag } : {}),
     },
     account: {
       emailHash: effectiveReportedHash,

@@ -2,7 +2,8 @@
 // Build (and optionally publish) this family's own client release.
 //
 //   node scripts/release-local.mjs              # build dist/ only
-//   node scripts/release-local.mjs --publish    # build, then create the GitHub Release the board relays at /dl/*
+//   node scripts/release-local.mjs --publish    # build, then publish to the canary channel (pre-release + canary manifest)
+//   node scripts/release-local.mjs --promote    # make the current build the stable one every member's client follows
 //
 // Output (dist/):
 //   agy-family-<X.Y.Z>-local.<N>.tgz   immutable tarball named in the manifest (what auto-update downloads)
@@ -104,18 +105,45 @@ writeFileSync(join(DIST, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}
 copyFileSync(tarball, join(DIST, 'agy-family.tgz'));
 console.log(`✓ Built v${label}: ${file} (${bytes.length} bytes, sha256 ${manifest.sha256.slice(0, 12)}…)`);
 
-// 5. Publish as a GitHub Release (the board relays releases/latest and the versioned tag at /dl/*).
+// 5. Publish. A new build first goes to the canary channel only: its own (pre-release) tag plus the manifest
+//    of the fixed `canary` release. Stable members keep following `releases/latest` until --promote.
+const repo = flag('--repo') || /"CLIENT_RELEASE_REPO":\s*"([^"]+)"/.exec(readFileSync(join(ROOT, 'wrangler.jsonc'), 'utf8'))?.[1] || '';
+const tag = `v${label}`;
+const gh = (ghArgs, opts = {}) => run('gh', [...ghArgs, '--repo', repo], opts);
+const releaseExists = (name) => {
+  try {
+    gh(['release', 'view', name, '--json', 'tagName'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 if (args.includes('--publish')) {
-  const repo = flag('--repo') || /"CLIENT_RELEASE_REPO":\s*"([^"]+)"/.exec(readFileSync(join(ROOT, 'wrangler.jsonc'), 'utf8'))?.[1] || '';
   if (!repo) fail('No release repo: pass --repo owner/name or set CLIENT_RELEASE_REPO in wrangler.jsonc.');
-  const tag = `v${label}`;
+  if (releaseExists(tag)) fail(`Release ${tag} already exists. Bump LOCAL_BUILD and package.json for a new build.`);
   const notes = flag('--notes') || `agy-family ${tag} (family branch build ${LOCAL_BUILD}).`;
-  run(
-    'gh',
-    ['release', 'create', tag, tarball, join(DIST, 'agy-family.tgz'), join(DIST, 'manifest.json'), '--repo', repo, '--title', tag, '--notes', notes, '--latest'],
+  gh(
+    ['release', 'create', tag, tarball, join(DIST, 'agy-family.tgz'), join(DIST, 'manifest.json'), '--title', tag, '--notes', notes, '--prerelease'],
     { stdio: 'inherit' },
   );
-  console.log(`✓ Published ${tag} to ${repo}. Boards pick it up within ~5 minutes (/dl/manifest.json).`);
-} else {
-  console.log('ℹ Build only. Re-run with --publish to create the GitHub Release.');
+  if (!releaseExists('canary')) {
+    gh(
+      ['release', 'create', 'canary', join(DIST, 'manifest.json'), '--title', 'canary', '--notes', 'Manifest of the newest build on the canary channel (machines that opted in with "agy-family autoupdate channel canary").', '--prerelease'],
+      { stdio: 'inherit' },
+    );
+  } else {
+    gh(['release', 'upload', 'canary', join(DIST, 'manifest.json'), '--clobber'], { stdio: 'inherit' });
+  }
+  console.log(`✓ Published ${tag} to the canary channel of ${repo}. Verify it on a canary machine, then run: node scripts/release-local.mjs --promote`);
+} else if (!args.includes('--promote')) {
+  console.log('ℹ Build only. Re-run with --publish (canary channel), then --promote (everyone).');
+}
+
+// 6. Promote the build to stable: it becomes `releases/latest`, which every member's client follows.
+if (args.includes('--promote')) {
+  if (!repo) fail('No release repo: pass --repo owner/name or set CLIENT_RELEASE_REPO in wrangler.jsonc.');
+  if (!releaseExists(tag)) fail(`Release ${tag} does not exist yet. Run --publish first.`);
+  gh(['release', 'edit', tag, '--prerelease=false', '--latest'], { stdio: 'inherit' });
+  console.log(`✓ Promoted ${tag} to stable. Boards serve it within ~5 minutes; clients pick it up on their next background check.`);
 }

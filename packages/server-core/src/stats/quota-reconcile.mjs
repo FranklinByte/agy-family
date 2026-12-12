@@ -694,7 +694,12 @@ export function computeSubscriptionQuotaAllocation({
               ? 'warn'
               : 'ok';
       const pendingMembers = provisional && Array.isArray(info.uncoveredMembers) ? info.uncoveredMembers : [];
-      return { available: true, poolKey, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
+      // Peers whose consumption in this cycle is unknown (seen on a non-family account). Proportional
+      // attribution may then overstate everyone else's share, so auto-lock applies a safety margin.
+      const suspectPeers = (info.suspectMemberIds || [])
+        .filter((id) => id !== m.id)
+        .map((id) => info.suspectMembers[info.suspectMemberIds.indexOf(id)]);
+      return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
         memberPoolPct, quotaUsedPct, status, provisional, basis,
         memberUsd: roundUsd(memberUsage.usd), memberTokens: memberUsage.tokens, memberSteps: memberUsage.steps,
