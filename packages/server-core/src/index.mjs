@@ -18,7 +18,7 @@ import { createAuthHelpers, handleAuthRoute } from './routes/auth.mjs';
 import { handleSyncRoute } from './routes/sync.mjs';
 import { checkLatestRelease } from './release-check.mjs';
 import { handleClientDownloadRoute, sharedClientBuilds } from './client-download.mjs';
-import { ackNotices, listNotices, loadNoticeSummary } from './notices.mjs';
+import { ackNotices, listNotices, loadNoticeSummary, recordNoticeViews, resolveNoticeMember } from './notices.mjs';
 import { ensureSchema } from './schema.mjs';
 import {
   buildBoardCsv,
@@ -204,9 +204,10 @@ export function createApp({
         return jsonRes({ notices: await listNotices(db, { memberId: access.viewer?.memberId || '' }) }, 200, {}, { allowCors: false });
       }
 
-      // "Don't remind me again" on the board. A signed-in member's confirmation is stored for that member, which
-      // also silences the reminder inside Antigravity; an anonymous visitor's is kept by the browser only.
-      if (request.method === 'POST' && path === '/api/notices/ack') {
+      // The board reports what a visitor did with notices: `seen` (it was on their screen) and `ack` ("do not
+      // show again"). Both are stored for the signed-in member, or for the member the visitor says they are
+      // (`me`, picked from the member list on a board anyone can open); otherwise the browser alone remembers.
+      if (request.method === 'POST' && (path === '/api/notices/ack' || path === '/api/notices/seen')) {
         if (request.headers.get('X-Requested-With') !== 'agy-family') {
           return jsonRes({ error: 'Cross-site request blocked.' }, 403, {}, { allowCors: false });
         }
@@ -214,8 +215,12 @@ export function createApp({
         const access = await auth.requireBoardAccess(request, url, settings, now);
         if (!access.ok) return access.response;
         const body = await readJsonBody(request, 16 * 1024);
-        const memberId = access.viewer?.memberId || '';
-        const acked = memberId ? await ackNotices(db, memberId, body?.ids, now) : [];
+        const memberId = await resolveNoticeMember(db, access.viewer?.memberId || '', body?.me);
+        if (path === '/api/notices/seen') {
+          const seen = await recordNoticeViews(db, memberId, body?.ids, now);
+          return jsonRes({ ok: true, stored: Boolean(memberId), seen }, 200, {}, { allowCors: false });
+        }
+        const acked = await ackNotices(db, memberId, body?.ids, now);
         return jsonRes({ ok: true, stored: Boolean(memberId), acked }, 200, {}, { allowCors: false });
       }
 

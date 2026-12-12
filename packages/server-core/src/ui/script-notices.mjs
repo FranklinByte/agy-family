@@ -10,6 +10,14 @@ let noticeForcedKey = '';
 let editingNoticeId = '';
 let adminNoticeCache = [];
 let adminNoticeMemberCount = 0;
+// Who-has-seen-it reporting: ids that were on this visitor's screen / dismissed, waiting to be stored on the board.
+let noticeSeenMarked = {};
+let noticeSeenQueue = [];
+let noticeAckQueue = [];
+let noticeReportTimer = 0;
+let noticeObserver = null;
+let noticeWhoOpen = false;
+let noticeWhoDone = false;
 const NOTICE_ICON_SVG = '<svg class="callout-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6.4v3.2h2.2l4.6 2.9V3.5L4.7 6.4H2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M11.6 6.2a2.6 2.6 0 0 1 0 3.6M12.9 4.6a4.9 4.9 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 
 function noticeSeenAt() {
@@ -51,6 +59,123 @@ function isNoticeModalOpen() {
   return document.getElementById('noticeOverlay').classList.contains('open');
 }
 
+// Which member this visitor is: signed in, or the name they picked for themselves in this browser.
+function noticeIdentity() {
+  const members = (lastBoardData && Array.isArray(lastBoardData.members)) ? lastBoardData.members : [];
+  const viewer = lastBoardData && lastBoardData.viewer;
+  if (viewer && viewer.memberId) {
+    const mine = members.find((m) => m.id === viewer.memberId);
+    return { id: viewer.memberId, name: mine ? mine.name : (viewer.memberName || ''), signedIn: true };
+  }
+  const me = myMemberId ? members.find((m) => m.id === myMemberId) : null;
+  return me ? { id: me.id, name: me.name, signedIn: false } : null;
+}
+
+// Sends what is waiting to the board. Without a known member nothing is sent; it waits until they say who they are.
+async function flushNoticeReports() {
+  noticeReportTimer = 0;
+  const who = noticeIdentity();
+  if (!who) return;
+  const send = async (path, queue) => {
+    if (!queue.length) return;
+    const ids = queue.splice(0);
+    try {
+      const res = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agy-family', ...viewHeaders() },
+        credentials: 'same-origin',
+        redirect: 'error',
+        body: JSON.stringify({ ids, me: who.id }),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+    } catch {
+      ids.forEach((id) => queue.push(id));
+    }
+  };
+  await send('/api/notices/seen', noticeSeenQueue);
+  await send('/api/notices/ack', noticeAckQueue);
+}
+function scheduleNoticeReports() {
+  if (noticeReportTimer) return;
+  noticeReportTimer = setTimeout(flushNoticeReports, 1200);
+}
+function markNoticeSeen(id) {
+  if (!id || noticeSeenMarked[id]) return;
+  noticeSeenMarked[id] = true;
+  noticeSeenQueue.push(id);
+  scheduleNoticeReports();
+}
+// A notice counts as seen once a good part of it has actually been on screen in a visible tab.
+function watchNoticesOnScreen() {
+  if (noticeObserver) { noticeObserver.disconnect(); noticeObserver = null; }
+  if (!isNoticeModalOpen() || document.visibilityState !== 'visible') return;
+  const items = Array.from(document.querySelectorAll('#noticeBody [data-notice-id]'));
+  if (!items.length) return;
+  if (typeof IntersectionObserver !== 'function') {
+    items.forEach((el) => markNoticeSeen(el.getAttribute('data-notice-id')));
+    return;
+  }
+  noticeObserver = new IntersectionObserver((entries) => {
+    if (!isNoticeModalOpen() || document.visibilityState !== 'visible') return;
+    entries.forEach((en) => {
+      if (en.isIntersecting && (en.intersectionRatio >= 0.5 || en.intersectionRect.height >= 120)) {
+        markNoticeSeen(en.target.getAttribute('data-notice-id'));
+      }
+    });
+  }, { threshold: [0, 0.25, 0.5, 0.75, 1] });
+  items.forEach((el) => noticeObserver.observe(el));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && isNoticeModalOpen() && !noticeWhoOpen) watchNoticesOnScreen();
+});
+
+// On a board anyone can open, the only way to know who read a notice is to ask. Asked once per browser, when the
+// visitor closes the notices; "not on the list" is remembered for this browser session.
+function noticeWhoCandidates() {
+  return (lastBoardData && Array.isArray(lastBoardData.members)) ? lastBoardData.members : [];
+}
+function shouldAskNoticeWho() {
+  if (noticeWhoDone || viewerIsAdmin() || noticeIdentity()) return false;
+  if (!noticeSeenQueue.length && !noticeAckQueue.length) return false;
+  try { if (sessionStorage.getItem('agf_notice_who_skip')) return false; } catch {}
+  return noticeWhoCandidates().length > 0;
+}
+function showNoticeWho() {
+  noticeWhoOpen = true;
+  if (noticeObserver) { noticeObserver.disconnect(); noticeObserver = null; }
+  const sub = document.getElementById('noticeSub');
+  const foot = document.getElementById('noticeFoot');
+  if (sub) sub.textContent = '';
+  if (foot) foot.innerHTML = '';
+  document.getElementById('noticeBody').innerHTML =
+    '<div class="notice-who">' +
+      '<div class="notice-who-title">' + esc(lang === 'zh' ? '关闭前，点一下你的名字' : 'Before you go, tap your name') + '</div>' +
+      '<div class="notice-who-desc">' + esc(lang === 'zh'
+        ? '车主会看到你已经看过公告，就不用再单独来问你。这台设备只需要选这一次。'
+        : 'The owner will see that you have read the notices. You only choose once on this device.') + '</div>' +
+      '<div class="notice-who-list">' + noticeWhoCandidates().map((m) =>
+        '<button type="button" class="btn notice-who-btn" data-notice-who="' + esc(m.id) + '">' +
+          '<span class="dot" style="background:' + esc(m.color || 'var(--primary)') + '"></span>' + esc(m.name) + '</button>').join('') + '</div>' +
+      '<div class="notice-who-foot"><button type="button" class="notice-quiet-btn" data-notice-who-skip>' +
+        esc(lang === 'zh' ? '我不在名单里' : 'I am not on the list') + '</button></div>' +
+    '</div>';
+}
+function finishNoticeWho(memberId) {
+  noticeWhoOpen = false;
+  noticeWhoDone = true;
+  if (memberId) {
+    myMemberId = memberId;
+    try { localStorage.setItem('agf_me_id', memberId); } catch {}
+    const who = noticeIdentity();
+    flushNoticeReports();
+    if (who) showToast(lang === 'zh' ? '已记下：' + who.name + ' 看过公告了' : 'Noted: ' + who.name + ' has read the notices');
+    if (lastBoardData) renderBoard(lastBoardData);
+  } else {
+    try { sessionStorage.setItem('agf_notice_who_skip', '1'); } catch {}
+  }
+  closeNoticeModal();
+}
+
 // Called on every board refresh with the small summary the board payload carries.
 function renderNoticeSummary(summary) {
   const prev = noticeSummary;
@@ -62,7 +187,7 @@ function renderNoticeSummary(summary) {
   const btn = document.getElementById('noticeBtn');
   if (btn) {
     btn.title = pending.length
-      ? (lang === 'zh' ? '有 ' + pending.length + ' 条公告需要确认' : pending.length + ' notice(s) need confirming')
+      ? (lang === 'zh' ? '有 ' + pending.length + ' 条重要公告' : pending.length + ' important notice(s)')
       : unread
       ? (lang === 'zh' ? '有新公告' : 'New notice')
       : (lang === 'zh' ? '查看车主发布的公告' : 'Notices from the family owner');
@@ -74,14 +199,14 @@ function renderNoticeSummary(summary) {
     let dismissed = '';
     try { dismissed = localStorage.getItem('agf_notice_dismissed') || ''; } catch {}
     if (pending.length) {
-      // A must-read notice cannot be waved away from the banner: it stays until it is confirmed.
+      // A must-read notice cannot be waved away from the banner: it stays until the visitor chooses "do not show again".
       banner.className = 'callout show notice-banner';
       banner.dataset.noticeKey = '';
       banner.innerHTML = NOTICE_ICON_SVG +
-        '<div class="notice-banner-text"><span class="callout-strong">' + esc(lang === 'zh' ? '需要确认的公告：' : 'Please confirm: ') + '</span>' +
+        '<div class="notice-banner-text"><span class="callout-strong">' + esc(lang === 'zh' ? '重要公告：' : 'Important: ') + '</span>' +
           esc(pending[0].title) + (pending.length > 1 ? esc(lang === 'zh' ? '　等 ' + pending.length + ' 条' : ' (+' + (pending.length - 1) + ')') : '') + '</div>' +
         '<div class="notice-banner-actions">' +
-          '<button type="button" class="btn btn-sm btn-primary" data-notice-open>' + esc(lang === 'zh' ? '查看并确认' : 'Read') + '</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-notice-open>' + esc(lang === 'zh' ? '查看' : 'Read') + '</button>' +
         '</div>';
     } else if (target && dismissed !== noticeBannerKey(target)) {
       const label = target.pinned
@@ -129,15 +254,21 @@ function renderNoticeList() {
   const body = document.getElementById('noticeBody');
   const sub = document.getElementById('noticeSub');
   const foot = document.getElementById('noticeFoot');
-  if (!body) return;
-  // Notices still waiting for confirmation come first.
+  if (!body || noticeWhoOpen) return;
+  // Must-read notices that still pop up come first.
   const list = (noticeList || []).slice().sort((a, b) => Number(isNoticePending(b)) - Number(isNoticePending(a)));
   const pendingCount = list.filter(isNoticePending).length;
   if (sub) {
-    sub.textContent = !list.length ? ''
+    const who = noticeIdentity();
+    const line = !list.length ? ''
       : pendingCount
-        ? (lang === 'zh' ? '有 ' + pendingCount + ' 条公告需要你确认。确认之前，每次打开看板都会再弹出。' : pendingCount + ' notice(s) need your confirmation. Until then they pop up on every visit.')
+        ? (lang === 'zh' ? '有 ' + pendingCount + ' 条重要公告，每次打开看板都会再弹出。' : pendingCount + ' important notice(s). They pop up on every visit.')
         : (lang === 'zh' ? '共 ' + list.length + ' 条 · 由车主发布，所有成员可见' : list.length + ' notices · posted by the family owner');
+    // Someone who picked their own name can correct a wrong pick.
+    sub.innerHTML = esc(line) + (list.length && who && !who.signedIn
+      ? ' <span class="notice-who-me">' + esc(lang === 'zh' ? '· 你是 ' + who.name : '· You are ' + who.name) +
+        ' <button type="button" class="notice-quiet-btn" data-notice-who-change>' + esc(lang === 'zh' ? '不是我' : 'Not me') + '</button></span>'
+      : '');
   }
   if (!list.length) {
     body.innerHTML = '<div class="notice-empty">' + esc(lang === 'zh' ? '暂无公告。车主发布后会显示在这里。' : 'No notices yet.') + '</div>';
@@ -145,18 +276,21 @@ function renderNoticeList() {
     body.innerHTML = '<div class="notice-list">' + list.map((n) => {
       const edited = Number(n.updatedAt) - Number(n.createdAt) > 60000;
       const needsAck = isNoticePending(n);
-      return '<article class="notice-item' + (n.pinned ? ' is-pinned' : '') + (needsAck ? ' is-remind' : '') + '">' +
+      return '<article class="notice-item' + (n.pinned ? ' is-pinned' : '') + (needsAck ? ' is-remind' : '') + '" data-notice-id="' + esc(n.id) + '">' +
         '<div class="notice-item-head">' +
           '<h3 class="notice-title">' + esc(n.title) + '</h3>' +
-          (needsAck ? '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '需确认' : 'Must read') + '</span>' : '') +
+          (needsAck ? '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '重要' : 'Important') + '</span>' : '') +
           (n.pinned ? '<span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') +
           (Number(n.createdAt) > noticeSeenBefore ? '<span class="ntag ntag-good">' + esc(lang === 'zh' ? '新' : 'New') + '</span>' : '') +
         '</div>' +
         '<div class="notice-meta mono">' + esc(fmtNoticeTime(n.createdAt)) +
           (edited ? ' · ' + esc((lang === 'zh' ? '编辑于 ' : 'edited ') + fmtNoticeTime(n.updatedAt)) : '') + '</div>' +
         (n.body ? '<div class="notice-body">' + noticeBodyHtml(n.body) + '</div>' : '') +
-        (needsAck ? '<div class="notice-ack-row"><button type="button" class="btn btn-primary" data-notice-ack="' + esc(n.id) + '">' +
-          esc(lang === 'zh' ? '知道了，本公告不再提醒' : 'Got it, stop reminding me') + '</button></div>' : '') +
+        // "Close" is the obvious button; "do not show again" is quiet and asks once more before it takes effect.
+        (needsAck ? '<div class="notice-ack-row">' +
+          '<button type="button" class="notice-quiet-btn" data-notice-ack="' + esc(n.id) + '">' + esc(lang === 'zh' ? '不再显示' : 'Do not show again') + '</button>' +
+          '<button type="button" class="btn btn-primary notice-close-btn" data-notice-close>' + esc(lang === 'zh' ? '关闭' : 'Close') + '</button>' +
+        '</div>' : '') +
       '</article>';
     }).join('') + '</div>';
   }
@@ -165,6 +299,7 @@ function renderNoticeList() {
       ? '<button type="button" class="btn btn-primary" data-notice-manage>' + esc(lang === 'zh' ? '发布 / 管理公告' : 'Post / manage notices') + '</button>'
       : '';
   }
+  watchNoticesOnScreen();
 }
 
 async function loadNotices() {
@@ -206,33 +341,59 @@ function openNoticeModal() {
   loadNotices();
 }
 function closeNoticeModal() {
+  noticeWhoOpen = false;
+  if (noticeObserver) { noticeObserver.disconnect(); noticeObserver = null; }
   document.getElementById('noticeOverlay').classList.remove('open');
   syncModalScrollLock();
+  if (noticeSeenQueue.length || noticeAckQueue.length) flushNoticeReports();
+}
+// Every way of closing goes through here: an unknown visitor is first asked who they are (once).
+function requestCloseNoticeModal() {
+  if (noticeWhoOpen) { finishNoticeWho(''); return; }
+  if (shouldAskNoticeWho()) { showNoticeWho(); return; }
+  closeNoticeModal();
 }
 
 document.getElementById('noticeBtn').addEventListener('click', openNoticeModal);
-document.getElementById('closeNotice').addEventListener('click', closeNoticeModal);
+document.getElementById('closeNotice').addEventListener('click', requestCloseNoticeModal);
 document.getElementById('noticeOverlay').addEventListener('click', (e) => {
-  if (e.target === e.currentTarget) closeNoticeModal();
+  if (e.target === e.currentTarget) requestCloseNoticeModal();
+});
+document.getElementById('noticeSub').addEventListener('click', (e) => {
+  if (!e.target.closest('[data-notice-who-change]')) return;
+  // Forget the picked name and report this visit again under the right one.
+  myMemberId = '';
+  try { localStorage.removeItem('agf_me_id'); } catch {}
+  noticeWhoDone = false;
+  Object.keys(noticeSeenMarked).forEach((id) => { if (noticeSeenQueue.indexOf(id) === -1) noticeSeenQueue.push(id); });
+  showNoticeWho();
 });
 document.getElementById('noticeBody').addEventListener('click', async (e) => {
+  const whoBtn = e.target.closest('[data-notice-who]');
+  if (whoBtn) { finishNoticeWho(whoBtn.getAttribute('data-notice-who')); return; }
+  if (e.target.closest('[data-notice-who-skip]')) { finishNoticeWho(''); return; }
+  if (e.target.closest('[data-notice-close]')) { requestCloseNoticeModal(); return; }
   const btn = e.target.closest('[data-notice-ack]');
   if (!btn) return;
   const id = btn.getAttribute('data-notice-ack');
+  const n = (noticeList || []).find((x) => x.id === id);
+  // Deliberate on purpose: a second question, with the safe answer focused.
+  const ok = await showConfirmDialog({
+    title: lang === 'zh' ? '确定不再显示这条公告？' : 'Stop showing this notice?',
+    message: (n ? '「' + n.title + '」' : '') + (lang === 'zh'
+      ? '以后不会再自动弹出，只能点右上角的「公告」找到它。如果公告里要你做的事还没做完，请选「继续提醒我」。'
+      : ' will no longer pop up; you can still find it under Notices. If you have not done what it asks yet, keep the reminder.'),
+    confirmText: lang === 'zh' ? '我已看完，不再显示' : 'I have read it, stop showing',
+    cancelText: lang === 'zh' ? '继续提醒我' : 'Keep reminding me',
+    focusCancel: true,
+  });
+  if (!ok) return;
   rememberNoticeAck(id);
+  noticeAckQueue.push(id);
+  flushNoticeReports();
   renderNoticeList();
   if (noticeSummary) renderNoticeSummary(noticeSummary);
-  showToast(lang === 'zh' ? '已确认，这条公告不再提醒' : 'Confirmed');
-  // Signed-in members are also recorded on the board, so the owner sees who has read it.
-  try {
-    await fetch('/api/notices/ack', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agy-family', ...viewHeaders() },
-      credentials: 'same-origin',
-      redirect: 'error',
-      body: JSON.stringify({ ids: [id] }),
-    });
-  } catch {}
+  showToast(lang === 'zh' ? '这条公告不会再自动弹出' : 'This notice will not pop up again');
 });
 document.getElementById('noticeFoot').addEventListener('click', (e) => {
   if (!e.target.closest('[data-notice-manage]')) return;
@@ -253,7 +414,7 @@ document.getElementById('noticeBanner').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || confirmResolver || !isNoticeModalOpen()) return;
-  closeNoticeModal();
+  requestCloseNoticeModal();
 });
 
 // --- Admin: publish, edit, delete ---
@@ -286,13 +447,30 @@ function resetNoticeForm() {
   syncNoticeFormUi();
 }
 
-// Who confirmed a must-read notice, e.g. "已确认 2/5：小明、小红". Only members signed in with their own invite count.
-function adminNoticeAckLine(n) {
-  const names = (n.ackedBy || []).map((a) => a.name);
-  const head = lang === 'zh'
-    ? '已确认 ' + names.length + '/' + adminNoticeMemberCount
-    : 'Confirmed ' + names.length + '/' + adminNoticeMemberCount;
-  return names.length ? head + (lang === 'zh' ? '：' : ': ') + names.join(lang === 'zh' ? '、' : ', ') : head;
+// Per notice: who has seen it, who has not (the ones to nudge), and who chose "do not show again".
+function adminNoticeStatusHtml(n) {
+  const sep = lang === 'zh' ? '、' : ', ';
+  const total = adminNoticeMemberCount;
+  const seen = n.seenBy || [];
+  const unseen = n.unseen || [];
+  const acked = n.ackedBy || [];
+  const shortTime = (ts) => { const full = fmtNoticeTime(ts); return full ? full.slice(5) : ''; };
+  let html = '';
+  if (!total) {
+    return '<div class="notice-admin-acks">' + esc(lang === 'zh' ? '还没有车友，暂无阅读记录' : 'No members yet') + '</div>';
+  }
+  html += '<div class="notice-admin-acks' + (unseen.length ? ' is-unseen' : ' is-allseen') + '">' +
+    (unseen.length
+      ? '<strong>' + esc(lang === 'zh' ? '未看 ' + unseen.length + ' 人' : unseen.length + ' not seen') + '</strong>' + esc((lang === 'zh' ? '：' : ': ') + unseen.map((m) => m.name).join(sep))
+      : '<strong>' + esc(lang === 'zh' ? '全部车友都看过了' : 'Everyone has seen it') + '</strong>') +
+    '</div>';
+  html += '<div class="notice-admin-acks">' + esc(lang === 'zh' ? '已看 ' + seen.length + '/' + total : 'Seen ' + seen.length + '/' + total) +
+    (seen.length ? esc((lang === 'zh' ? '：' : ': ') + seen.map((v) => v.name + '（' + shortTime(v.at) + '）').join(sep)) : '') + '</div>';
+  if (n.remind) {
+    html += '<div class="notice-admin-acks">' + esc(lang === 'zh' ? '已选「不再显示」 ' + acked.length + '/' + total : 'Dismissed ' + acked.length + '/' + total) +
+      (acked.length ? esc((lang === 'zh' ? '：' : ': ') + acked.map((a) => a.name).join(sep)) : '') + '</div>';
+  }
+  return html;
 }
 
 function renderAdminNotices() {
@@ -310,7 +488,7 @@ function renderAdminNotices() {
           (n.pinned ? ' <span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') + '</div>' +
         (n.body ? '<div class="notice-admin-preview">' + esc(n.body) + '</div>' : '') +
         '<div style="font-size:11px;color:var(--muted);margin-top:3px" class="mono">' + esc(fmtNoticeTime(n.createdAt)) + '</div>' +
-        (n.remind ? '<div class="notice-admin-acks">' + esc(adminNoticeAckLine(n)) + '</div>' : '') +
+        adminNoticeStatusHtml(n) +
       '</div>' +
       '<div class="notice-admin-actions">' +
         '<button type="button" class="btn btn-sm" data-notice-edit="' + esc(n.id) + '">' + esc(lang === 'zh' ? '编辑' : 'Edit') + '</button>' +

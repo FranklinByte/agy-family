@@ -680,6 +680,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         { sql: 'DELETE FROM member_devices WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_diagnostics WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM notice_acks WHERE member_id = ?', params: [id] },
+        { sql: 'DELETE FROM notice_views WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM diag_requests WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM subscription_quotas WHERE scope = ?', params: [`member:${id}`] },
         { sql: 'DELETE FROM web_sessions WHERE member_id = ?', params: [id] },

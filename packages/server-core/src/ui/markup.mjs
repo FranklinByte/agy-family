@@ -595,7 +595,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         <!-- Tab: Family Notices -->
         <div class="tab-pane" id="pane-notices">
           <div style="font-size:12px;color:var(--body);background:var(--canvas-soft);border:1px solid var(--hairline);border-radius:var(--r-md);padding:9px 12px;margin-bottom:12px;line-height:1.5" data-i18n="noticeIntro">
-            在这里发布的公告，所有能打开看板的成员都能在右上角「公告」里看到。开着「强制提醒」的公告会在成员每次打开看板时自动弹出，直到本人点「不再提醒」。公告只在网页上显示，不会打扰成员在反重力里的使用。
+            在这里发布的公告，所有能打开看板的成员都能在右上角「公告」里看到。开着「强制提醒」的公告会在成员每次打开看板时自动弹出，直到本人选择「不再显示」。每条公告下面会列出谁看过、谁还没看。公告只在网页上显示，不会打扰成员在反重力里的使用。
           </div>
           <div class="sec-h" id="noticeFormHead" style="margin-top:0">发布公告</div>
           <div class="field">
@@ -610,7 +610,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
             <label class="setting-row setting-switch-row" for="noticeRemindInput">
               <span class="setting-row-copy">
                 <span class="setting-row-title" data-i18n="noticeRemindLbl">强制提醒</span>
-                <span class="setting-row-desc" data-i18n="noticeRemindDesc">成员每次打开看板时自动弹出，直到本人点「不再提醒」</span>
+                <span class="setting-row-desc" data-i18n="noticeRemindDesc">成员每次打开看板时自动弹出，直到本人选择「不再显示」</span>
               </span>
               <span class="agf-switch">
                 <input type="checkbox" role="switch" id="noticeRemindInput" class="agf-switch-input" checked />
@@ -620,7 +620,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
             <label class="setting-row setting-switch-row" for="noticeRemindAgainInput" id="noticeRemindAgainRow" style="display:none">
               <span class="setting-row-copy">
                 <span class="setting-row-title" data-i18n="noticeRemindAgainLbl">保存后重新提醒所有人</span>
-                <span class="setting-row-desc" data-i18n="noticeRemindAgainDesc">清除这条公告的已确认记录，改过的内容会再次提醒每一位成员</span>
+                <span class="setting-row-desc" data-i18n="noticeRemindAgainDesc">清除这条公告的已看和「不再显示」记录，改过的内容会再次提醒每一位成员</span>
               </span>
               <span class="agf-switch">
                 <input type="checkbox" role="switch" id="noticeRemindAgainInput" class="agf-switch-input" />

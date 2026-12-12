@@ -41,8 +41,30 @@ export const STYLES_NOTICES = `
     border-color: color-mix(in srgb, var(--danger) 42%, var(--hairline));
     background: color-mix(in srgb, var(--danger-bg) 55%, var(--canvas-soft));
   }
-  .notice-ack-row { display: flex; justify-content: flex-end; margin-top: 12px; }
+  .notice-ack-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+  .notice-close-btn { min-width: 108px; height: 34px; font-size: 13.5px; font-weight: 600; }
+  .notice-quiet-btn {
+    background: none;
+    border: 0;
+    padding: 4px 2px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .notice-quiet-btn:hover { color: var(--body); }
+  .notice-who-me { white-space: nowrap; }
+  .notice-who { padding: 22px 6px 8px; text-align: center; }
+  .notice-who-title { font-size: 15px; font-weight: 600; color: var(--ink); }
+  .notice-who-desc { font-size: 12.5px; color: var(--body); margin: 6px auto 16px; max-width: 420px; line-height: 1.6; }
+  .notice-who-list { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .notice-who-btn { height: 36px; padding: 0 14px; font-size: 13.5px; gap: 7px; }
+  .notice-who-foot { margin-top: 18px; }
   .notice-admin-acks { font-size: 11.5px; color: var(--body); margin-top: 3px; overflow-wrap: anywhere; }
+  .notice-admin-acks.is-unseen strong { color: var(--danger); }
+  .notice-admin-acks.is-allseen strong { color: var(--good); }
   .notice-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .notice-title {
     font-size: 14px;

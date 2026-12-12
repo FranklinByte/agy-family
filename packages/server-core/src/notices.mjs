@@ -1,9 +1,14 @@
 // Family notices (family branch): short announcements written by the board admin and readable by anyone who
 // can open the board. Stored as plain text; the page escapes everything and only turns http(s) URLs into links.
 //
-// A notice marked `remind` is a must-read: the board pops it up on every visit until the visitor confirms it.
-// Notices are web-only; they are never shown inside Antigravity. A signed-in member's confirmation is kept in
-// `notice_acks` (the owner sees who has read what); an anonymous visitor's is kept by their browser.
+// A notice marked `remind` is a must-read: the board pops it up on every visit until the visitor chooses
+// "do not show again". Notices are web-only; they are never shown inside Antigravity.
+//
+// Two things are recorded per member, so the owner can tell who still needs a nudge:
+//   notice_views — the notice was displayed to that member (first time, last time, how often);
+//   notice_acks  — the member chose "do not show again".
+// The member is the signed-in one, or — on a board anyone can open — the name the visitor picked for themselves
+// (`resolveNoticeMember`). That self-declared name is as trustworthy as the people who have the board's address.
 
 import { randomId } from './crypto.mjs';
 
@@ -49,6 +54,15 @@ function cleanBody(value) {
     .replace(/\n{4,}/g, '\n\n\n')
     .trim();
 }
+
+export const CREATE_NOTICE_VIEWS_SQL = `CREATE TABLE IF NOT EXISTS notice_views (
+    notice_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    views INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (notice_id, member_id)
+  )`;
 
 const asFlag = (value) => (value === true || value === 1 ? 1 : 0);
 
@@ -109,23 +123,45 @@ export async function listNotices(db, { memberId = '' } = {}) {
   return (rows || []).map((r) => ({ ...toNotice(r), ...(memberId ? { acked: acked.has(r.id) } : {}) }));
 }
 
-/** Admin view: every notice with the members who confirmed it. */
+/**
+ * Admin view: for every notice, who has seen it, who has not, and who chose "do not show again".
+ * The audience is the active members other than the owner (role `manager`), who writes the notices.
+ */
 export async function listNoticesForAdmin(db) {
   const notices = await listNotices(db);
-  const acks = await db.all(
-    `SELECT a.notice_id, a.acked_at, m.id AS member_id, m.name
-       FROM notice_acks a JOIN members m ON m.id = a.member_id
-      WHERE m.active = 1 ORDER BY a.acked_at ASC`,
-  );
-  const members = await db.get('SELECT COUNT(*) AS n FROM members WHERE active = 1');
-  const byNotice = new Map();
-  for (const a of acks || []) {
-    if (!byNotice.has(a.notice_id)) byNotice.set(a.notice_id, []);
-    byNotice.get(a.notice_id).push({ memberId: a.member_id, name: a.name, at: Number(a.acked_at) || 0 });
-  }
+  const audienceRows = await db.all("SELECT id, name FROM members WHERE active = 1 AND role != 'manager' ORDER BY created_at ASC");
+  const audience = (audienceRows || []).map((m) => ({ id: m.id, name: m.name }));
+  const names = new Map(audience.map((m) => [m.id, m.name]));
+  const group = (rows, toEntry) => {
+    const byNotice = new Map();
+    for (const r of rows || []) {
+      if (!names.has(r.member_id)) continue;
+      if (!byNotice.has(r.notice_id)) byNotice.set(r.notice_id, []);
+      byNotice.get(r.notice_id).push({ memberId: r.member_id, name: names.get(r.member_id), ...toEntry(r) });
+    }
+    return byNotice;
+  };
+  const acks = group(await db.all('SELECT notice_id, member_id, acked_at FROM notice_acks ORDER BY acked_at ASC'), (r) => ({
+    at: Number(r.acked_at) || 0,
+  }));
+  const views = group(await db.all('SELECT notice_id, member_id, first_at, last_at, views FROM notice_views ORDER BY first_at ASC'), (r) => ({
+    at: Number(r.first_at) || 0,
+    lastAt: Number(r.last_at) || 0,
+    views: Number(r.views) || 1,
+  }));
   return {
-    memberCount: Number(members?.n) || 0,
-    notices: notices.map((n) => ({ ...n, ackedBy: byNotice.get(n.id) || [] })),
+    memberCount: audience.length,
+    audience,
+    notices: notices.map((n) => {
+      const seenBy = views.get(n.id) || [];
+      const seenIds = new Set(seenBy.map((v) => v.memberId));
+      return {
+        ...n,
+        seenBy,
+        unseen: audience.filter((m) => !seenIds.has(m.id)),
+        ackedBy: acks.get(n.id) || [],
+      };
+    }),
   };
 }
 
@@ -152,16 +188,50 @@ export async function loadNoticeSummary(db, { memberId = '' } = {}) {
   };
 }
 
-/** Records that a member confirmed these notices. Unknown or malformed ids are ignored. Returns the ids stored. */
-export async function ackNotices(db, memberId, ids, now) {
-  if (!memberId || !Array.isArray(ids)) return [];
+/**
+ * Who a notice request is about: the signed-in member, otherwise the active member the visitor says they are.
+ * Returns '' for an unknown or inactive id.
+ */
+export async function resolveNoticeMember(db, viewerMemberId, claimedId) {
+  if (viewerMemberId) return String(viewerMemberId);
+  const claimed = typeof claimedId === 'string' ? claimedId.trim() : '';
+  if (!claimed || claimed.length > 80) return '';
+  const row = await db.get('SELECT id FROM members WHERE id = ? AND active = 1', [claimed]);
+  return row?.id || '';
+}
+
+async function existingNoticeIds(db, ids) {
+  if (!Array.isArray(ids)) return [];
   const wanted = [...new Set(ids.map((id) => String(id || '')).filter((id) => NOTICE_ID_RE.test(id)))].slice(0, MAX_ACK_IDS);
-  const stored = [];
+  const found = [];
   for (const id of wanted) {
-    const exists = await db.get('SELECT id FROM notices WHERE id = ?', [id]);
-    if (!exists) continue;
+    if (await db.get('SELECT id FROM notices WHERE id = ?', [id])) found.push(id);
+  }
+  return found;
+}
+
+/** Records that a member chose "do not show again". Unknown or malformed ids are ignored. Returns the ids stored. */
+export async function ackNotices(db, memberId, ids, now) {
+  if (!memberId) return [];
+  const stored = await existingNoticeIds(db, ids);
+  for (const id of stored) {
     await db.run('INSERT OR IGNORE INTO notice_acks (notice_id, member_id, acked_at) VALUES (?, ?, ?)', [id, memberId, now]);
-    stored.push(id);
+  }
+  // Nobody can dismiss a notice without having had it on screen.
+  await recordNoticeViews(db, memberId, stored, now);
+  return stored;
+}
+
+/** Records that these notices were displayed to a member. Returns the ids stored. */
+export async function recordNoticeViews(db, memberId, ids, now) {
+  if (!memberId) return [];
+  const stored = await existingNoticeIds(db, ids);
+  for (const id of stored) {
+    await db.run(
+      `INSERT INTO notice_views (notice_id, member_id, first_at, last_at, views) VALUES (?, ?, ?, ?, 1)
+       ON CONFLICT (notice_id, member_id) DO UPDATE SET last_at = excluded.last_at, views = notice_views.views + 1`,
+      [id, memberId, now, now],
+    );
   }
   return stored;
 }
@@ -206,12 +276,17 @@ export async function updateNotice(db, id, patch, now) {
     updatedAt,
     id,
   ]);
-  // "Remind everyone again": forget who confirmed it, so the edited notice is shown to all members once more.
-  if (patch.remindAgain) await db.run('DELETE FROM notice_acks WHERE notice_id = ?', [id]);
+  // "Remind everyone again": forget who dismissed it and who saw it, so the edited notice pops up for all members
+  // once more and the owner can tell who has seen the new text.
+  if (patch.remindAgain) {
+    await db.run('DELETE FROM notice_acks WHERE notice_id = ?', [id]);
+    await db.run('DELETE FROM notice_views WHERE notice_id = ?', [id]);
+  }
   return { notice: toNotice({ ...existing, ...next, updated_at: updatedAt }) };
 }
 
 export async function deleteNotice(db, id) {
   await db.run('DELETE FROM notice_acks WHERE notice_id = ?', [id]);
+  await db.run('DELETE FROM notice_views WHERE notice_id = ?', [id]);
   await db.run('DELETE FROM notices WHERE id = ?', [id]);
 }

@@ -37,7 +37,8 @@ function showConfirmDialog(opts) {
   if (cancelBtn) cancelBtn.textContent = (opts && opts.cancelText) || (lang === 'zh' ? '取消' : 'Cancel');
   ov.classList.add('open');
   syncModalScrollLock();
-  setTimeout(() => okBtn?.focus(), 20);
+  // focusCancel: Enter must not confirm by accident.
+  setTimeout(() => ((opts && opts.focusCancel) ? cancelBtn : okBtn)?.focus(), 20);
   return new Promise((resolve) => {
     confirmResolver = resolve;
   });
