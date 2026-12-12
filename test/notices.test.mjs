@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 import { createApp } from '../packages/server-core/src/index.mjs';
-import { NOTICE_BODY_MAX, NOTICE_FEED_BODY_MAX, NOTICE_TITLE_MAX, sanitizeNoticeInput } from '../packages/server-core/src/notices.mjs';
+import { NOTICE_BODY_MAX, NOTICE_TITLE_MAX, sanitizeNoticeInput } from '../packages/server-core/src/notices.mjs';
 import { latestClientBuilds } from '../packages/server-core/src/client-download.mjs';
 import { renderDashboardHtml } from '../packages/server-core/src/ui.mjs';
 import { noticeBodyHtml } from '../packages/server-core/src/ui/notices.mjs';
@@ -153,7 +153,7 @@ test('the board page carries the notices UI and its script still parses', async 
   assert.ok(script.includes('const noticeBodyHtml = function noticeBodyHtml(text)') || script.includes('const noticeBodyHtml = function'));
 });
 
-test('must-read notices follow a member until that member confirms them', async () => {
+test('must-read notices stay on the web page: clients never receive them; confirmations are kept per member', async () => {
   const { req, clock } = makeApp();
   const newMember = async (name) =>
     (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { name } })).json());
@@ -162,10 +162,8 @@ test('must-read notices follow a member until that member confirms them', async 
   const as = (m) => ({ Authorization: `Bearer ${m.token}` });
   const feedOf = async (m) => (await (await req('/api/member/status', { headers: as(m) })).json()).family;
 
-  assert.deepEqual((await feedOf(alice)).notices, [], 'nothing to remind about yet');
-
   const post = async (body) => (await (await req('/api/admin/notices', { method: 'POST', headers: ADMIN, body })).json()).notice;
-  const must = await post({ title: '明天换装新版本', body: 'x'.repeat(NOTICE_FEED_BODY_MAX + 50) });
+  const must = await post({ title: '明天换装新版本', body: '正文' });
   clock.now += 1000;
   const quiet = await post({ title: '只是备注', remind: false });
   clock.now += 1000;
@@ -173,21 +171,19 @@ test('must-read notices follow a member until that member confirms them', async 
   assert.equal(must.remind, true);
   assert.equal(quiet.remind, false);
 
-  // The client feed: only must-read notices, oldest first, long bodies cut and flagged.
-  const feed = await feedOf(alice);
-  assert.deepEqual(feed.notices.map((n) => n.id), [must.id, second.id]);
-  assert.equal(feed.notices[0].body.length, NOTICE_FEED_BODY_MAX);
-  assert.equal(feed.notices[0].truncated, true);
-  assert.equal(feed.notices[1].body, '短正文');
-
-  // A sync carries the same feed.
+  // Nothing reaches the clients, neither with a status probe nor with a sync: Antigravity is never interrupted.
+  assert.deepEqual((await feedOf(alice)).notices, []);
   const sync = await (
-    await req('/api/sync', { method: 'POST', headers: as(alice), body: { deviceId: 'dev_alice_0001', client: { kind: 'cli', version: '0.7.4-local.5' }, buckets: [] } })
+    await req('/api/sync', { method: 'POST', headers: as(alice), body: { deviceId: 'dev_alice_0001', client: { kind: 'cli', version: '1.0.6' }, buckets: [] } })
   ).json();
   assert.equal(sync.ok, true);
-  assert.deepEqual(sync.family.notices.map((n) => n.id), [must.id, second.id]);
+  assert.deepEqual(sync.family.notices, []);
 
-  // Confirming needs a valid member token; unknown and malformed ids are ignored.
+  // The board pops up both must-read notices, newest first.
+  let board = await (await req('/api/board')).json();
+  assert.deepEqual(board.notices.remind, [{ id: second.id, title: '第二条必读' }, { id: must.id, title: '明天换装新版本' }]);
+
+  // Confirmations (still accepted from older clients) need a valid member token; junk ids are ignored.
   assert.equal((await req('/api/member/notices/ack', { method: 'POST', body: { ids: [must.id] } })).status, 401);
   assert.equal((await req('/api/member/notices/ack', { method: 'POST', headers: { Authorization: 'Bearer nope' }, body: { ids: [must.id] } })).status, 401);
   const ack = await (
@@ -195,44 +191,39 @@ test('must-read notices follow a member until that member confirms them', async 
   ).json();
   assert.deepEqual(ack, { ok: true, acked: [must.id] });
 
-  // Alice is no longer reminded of that one; Bob still is.
-  assert.deepEqual((await feedOf(alice)).notices.map((n) => n.id), [second.id]);
-  assert.deepEqual((await feedOf(bob)).notices.map((n) => n.id), [must.id, second.id]);
-
   // The owner sees who confirmed.
   let admin = await (await req('/api/admin/notices', { headers: ADMIN })).json();
   assert.equal(admin.memberCount, 2);
   assert.deepEqual(admin.notices.find((n) => n.id === must.id).ackedBy.map((a) => a.name), ['Alice']);
   assert.deepEqual(admin.notices.find((n) => n.id === second.id).ackedBy, []);
 
-  // On the board, an anonymous visitor's confirmation is not stored (their browser remembers it instead),
-  // and the request must come from the page itself.
+  // An anonymous visitor's confirmation is not stored (their browser remembers it), and must come from the page.
   assert.equal((await req('/api/notices/ack', { method: 'POST', body: { ids: [second.id] } })).status, 403);
   const anon = await (
     await req('/api/notices/ack', { method: 'POST', headers: { 'X-Requested-With': 'agy-family' }, body: { ids: [second.id] } })
   ).json();
   assert.deepEqual(anon, { ok: true, stored: false, acked: [] });
-  const board = await (await req('/api/board')).json();
-  assert.deepEqual(board.notices.remind, [{ id: second.id, title: '第二条必读' }, { id: must.id, title: '明天换装新版本' }]);
 
-  // Switching "must-read" off stops the reminder for everyone.
+  // Switching "must-read" off takes it out of the pop-up.
   await req(`/api/admin/notices/${second.id}`, { method: 'PATCH', headers: ADMIN, body: { remind: false } });
-  assert.deepEqual((await feedOf(alice)).notices, []);
-  assert.deepEqual((await feedOf(bob)).notices.map((n) => n.id), [must.id]);
+  board = await (await req('/api/board')).json();
+  assert.deepEqual(board.notices.remind, [{ id: must.id, title: '明天换装新版本' }]);
 
-  // "Remind everyone again" forgets the confirmations.
-  await req(`/api/admin/notices/${must.id}`, { method: 'PATCH', headers: ADMIN, body: { body: '改过的内容', remindAgain: true } });
-  assert.deepEqual((await feedOf(alice)).notices.map((n) => n.body), ['改过的内容']);
+  // "Remind everyone again" forgets the confirmations without marking the notice as edited.
+  clock.now += 60 * 60_000;
+  const before = (await (await req('/api/admin/notices', { headers: ADMIN })).json()).notices.find((n) => n.id === must.id);
+  await req(`/api/admin/notices/${must.id}`, { method: 'PATCH', headers: ADMIN, body: { remindAgain: true } });
   admin = await (await req('/api/admin/notices', { headers: ADMIN })).json();
-  assert.deepEqual(admin.notices.find((n) => n.id === must.id).ackedBy, []);
+  const after = admin.notices.find((n) => n.id === must.id);
+  assert.deepEqual(after.ackedBy, []);
+  assert.equal(after.updatedAt, before.updatedAt);
 
   // Deleting a notice removes its confirmations; removing a member removes theirs.
   await req('/api/member/notices/ack', { method: 'POST', headers: as(bob), body: { ids: [must.id] } });
-  assert.equal((await req(`/api/admin/members/${bob.memberId || bob.member?.id || bob.id}`, { method: 'DELETE', headers: ADMIN })).status, 200);
+  assert.equal((await req(`/api/admin/members/${bob.member.id}`, { method: 'DELETE', headers: ADMIN })).status, 200);
   admin = await (await req('/api/admin/notices', { headers: ADMIN })).json();
   assert.deepEqual(admin.notices.find((n) => n.id === must.id).ackedBy, []);
   assert.equal((await req(`/api/admin/notices/${must.id}`, { method: 'DELETE', headers: ADMIN })).status, 200);
-  assert.deepEqual((await feedOf(alice)).notices, []);
 });
 
 test('clients learn about a new build from their regular requests', async () => {

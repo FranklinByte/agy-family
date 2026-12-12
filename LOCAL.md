@@ -57,14 +57,14 @@ else's usage is missing; (2) after the first install, fixing things must not req
   board reads them from the 公告 button or at `/notices` (`GET /api/notices`, same access rule as the board).
   Text is escaped; only http(s) URLs become links. Tables `notices`, `notice_acks`.
 - **Must-read notices** (`remind`, on by default): the board pops them up on every visit until the visitor
-  clicks 不再提醒 (`POST /api/notices/ack`; stored per member when signed in, else in the browser). Inside
-  Antigravity the client takes over one turn to show them (`errorMessage` + terminate, 0 tokens, never in the
-  model context), then again every 2 h (`NOTICE_REMIND_INTERVAL_MS`) until the member sends `/family ok`
-  (or `agy-family notices ok`), which is reported to the board (`POST /api/member/notices/ack`) so the member's
-  other devices stop too and the admin list shows who confirmed. Editing with 重新提醒所有人 clears confirmations.
+  clicks 不再提醒 (`POST /api/notices/ack`; stored per member when signed in, else in the browser). Notices are
+  web-only on purpose (the owner decided interrupting Antigravity is too much): the board never sends them to
+  clients (`family.notices` is always empty, which also keeps clients 1.0.2–1.0.5 from showing them), and
+  1.0.6+ clients have no code to display them. `POST /api/member/notices/ack` is still accepted from old clients.
 - **Family feed** (`packages/server-core/src/family-feed.mjs`, `packages/cli/src/family-feed.mjs`): every
   `/api/member/status` probe (at most once a minute, at the start of a turn) and every `/api/sync` response
-  carries `family: { notices, build: { stable, canary } }`. The client stores it in `family-feed.json`.
+  carries `family: { notices: [], build: { stable, canary }, diagRequestedAt? }`. Build labels come from
+  `sharedClientBuilds` (instance memory + table `client_builds`, so every Worker instance agrees).
 - **Immediate upgrades**: when `family.build` names a build newer than the running one, the background worker
   upgrades right away instead of waiting for the 6 h periodic check (`hintLabel` in `maybeAutoUpdate`; the same
   build is retried at most every 30 min, a failed install backs off 2 h). The board reads the labels from the

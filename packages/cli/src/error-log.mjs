@@ -22,7 +22,7 @@ import { readFamilyFeed } from './family-feed.mjs';
 import { managedAppDir, managedLauncherPath, readManagedState } from './managed-install.mjs';
 import { isAutoUpdateEnabled, readUpdateChannel, readUpdateState } from './self-update.mjs';
 
-export const ERROR_STAGES = ['hook-pre', 'hook-stop', 'statusline', 'sync', 'update', 'launcher', 'notice', 'cli', 'report'];
+export const ERROR_STAGES = ['hook-pre', 'hook-stop', 'statusline', 'sync', 'update', 'launcher', 'cli', 'report'];
 const MAX_ENTRIES = 20;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DIAG_ENTRIES = 6;
@@ -241,7 +241,6 @@ export function collectDiagReport({ home = homedir(), diag = null, now = Date.no
       lastProbeError: Number(lock?.errorAt) || 0,
     },
     feed: {
-      notices: feed.notices.length,
       stable: feed.build.stable,
       canary: feed.build.canary,
     },

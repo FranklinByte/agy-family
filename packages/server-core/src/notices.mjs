@@ -1,18 +1,15 @@
 // Family notices (family branch): short announcements written by the board admin and readable by anyone who
 // can open the board. Stored as plain text; the page escapes everything and only turns http(s) URLs into links.
 //
-// A notice marked `remind` is a must-read: the board pops it up on every visit and the client interrupts a turn
-// inside Antigravity to show it, repeatedly, until the member confirms it. Confirmations are kept per member in
-// `notice_acks`, so confirming on one device (or on the board while signed in) silences every device.
+// A notice marked `remind` is a must-read: the board pops it up on every visit until the visitor confirms it.
+// Notices are web-only; they are never shown inside Antigravity. A signed-in member's confirmation is kept in
+// `notice_acks` (the owner sees who has read what); an anonymous visitor's is kept by their browser.
 
 import { randomId } from './crypto.mjs';
 
 export const NOTICE_TITLE_MAX = 80;
 export const NOTICE_BODY_MAX = 4000;
 export const NOTICE_LIMIT = 100;
-/** How many unconfirmed must-read notices one client response carries, and how much of each body. */
-export const NOTICE_FEED_LIMIT = 5;
-export const NOTICE_FEED_BODY_MAX = 1200;
 const NOTICE_ID_RE = /^ntc_[0-9a-f]{6,40}$/;
 const MAX_ACK_IDS = 50;
 
@@ -153,28 +150,6 @@ export async function loadNoticeSummary(db, { memberId = '' } = {}) {
     pinned: pinned ? toNotice(pinned, { withBody: false }) : null,
     remind: list.filter((r) => (r.remind ?? 1) && !acked.has(r.id)).map((r) => ({ id: r.id, title: r.title })),
   };
-}
-
-/** Must-read notices this member has not confirmed, oldest first: what the client shows inside Antigravity. */
-export async function pendingRemindersForMember(db, memberId) {
-  if (!memberId) return [];
-  const rows = await db.all(
-    `SELECT n.id, n.title, n.body, n.created_at FROM notices n
-      WHERE n.remind = 1
-        AND NOT EXISTS (SELECT 1 FROM notice_acks a WHERE a.notice_id = n.id AND a.member_id = ?)
-      ORDER BY n.created_at ASC LIMIT ?`,
-    [memberId, NOTICE_FEED_LIMIT],
-  );
-  return (rows || []).map((r) => {
-    const body = String(r.body || '');
-    return {
-      id: r.id,
-      title: r.title,
-      body: body.length > NOTICE_FEED_BODY_MAX ? body.slice(0, NOTICE_FEED_BODY_MAX) : body,
-      ...(body.length > NOTICE_FEED_BODY_MAX ? { truncated: true } : {}),
-      createdAt: Number(r.created_at) || 0,
-    };
-  });
 }
 
 /** Records that a member confirmed these notices. Unknown or malformed ids are ignored. Returns the ids stored. */

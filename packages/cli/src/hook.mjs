@@ -9,16 +9,7 @@ import { manualRecoveryGuide } from '../../core/src/version-recovery.mjs';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { recordClientError } from './error-log.mjs';
-import {
-  ackNoticesLocally,
-  dueNoticeReminder,
-  flushNoticeAcks,
-  formatNoticeReminder,
-  formatNotices,
-  markNoticesShown,
-  pendingNotices,
-  saveFamilyFeed,
-} from './family-feed.mjs';
+import { saveFamilyFeed } from './family-feed.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -87,7 +78,6 @@ When the \`agy-family\` \`PreInvocation\` hook is active in \`~/.gemini/config/h
 - \`/family sync\` or \`/family sync --full\` — trigger immediate delta or full sync
 - \`/family audit\` — inspect the exact last uploaded JSON payload
 - \`/family join agyfam://join?d=...\` / \`/family leave\`
-- \`/family ok\` — confirm the family owner's must-read notices (stops the reminder) · \`/family notices\` — show them again
 
 ## When This Skill Reaches the Model
 
@@ -351,13 +341,6 @@ export function parseFamilySlashCommand(rawInput) {
   }
   if ((sub === 'help' || sub === '-h' || sub === '--help') && rest.length === 1) {
     return { kind: 'help' };
-  }
-  // Family notices: `/family ok` confirms the must-read notices just shown; `/family notices` shows them again.
-  if (['ok', 'ack', 'read', '已读', '知道了', '确认'].includes(sub) && rest.length === 1) {
-    return { kind: 'ack' };
-  }
-  if (['notice', 'notices', '公告'].includes(sub) && rest.length === 1) {
-    return { kind: 'notices' };
   }
 
   // Anything else (e.g. "/family why did cost spike today?") falls through to the AI model via SKILL.md.
@@ -890,20 +873,6 @@ export async function handlePreInvocation(
       return {};
     }
 
-    // Must-read notices from the family owner: shown directly (0 tokens) by taking over this one turn, then
-    // again every NOTICE_REMIND_INTERVAL_MS until the member confirms with `/family ok` or on the board.
-    try {
-      const configDir = clientConfigDir(home);
-      const dueNotices = dueNoticeReminder(configDir, now);
-      if (dueNotices.length) {
-        markNoticesShown(configDir, dueNotices.map((n) => n.id), now);
-        return buildZeroTokenResponse(formatNoticeReminder(dueNotices, { boardUrl: cfg.url }));
-      }
-    } catch (err) {
-      // A notice problem must never get in the way of the member's work.
-      recordClientError('notice', err, { home, now });
-    }
-
     if (!lastRes) return {};
 
     const effectiveLastResForReminder =
@@ -1000,30 +969,7 @@ export async function handlePreInvocation(
         '- /family audit — 查看最近一次上报的脱敏 JSON（隐私审计）',
         '- /family join agyfam://join?d=... — 粘贴邀请码加入或切换家庭组',
         '- /family leave — 退出家庭组并删除本地凭证',
-        '- /family ok — 确认已读车主的公告，之后不再提醒 · /family notices — 再看一遍待确认的公告',
       ].join('\n'),
-    );
-  }
-
-  if (cmd.kind === 'ack' || cmd.kind === 'notices') {
-    const cfg = readJsonSafe(cfgPath);
-    if (!cfg?.url) return buildZeroTokenResponse('尚未加入家庭组，没有公告。');
-    const configDir = clientConfigDir(home);
-    const pending = pendingNotices(configDir);
-    const allLink = `${String(cfg.url).replace(/\/+$/, '')}/notices`;
-    if (cmd.kind === 'notices') {
-      if (!pending.length) return buildZeroTokenResponse(`当前没有需要确认的公告。全部公告见 ${allLink}`);
-      markNoticesShown(configDir, pending.map((n) => n.id), now);
-      return buildZeroTokenResponse(
-        `📢 待确认的家庭组公告（${pending.length} 条）\n\n${formatNotices(pending, { boardUrl: cfg.url })}\n\n—\n发送 /family ok 表示已读，之后不再提醒。`,
-      );
-    }
-    if (!pending.length) return buildZeroTokenResponse(`当前没有需要确认的公告。全部公告见 ${allLink}`);
-    ackNoticesLocally(configDir, pending.map((n) => n.id), now);
-    // Tell the board right away when possible; otherwise the background sync reports it later.
-    await flushNoticeAcks({ dir: configDir, cfg, fetchFn }).catch(() => {});
-    return buildZeroTokenResponse(
-      `✅ 已确认 ${pending.length} 条公告，之后不再提醒：${pending.map((n) => `【${n.title}】`).join('')}\n全部公告随时可以在 ${allLink} 查看。`,
     );
   }
 

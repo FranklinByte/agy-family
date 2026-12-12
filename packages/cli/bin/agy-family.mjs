@@ -51,14 +51,7 @@ import { localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-
 import { diagForReport, makeClientDiagBuilder } from '../src/diagnostics.mjs';
 import { assessClientDevice } from '../../core/src/device-health.mjs';
 import { maybeSendRequestedReport, readClientErrors, recordClientError, reportNow } from '../src/error-log.mjs';
-import {
-  ackNoticesLocally,
-  flushNoticeAcks,
-  formatNotices,
-  hintedNewerBuild,
-  pendingNotices,
-  saveFamilyFeed,
-} from '../src/family-feed.mjs';
+import { hintedNewerBuild, saveFamilyFeed } from '../src/family-feed.mjs';
 import {
   isAutoUpdateEnabled,
   maybeAutoUpdate,
@@ -187,7 +180,6 @@ Join a Family Group (Member):
   agy-family hook [on|off|status]               Manage Antigravity IDE + CLI /family command & Stop auto-sync hook
   agy-family update [--from <board-url>]        Upgrade agy-family from your family board (verified download) & refresh hooks/skill
   agy-family autoupdate [on|off|status]         Background self-upgrade from your family board after each turn (default: on)
-  agy-family notices [ok]                       Show the family owner's must-read notices; add ok to confirm them (stops the reminder)
   agy-family devices                            (manager) Every member device: build, last contact, problems
   agy-family diagnose <name> [--request]        (manager) A member's recent errors and detailed report; --request asks for a fresh one
   agy-family devices                            (Manager) Health of every member device: build, last contact, anything needing attention
@@ -840,17 +832,11 @@ async function main() {
         // The next turn starts a worker anyway.
       }
     };
-    // Things the board may have asked for in the response it just sent: a newer build, notice confirmations
-    // still to deliver, a detailed diagnostic report.
+    // Things the board may have asked for in the response it just sent: a newer build, a detailed diagnostic report.
     const afterBoardContact = async () => {
       await checkForUpgrade();
       const contactCfg = readJsonSafe(clientConfigPath());
       if (!contactCfg?.url) return;
-      try {
-        await flushNoticeAcks({ dir: configBaseDir(), cfg: contactCfg });
-      } catch {
-        // Retried after the next sync.
-      }
       await maybeSendRequestedReport({
         cfg: contactCfg,
         deviceId: getOrCreateSharedDeviceId({ fallbackId: contactCfg.deviceId }),
@@ -1581,36 +1567,6 @@ async function main() {
         console.log('ℹ Saved hosted-board admin keys (host.json / hosts.json) were preserved. Pass "--purge-hosts" to delete them too.');
       }
     }
-    return;
-  }
-
-  if (cmd === 'notices' || cmd === 'notice') {
-    const cfg = readJsonSafe(clientConfigPath());
-    if (!cfg?.url) {
-      console.log('尚未加入家庭组，没有公告。');
-      return;
-    }
-    const dir = configBaseDir();
-    const pending = pendingNotices(dir);
-    const allLink = `${String(cfg.url).replace(/\/+$/, '')}/notices`;
-    const sub = String(args[1] || '').toLowerCase();
-    if (['ok', 'ack', 'read'].includes(sub)) {
-      if (!pending.length) {
-        console.log(`当前没有需要确认的公告。全部公告：${allLink}`);
-        return;
-      }
-      ackNoticesLocally(dir, pending.map((n) => n.id));
-      const sent = await flushNoticeAcks({ dir, cfg });
-      console.log(`✓ 已确认 ${pending.length} 条公告，之后不再提醒。${sent.error ? '（暂时没连上看板，稍后会自动上报）' : ''}`);
-      return;
-    }
-    if (!pending.length) {
-      console.log(`当前没有需要确认的公告。全部公告：${allLink}`);
-      return;
-    }
-    console.log(`待确认的家庭组公告（${pending.length} 条）\n`);
-    console.log(formatNotices(pending, { boardUrl: cfg.url }));
-    console.log('\n确认已读（之后不再提醒）：agy-family notices ok');
     return;
   }
 

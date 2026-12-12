@@ -136,7 +136,7 @@ function renderNoticeList() {
   if (sub) {
     sub.textContent = !list.length ? ''
       : pendingCount
-        ? (lang === 'zh' ? '有 ' + pendingCount + ' 条公告需要你确认。确认之前，每次打开看板和使用反重力时都会再提醒。' : pendingCount + ' notice(s) need your confirmation. Until then you are reminded on every visit and inside Antigravity.')
+        ? (lang === 'zh' ? '有 ' + pendingCount + ' 条公告需要你确认。确认之前，每次打开看板都会再弹出。' : pendingCount + ' notice(s) need your confirmation. Until then they pop up on every visit.')
         : (lang === 'zh' ? '共 ' + list.length + ' 条 · 由车主发布，所有成员可见' : list.length + ' notices · posted by the family owner');
   }
   if (!list.length) {
@@ -223,7 +223,7 @@ document.getElementById('noticeBody').addEventListener('click', async (e) => {
   renderNoticeList();
   if (noticeSummary) renderNoticeSummary(noticeSummary);
   showToast(lang === 'zh' ? '已确认，这条公告不再提醒' : 'Confirmed');
-  // Signed-in members are also recorded on the board, which stops the reminder inside Antigravity.
+  // Signed-in members are also recorded on the board, so the owner sees who has read it.
   try {
     await fetch('/api/notices/ack', {
       method: 'POST',
