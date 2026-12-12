@@ -29,13 +29,13 @@ const tmpHome = (t, prefix) => {
 };
 
 test('privacy filter: no e-mails, tokens, user names, project paths or invite links survive', () => {
-  const home = 'C:\\Users\\Kellan';
+  const home = 'C:\\Users\\Alex';
   const s = (text, opts = {}) => scrubDiagnosticText(text, { home, ...opts });
 
   // Our own files keep their place (that is what makes an error useful); the user name does not.
-  assert.equal(s("ENOENT: open 'C:\\Users\\Kellan\\.config\\agy-family\\client.json'"), "ENOENT: open '~/.config/agy-family/client.json'");
+  assert.equal(s("ENOENT: open 'C:\\Users\\Alex\\.config\\agy-family\\client.json'"), "ENOENT: open '~/.config/agy-family/client.json'");
   assert.equal(
-    s('at readDb (file:///C:/Users/Kellan/.config/agy-family/app/builds/1.0.1/packages/core/src/scanner.mjs:120:7)'),
+    s('at readDb (file:///C:/Users/Alex/.config/agy-family/app/builds/1.0.1/packages/core/src/scanner.mjs:120:7)'),
     'at readDb (~/.config/agy-family/app/builds/1.0.1/packages/core/src/scanner.mjs:120:7)',
   );
   assert.equal(s('open /home/bob/.gemini/antigravity/conversations/x.db'), 'open ~/.gemini/antigravity/conversations/x.db');
