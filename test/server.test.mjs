@@ -755,7 +755,9 @@ test('Percentage-first quota allocation: auto-equal split, mixed pinned + auto s
   assert.equal(soloRow.quotaPct, 40);
   assert.equal(soloRow.isAutoQuota, false);
   assert.equal(soloRow.sharePct, 50);
-  assert.equal(soloRow.quotaStatus, 'warn'); // 50 / 40 = 125% -> warn
+  // Family branch: the owner (manager) is immune to quota verdicts; a member at 50 / 40 = 125% would be 'warn'.
+  assert.equal(soloRow.quotaImmune, true);
+  assert.equal(soloRow.quotaStatus, 'ok');
   assert.equal(m2Row.quotaPct, 20);
   assert.equal(m2Row.isAutoQuota, true);
   assert.equal(m2Row.quotaStatus, 'ok');
@@ -1986,7 +1988,9 @@ test('subscription quota mode: pinned + auto-inherit 100% split, per-pool weekly
   assert.equal(aRow.limitingQuotaPool, 'gemini');
   assert.equal(aRow.poolUsedPct, 38);
   assert.equal(aRow.quotaUsedPct, 95);
-  assert.equal(aRow.quotaStatus, 'warn');
+  // Family branch: Alice is the owner (manager), so the numbers are kept but the verdict stays 'ok'.
+  assert.equal(aRow.quotaImmune, true);
+  assert.equal(aRow.quotaStatus, 'ok');
 
   // Bob burned 20% of 47.5% = 9.5% of Gemini weekly pool -> 9.5/30 = 31.7% -> ok
   assert.equal(bRow.poolUsedPct, 9.5);
@@ -4046,7 +4050,8 @@ test('over-quota lock policy v0.6.51: 3-tier policy, auto-lock with manager/prov
     },
   });
   const mgrStatus = await (await req('/api/member/status', { headers: { Authorization: `Bearer ${mgr.token}` } })).json();
-  assert.equal(mgrStatus.quotaStatus, 'over');
+  // Family branch: the owner is immune to quota verdicts as well as to the lock.
+  assert.equal(mgrStatus.quotaStatus, 'ok');
   assert.equal(mgrStatus.lock.locked, false, 'Manager must be exempt from auto-lock');
 
   // 6. Auto-lock bypass detection: restore Bob over quota, advance +5m past grace, Bob syncs fresh usage -> lock.bypassed!
@@ -4580,14 +4585,22 @@ test('subscription quota exact 100% boundary is warn (at limit) rather than over
 
   const boardExact = await (await req('/api/board?period=7d')).json();
   const rowExact = boardExact.members.find((m) => m.id === mgr.member.id);
+  // Family branch: Master is the owner (manager). The numbers are computed as for anyone else, but the owner is
+  // immune to the verdict; `ordinary` re-reads the same pool as a plain member would be judged.
+  const ordinary = (row, pool) => {
+    const used = row.subscriptionUsage[pool].quotaUsedPct;
+    return used > 100 ? 'over' : used >= 80 ? 'warn' : 'ok';
+  };
+  assert.equal(rowExact.quotaImmune, true);
   assert.equal(boardExact.summary.overQuotaCount, 0);
-  assert.equal(boardExact.summary.warnQuotaCount, 1);
+  assert.equal(boardExact.summary.warnQuotaCount, 0);
   assert.equal(rowExact.subscriptionUsage.gemini.memberPoolPct, 3.6);
   assert.equal(rowExact.subscriptionUsage.gemini.status, 'ok');
   assert.equal(rowExact.subscriptionUsage.thirdParty.memberPoolPct, 50);
   assert.equal(rowExact.subscriptionUsage.thirdParty.quotaUsedPct, 100);
-  assert.equal(rowExact.subscriptionUsage.thirdParty.status, 'warn');
-  assert.equal(rowExact.quotaStatus, 'warn');
+  assert.equal(ordinary(rowExact, 'thirdParty'), 'warn');
+  assert.equal(rowExact.subscriptionUsage.thirdParty.status, 'ok');
+  assert.equal(rowExact.quotaStatus, 'ok');
 
   // 2. Strictly > 100% (51% / 50% = 102%) triggers 'over'
   clock += 60_000;
@@ -4616,9 +4629,10 @@ test('subscription quota exact 100% boundary is warn (at limit) rather than over
 
   const boardOver = await (await req('/api/board?period=7d')).json();
   const rowOver = boardOver.members.find((m) => m.id === mgr.member.id);
-  assert.equal(boardOver.summary.overQuotaCount, 1);
-  assert.equal(rowOver.subscriptionUsage.thirdParty.status, 'over');
-  assert.equal(rowOver.quotaStatus, 'over');
+  assert.equal(ordinary(rowOver, 'thirdParty'), 'over');
+  assert.equal(boardOver.summary.overQuotaCount, 0);
+  assert.equal(rowOver.subscriptionUsage.thirdParty.status, 'ok');
+  assert.equal(rowOver.quotaStatus, 'ok');
 
   // 3. Dashboard HTML includes dual-pool styles & rendering markers
   const html = renderDashboardHtml();

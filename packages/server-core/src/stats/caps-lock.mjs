@@ -586,9 +586,14 @@ export async function computeMemberCapsSnapshot(db, member, settings, now = Date
   const weeklyCapUsd = resolveMemberCap(member, '7d', settings);
   const cycleCapUsd = resolveMemberCap(member, 'cycle', settings);
 
-  const dailyEval = evaluateCapStatus(dailyUsedUsd, dailyCapUsd, settings.warnPct);
-  const weeklyEval = evaluateCapStatus(weeklyUsedUsd, weeklyCapUsd, settings.warnPct);
-  const cycleEval = evaluateCapStatus(cycleUsedUsd, cycleCapUsd, settings.warnPct);
+  // The owner is not held to spending caps either: amounts are reported, statuses stay neutral.
+  const capEval = (used, cap) => {
+    const res = evaluateCapStatus(used, cap, settings.warnPct);
+    return member?.role === 'manager' ? { ...res, status: 'ok' } : res;
+  };
+  const dailyEval = capEval(dailyUsedUsd, dailyCapUsd);
+  const weeklyEval = capEval(weeklyUsedUsd, weeklyCapUsd);
+  const cycleEval = capEval(cycleUsedUsd, cycleCapUsd);
 
   const statusOrder = { ok: 0, warn: 1, over: 2 };
   const candidates = [

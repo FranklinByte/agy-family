@@ -644,6 +644,11 @@ export function classifyQuotaPoolForModel(rawModel) {
  * - When a weekly pool resets back to 100% (or passes `weeklyResetAt`), every member's current-cycle quota
  *   consumption resets automatically to 0% while all historical `usage_buckets` stay intact in the DB.
  */
+/** The owner of the plan (role `manager`): shown on the board like everyone else, never judged against a share. */
+export function isQuotaImmune(member) {
+  return member?.role === 'manager';
+}
+
 export function computeSubscriptionQuotaAllocation({
   masterSubscriptionQuota, buckets = [], membersRaw = [], devices = [], changes = [], quotasMap = new Map(), settings = {}, now = Date.now(),
 } = {}) {
@@ -663,6 +668,10 @@ export function computeSubscriptionQuotaAllocation({
     resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null } : { available: false };
   const byMemberId = new Map();
   for (const m of members) {
+    // The owner (role `manager`) pays for the plan and is not judged against a share: every number is computed as
+    // for anyone else, but the verdict is never "over" or "near the limit". ("pending" and "provisional" are not
+    // verdicts: they say the figures are still waiting for other devices, and stay as they are.)
+    const immune = isQuotaImmune(m);
     const rawQuota = quotasMap.get(m.id)?.quotaPct;
     const isZeroQuota = rawQuota === 0;
     const quota = isZeroQuota ? 0 : Math.max(0.1, rawQuota ?? 100 / members.length);
@@ -701,7 +710,7 @@ export function computeSubscriptionQuotaAllocation({
         .map((id) => info.suspectMembers[info.suspectMemberIds.indexOf(id)]);
       return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
-        memberPoolPct, quotaUsedPct, status, provisional, basis,
+        memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis,
         memberUsd: roundUsd(memberUsage.usd), memberTokens: memberUsage.tokens, memberSteps: memberUsage.steps,
         pendingMembers };
     };
@@ -725,7 +734,7 @@ export function computeSubscriptionQuotaAllocation({
       }
     }
     const pendingMembers = Array.from(pendingMemberSet);
-    byMemberId.set(m.id, { gemini, thirdParty, limitingPool: limiting?.poolKey ?? null,
+    byMemberId.set(m.id, { gemini, thirdParty, limitingPool: limiting?.poolKey ?? null, ...(immune ? { immune: true } : {}),
       poolUsedPct: isPending ? null : limiting.memberPoolPct, quotaUsedPct: isPending ? null : limiting.quotaUsedPct,
       quotaStatus: isPending ? 'pending' : limiting.status, provisional: isProvisional, pendingMembers,
       resetAt: limiting?.resetAt ?? null, resetInMs: limiting?.resetInMs ?? null });
@@ -752,7 +761,12 @@ export function evaluateQuotaProgress({
   poolTotalCredits = 0,
   creditsPerUsd = 100,
   warnPct = 80,
+  immune = false,
 } = {}) {
+  if (immune) {
+    // Same numbers as anyone else would get, minus the verdict.
+    return { ...evaluateQuotaProgress({ usedUsd, totalUsd, quotaPct, memberCount, poolTotalCredits, creditsPerUsd, warnPct }), quotaStatus: 'ok' };
+  }
   const parsedQuota = quotaPct === null || quotaPct === undefined || quotaPct === '' ? 100 : Number(quotaPct);
   const isZeroQuota = Number.isFinite(parsedQuota) && parsedQuota === 0;
   const safeQuota = isZeroQuota ? 0 : Math.max(0.1, Number.isFinite(parsedQuota) && parsedQuota > 0 ? parsedQuota : 100);

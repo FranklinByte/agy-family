@@ -26,6 +26,7 @@ import {
   evaluateQuotaProgress,
   loadAllSubscriptionQuotas,
   resolveFamilyQuotas,
+  isQuotaImmune,
 } from './quota-reconcile.mjs';
 import {
   computeCreditsReconciliation,
@@ -481,9 +482,12 @@ export async function buildBoardPayload(
     const agg = byMember.get(raw.id);
     const usedUsd = roundUsd(agg.usedUsd);
     const capUsd = resolveMemberCap(raw, win.period, settings);
-    const capEval = evaluateCapStatus(usedUsd, capUsd, settings.warnPct);
+    const quotaImmune = isQuotaImmune(raw);
+    const capEvalRaw = evaluateCapStatus(usedUsd, capUsd, settings.warnPct);
+    const capEval = quotaImmune ? { ...capEvalRaw, status: 'ok' } : capEvalRaw;
     const qAlloc = quotasMap.get(raw.id) || { quotaPct: roundPct(100 / Math.max(1, activeMemberCount)), isAutoQuota: true };
     const qEval = evaluateQuotaProgress({
+      immune: quotaImmune,
       usedUsd,
       totalUsd,
       quotaPct: qAlloc.quotaPct,
@@ -568,6 +572,8 @@ export async function buildBoardPayload(
       poolUsedPct: effectivePoolUsedPct,
       quotaUsedPct: effectiveQuotaUsedPct,
       quotaStatus: effectiveQuotaStatus,
+      // The owner: usage is shown, but the page draws no limit, colour or "over" mark for it.
+      quotaImmune,
       quotaProvisional: Boolean(subMember?.provisional),
       limitingQuotaPool: subMember ? subMember.limitingPool : null,
       subscriptionUsage: subMember ? { gemini: subMember.gemini, thirdParty: subMember.thirdParty, limitingPool: subMember.limitingPool, provisional: Boolean(subMember.provisional), pendingMembers: subMember.pendingMembers || [] } : null,
@@ -1145,6 +1151,7 @@ export async function buildMemberDetailPayload(
   const subDetailMember = subAllocDetail.active ? subAllocDetail.byMemberId.get(member.id) || null : null;
 
   const evalCommon = {
+    immune: isQuotaImmune(member),
     quotaPct: qAlloc.quotaPct,
     memberCount: activeMembers.length,
     poolTotalCredits,
@@ -1155,6 +1162,7 @@ export async function buildMemberDetailPayload(
     quotaMode: poolTotalCredits > 0 ? 'pool' : subAllocDetail.active ? 'subscription' : 'relative',
     quotaPct: qAlloc.quotaPct,
     isAutoQuota: qAlloc.isAutoQuota,
+    immune: isQuotaImmune(member),
     poolTotalCredits,
     ...(subDetailMember ? { subscription: subDetailMember } : {}),
     period: evaluateQuotaProgress({ usedUsd: periodUsd, totalUsd: groupPeriodUsd, ...evalCommon }),

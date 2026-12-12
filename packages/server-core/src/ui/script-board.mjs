@@ -380,6 +380,24 @@ async function loadMemberDetail(memberId, opts) {
         '</div>';
       }
       const usedPool = Number(poolObj.memberPoolPct) || 0;
+      if (q.immune) {
+        // The owner: amount and reset time only.
+        const cdOwner = fmtResetCountdown(poolObj.resetInMs);
+        return '<div class="detail-pool-card">' +
+          '<div class="detail-pool-head">' +
+            '<span class="detail-pool-title-grp"><span class="detail-pool-title">' + esc(lbl) + '</span></span>' +
+            '<span class="detail-pool-val mono">' +
+              '<span class="detail-pool-est">' + esc(lang === 'zh' ? '估算' : 'Est.') + '</span>' +
+              '<strong class="meter-pct">' + usedPool + '%</strong>' +
+            '</span>' +
+          '</div>' +
+          '<div class="meter-track"><div class="meter-fill plain" style="width:' + Math.min(100, usedPool) + '%"></div></div>' +
+          '<div class="detail-pool-meta mono">' +
+            '<span>' + esc(lang === 'zh' ? '主号 · 不限额' : 'Owner · no limit') + '</span>' +
+            (cdOwner ? '<span class="detail-pool-reset">' + esc(lang === 'zh' ? cdOwner + ' 后重置' : 'resets ' + cdOwner) + '</span>' : '') +
+          '</div>' +
+        '</div>';
+      }
       const relPct = Number(poolObj.quotaUsedPct) || 0;
       const isZeroQ = quotaPct === 0 && !q.isAutoQuota;
       const barPct = isZeroQ ? (usedPool > 0 ? 100 : 0) : Math.min(100, relPct);
@@ -456,8 +474,8 @@ async function loadMemberDetail(memberId, opts) {
 
     const shareWinItem = (lbl, winObj, usedUsd) => {
       const w = winObj || {};
-      const st = isSubMode ? 'ok' : (w.quotaStatus || 'ok');
-      const barPct = Math.min(100, isSubMode ? (Number(w.sharePct) || 0) : (Number(w.quotaUsedPct) || 0));
+      const st = q.immune ? 'plain' : isSubMode ? 'ok' : (w.quotaStatus || 'ok');
+      const barPct = Math.min(100, (isSubMode || (q.immune && !isPoolMode)) ? (Number(w.sharePct) || 0) : q.immune ? (Number(w.poolUsedPct) || 0) : (Number(w.quotaUsedPct) || 0));
       const rightTxt = isPoolMode
         ? '<strong style="color:var(--ink)">' + (w.poolUsedPct || 0) + '%</strong> <span style="color:var(--muted)">/ ' + quotaPct + '% · ' + fmtUsd(usedUsd) + '</span>'
         : isSubMode
@@ -889,8 +907,16 @@ function renderMemberRows(d) {
     if (p.status === 'warn') return 'warn';
     return 'ok';
   };
-  const renderSubPoolBar = (famLabel, poolObj) => {
+  const renderSubPoolBar = (famLabel, poolObj, immune) => {
     if (!poolObj || !poolObj.available) return '';
+    if (immune) {
+      // The owner: the amount only, no colour and no verdict.
+      const used = Number(poolObj.memberPoolPct) || 0;
+      return '<div class="meter-pool-row">' +
+        '<div class="meter-pool-top"><span class="meter-fam">' + esc(famLabel) + '</span><span class="meter-val-wrap"><span class="meter-val mono ' + (used <= 0 ? 'zero' : 'plain') + '">' + used + '%</span></span></div>' +
+        '<div class="meter-track is-compact"><div class="meter-fill plain" style="width:' + Math.min(100, used) + '%"></div></div>' +
+      '</div>';
+    }
     if (poolObj.status === 'pending') {
       return '<div class="meter-pool-row">' +
         '<div class="meter-pool-top"><span class="meter-fam">' + esc(famLabel) + '</span><span class="meter-val zero">' + esc(lang === 'zh' ? '待核对' : 'Pending') + '</span></div>' +
@@ -917,15 +943,20 @@ function renderMemberRows(d) {
   };
 
   tbody.innerHTML = sorted.map((m) => {
-    const rawQStatus = m.quotaStatus || 'ok';
+    // The owner is immune: usage is shown, but without a limit, a colour or an "over" mark.
+    const immune = Boolean(m.quotaImmune);
+    const rawQStatus = immune ? 'ok' : (m.quotaStatus || 'ok');
     const qPct = m.quotaPct ?? 100;
-    const isZeroQuota = qPct === 0 && !m.isAutoQuota;
+    const isZeroQuota = qPct === 0 && !m.isAutoQuota && !immune;
     const qStatus = isLowSample && !isPoolMode && !isSubMode && !isZeroQuota ? 'ok' : rawQStatus;
+    const immuneCapTxt = lang === 'zh' ? '主号 · 不限额' : 'Owner · no limit';
     const qUsed = Number(m.quotaUsedPct) || 0;
     const pUsed = Number(m.poolUsedPct) || 0;
     const overDiff = Math.round(Math.max(0, pUsed - qPct) * 10) / 10;
     const overMultiple = qPct > 0 ? Math.round((pUsed / qPct) * 10) / 10 : 0;
-    const barW = isZeroQuota
+    const barW = immune
+      ? Math.min(100, (isPoolMode || isSubMode) ? pUsed : (m.usedUsd > 0 ? m.sharePct : 0))
+      : isZeroQuota
       ? (qStatus === 'over' ? 100 : 0)
       : memberCount <= 1 && !isPoolMode && !isSubMode
         ? (m.usedUsd > 0 ? 100 : 0)
@@ -955,7 +986,9 @@ function renderMemberRows(d) {
             : 'Used ' + pUsed + '% of pool vs ' + qPct + '% limit (+' + overDiff + '%)')
         : '';
     let statusTag = '';
-    if (hasDualPools) {
+    if (immune) {
+      statusTag = '';
+    } else if (hasDualPools) {
       const gSt = poolStateOf(gPool);
       const cSt = poolStateOf(tpPool);
       const overFams = [];
@@ -1095,6 +1128,17 @@ function renderMemberRows(d) {
       }
     }
 
+    if (immune) {
+      const usedLbl = isSubMode
+        ? (lang === 'zh' ? '估算 ' : 'Est. ') + pUsed + '%'
+        : isPoolMode
+          ? (lang === 'zh' ? '已用 ' : 'Used ') + pUsed + '%'
+          : (m.usedUsd > 0 ? (lang === 'zh' ? '占 ' : 'Share ') + fmtPct(m.sharePct, m.usedUsd) : '0%');
+      meterLeft = '<span class="meter-pct mono">' + esc(usedLbl) + '</span>';
+      meterRight = '<span class="meter-cap mono">' + esc(immuneCapTxt) + '</span>';
+      meterTip = lang === 'zh' ? '主号不受份额限制：用量照常显示，但不标记超额，也不会被锁定' : 'The owner is not held to a share: usage is shown, never marked over or locked';
+    }
+
     const topMod = m.topModels && m.topModels[0];
     const primaryModel = topMod
       ? esc(topMod.model) +
@@ -1195,10 +1239,10 @@ function renderMemberRows(d) {
       : '';
 
     const meterBoxInner = hasDualPools
-      ? '<div class="meter-pool-head"><span>' + esc(lang === 'zh' ? '周池' : 'Weekly') + '</span><span class="mono">' + esc((lang === 'zh' ? '限额 ' : 'Limit ') + qPct + '%' + quotaSuffix) + '</span></div>' +
-        '<div class="meter-pools">' + renderSubPoolBar('Gemini', gPool) + renderSubPoolBar('Claude', tpPool) + '</div>'
+      ? '<div class="meter-pool-head"><span>' + esc(lang === 'zh' ? '周池' : 'Weekly') + '</span><span class="mono">' + esc(immune ? immuneCapTxt : (lang === 'zh' ? '限额 ' : 'Limit ') + qPct + '%' + quotaSuffix) + '</span></div>' +
+        '<div class="meter-pools">' + renderSubPoolBar('Gemini', gPool, immune) + renderSubPoolBar('Claude', tpPool, immune) + '</div>'
       : '<div class="meter-top">' + meterLeft + meterRight + '</div>' +
-        (qStatus === 'pending' ? '' : '<div class="meter-track"><div class="meter-fill ' + esc(qStatus) + '" style="width:' + barW + '%"></div></div>');
+        (qStatus === 'pending' ? '' : '<div class="meter-track"><div class="meter-fill ' + esc(immune ? 'plain' : qStatus) + '" style="width:' + barW + '%"></div></div>');
 
     const shareCellTip = lang === 'zh'
       ? '在当前窗口所有已上报成员中的占比，不代表共享池消耗'
@@ -1255,7 +1299,8 @@ function buildQuotaTipHtml(memberId) {
   const isSubMode = s.quotaMode === 'subscription';
   const isPoolMode = s.quotaMode === 'pool';
   const qPct = m.quotaPct ?? 100;
-  const isZeroQuota = qPct === 0 && !m.isAutoQuota;
+  const immune = Boolean(m.quotaImmune);
+  const isZeroQuota = qPct === 0 && !m.isAutoQuota && !immune;
   const qUsed = Number(m.quotaUsedPct) || 0;
   const pUsed = Number(m.poolUsedPct) || 0;
   const quotaSuffix = m.isAutoQuota
@@ -1273,7 +1318,9 @@ function buildQuotaTipHtml(memberId) {
     : isPoolMode
       ? (lang === 'zh' ? '共享池额度明细' : 'Shared Pool Details')
       : (lang === 'zh' ? '家庭份额明细' : 'Family Share Details');
-  const capPillTxt = (lang === 'zh' ? '限额 ' : 'Limit ') + qPct + '%' + quotaSuffix;
+  const capPillTxt = immune
+    ? (lang === 'zh' ? '主号 · 不限额' : 'Owner · no limit')
+    : (lang === 'zh' ? '限额 ' : 'Limit ') + qPct + '%' + quotaSuffix;
 
   const renderTipPool = (name, poolObj) => {
     if (!poolObj || !poolObj.available) return '';
@@ -1315,7 +1362,19 @@ function buildQuotaTipHtml(memberId) {
   };
 
   let bodyHtml = '';
-  if (isZeroQuota) {
+  if (immune) {
+    const parts = [];
+    if (gPool) parts.push('Gemini ' + (Number(gPool.memberPoolPct) || 0) + '%');
+    if (tpPool) parts.push('Claude ' + (Number(tpPool.memberPoolPct) || 0) + '%');
+    const usedTxt = parts.length
+      ? (lang === 'zh' ? '本轮占周池：' : 'Of the weekly pools: ') + parts.join(lang === 'zh' ? '，' : ', ') + (lang === 'zh' ? '。' : '. ')
+      : (isPoolMode || isSubMode)
+        ? (lang === 'zh' ? '已消耗总池 ' + pUsed + '%。' : 'Used ' + pUsed + '% of the pool. ')
+        : (lang === 'zh' ? '占全组 ' + (m.sharePct || 0) + '%。' : (m.sharePct || 0) + '% of group usage. ');
+    bodyHtml = '<div class="qtip-summary">' + esc(usedTxt + (lang === 'zh'
+      ? '主号不受份额限制，用量只作展示，不标记超额，也不会被锁定。'
+      : 'The owner is not held to a share: shown for reference, never marked over or locked.')) + '</div>';
+  } else if (isZeroQuota) {
     bodyHtml = '<div class="qtip-summary">' + esc(
       m.quotaStatus === 'over'
         ? (lang === 'zh'
@@ -1630,7 +1689,8 @@ function renderBoard(d) {
       { key: 'gemini', fam: 'Gemini' },
       { key: 'thirdParty', fam: 'Claude' },
     ].map(({ key, fam }) => {
-      const pools = membersList.map((m) => m.subscriptionUsage?.[key]).filter((p) => p && p.available);
+      // The owner is not judged against a share, so it is left out of these counts.
+      const pools = membersList.filter((m) => !m.quotaImmune).map((m) => m.subscriptionUsage?.[key]).filter((p) => p && p.available);
       if (pools.length === 0) return '';
       const pOver = pools.filter((p) => p.status === 'over').length;
       const pFull = pools.filter((p) => p.status !== 'over' && Number(p.quotaUsedPct) >= 100).length;

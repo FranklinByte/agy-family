@@ -337,3 +337,91 @@ test('every board instance tells clients about the newest build, even a freshly 
   const fresh = async () => new Response('{"name":"agy-family","version":"1.0.7"}', { status: 200 });
   assert.deepEqual(await sharedClientBuilds({ db: db2, repo: REPO, fetchFn: fresh, now: t0, wait: true }), { stable: '1.0.7', canary: '1.0.7' });
 });
+
+test('the owner can tell who has seen a notice, who has not, and who chose "do not show again"', async () => {
+  const { req, clock } = makeApp();
+  const newMember = async (body) => (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body })).json());
+  const owner = await newMember({ name: 'Owner', role: 'manager' });
+  const alice = await newMember({ name: 'Alice' });
+  const bob = await newMember({ name: 'Bob' });
+  const carol = await newMember({ name: 'Carol' });
+  const PAGE = { 'X-Requested-With': 'agy-family' };
+  const post = (path, body, headers = PAGE) => req(path, { method: 'POST', headers, body });
+  const notice = (await (await req('/api/admin/notices', { method: 'POST', headers: ADMIN, body: { title: '请换新版' } })).json()).notice;
+  const stateOf = async () => (await (await req('/api/admin/notices', { headers: ADMIN })).json());
+  const row = async () => (await stateOf()).notices.find((n) => n.id === notice.id);
+
+  // Nobody has opened it yet. The owner writes the notices and is not part of the audience.
+  let state = await stateOf();
+  assert.equal(state.memberCount, 3);
+  assert.deepEqual(state.audience.map((m) => m.name), ['Alice', 'Bob', 'Carol']);
+  assert.deepEqual((await row()).unseen.map((m) => m.name), ['Alice', 'Bob', 'Carol']);
+
+  // Must come from the page; a visitor who has not said who they are is not recorded.
+  assert.equal((await post('/api/notices/seen', { ids: [notice.id] }, {})).status, 403);
+  assert.deepEqual(await (await post('/api/notices/seen', { ids: [notice.id] })).json(), { ok: true, stored: false, seen: [] });
+  assert.deepEqual(await (await post('/api/notices/seen', { ids: [notice.id], me: 'mem_nobody' })).json(), { ok: true, stored: false, seen: [] });
+  assert.deepEqual((await row()).seenBy, []);
+
+  // Alice picked her name on the public board and had the notice on screen, twice.
+  const firstSeen = clock.now;
+  assert.deepEqual(await (await post('/api/notices/seen', { ids: [notice.id, 'ntc_ffffffffffff', 7], me: alice.member.id })).json(), {
+    ok: true,
+    stored: true,
+    seen: [notice.id],
+  });
+  clock.now += 5 * 60_000;
+  await post('/api/notices/seen', { ids: [notice.id], me: alice.member.id });
+  let n = await row();
+  assert.deepEqual(n.seenBy, [{ memberId: alice.member.id, name: 'Alice', at: firstSeen, lastAt: clock.now, views: 2 }]);
+  assert.deepEqual(n.unseen.map((m) => m.name), ['Bob', 'Carol']);
+  assert.deepEqual(n.ackedBy, []);
+
+  // Bob chose "do not show again": that also counts as seen. The owner's own views are not listed.
+  await post('/api/notices/ack', { ids: [notice.id], me: bob.member.id });
+  await post('/api/notices/seen', { ids: [notice.id], me: owner.member.id });
+  n = await row();
+  assert.deepEqual(n.seenBy.map((v) => v.name), ['Alice', 'Bob']);
+  assert.deepEqual(n.ackedBy.map((a) => a.name), ['Bob']);
+  assert.deepEqual(n.unseen.map((m) => m.name), ['Carol']);
+
+  // "Remind everyone again" starts the count over; removing a member removes their records.
+  await req(`/api/admin/notices/${notice.id}`, { method: 'PATCH', headers: ADMIN, body: { remindAgain: true } });
+  n = await row();
+  assert.deepEqual([n.seenBy, n.ackedBy, n.unseen.length], [[], [], 3]);
+  await post('/api/notices/seen', { ids: [notice.id], me: carol.member.id });
+  assert.equal((await req(`/api/admin/members/${carol.member.id}`, { method: 'DELETE', headers: ADMIN })).status, 200);
+  n = await row();
+  assert.deepEqual([n.seenBy, n.unseen.map((m) => m.name)], [[], ['Alice', 'Bob']]);
+});
+
+test('the owner is immune to quota verdicts: usage is shown, never "over"', async () => {
+  const { req } = makeApp();
+  const newMember = async (body) => (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body })).json());
+  const owner = await newMember({ name: 'Owner', role: 'manager', quotaPct: 0 });
+  const alice = await newMember({ name: 'Alice', quotaPct: 0 });
+  const bucket = (model) => ({ hourMs: Date.UTC(2026, 11, 13, 11, 0, 0), source: 'cli', model, inputTokens: 900_000, outputTokens: 200_000, cacheReadTokens: 0, steps: 4 });
+  for (const [m, dev] of [[owner, 'dev_owner_0001'], [alice, 'dev_alice_0001']]) {
+    const res = await req('/api/sync', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${m.token}` },
+      body: { deviceId: dev, client: { kind: 'cli', version: '1.0.6' }, buckets: [bucket('Claude Opus 5.5')] },
+    });
+    assert.equal(res.status, 200);
+  }
+  const board = await (await req('/api/board')).json();
+  const ownerRow = board.members.find((m) => m.name === 'Owner');
+  const aliceRow = board.members.find((m) => m.name === 'Alice');
+  assert.ok(ownerRow.usedUsd > 0, 'the owner usage is still shown');
+  assert.equal(ownerRow.quotaImmune, true);
+  assert.equal(ownerRow.quotaStatus, 'ok');
+  assert.equal(ownerRow.capStatus, 'ok');
+  // An ordinary member on a 0% share with usage is still flagged.
+  assert.equal(aliceRow.quotaImmune, false);
+  assert.equal(aliceRow.quotaStatus, 'over');
+  assert.equal(board.summary.overQuotaCount, 1);
+
+  const detail = await (await req(`/api/board/member/${owner.member.id}`)).json();
+  assert.equal(detail.quota.immune, true);
+  for (const win of ['period', 'today', 'weekly', 'cycle']) assert.equal(detail.quota[win].quotaStatus, 'ok');
+});

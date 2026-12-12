@@ -1959,6 +1959,7 @@ export const STYLES_BASE = `  :root {
   }
   .meter-fill { height: 100%; border-radius: var(--r-pill); transition: width 0.2s ease; }
   .meter-fill.ok { background: var(--good); }
+  .meter-fill.plain { background: var(--muted); opacity: 0.55; }
   .meter-fill.warn { background: var(--warn); }
   .meter-fill.over { background: var(--danger); }
   .meter-pool-head {
@@ -2002,6 +2003,7 @@ export const STYLES_BASE = `  :root {
     white-space: nowrap;
   }
   .meter-val.ok { color: var(--good); }
+  .meter-val.plain { color: var(--ink); }
   .meter-val.warn { color: var(--warn); }
   .meter-val.over { color: var(--danger); }
   .meter-val.zero { color: var(--muted); font-weight: 500; }

@@ -16,7 +16,10 @@ import { makeStepMetadata } from './fixtures/usage.mjs';
 
 function profile(t) {
   const home = mkdtempSync(join(tmpdir(), 'agf-coverage-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  // Windows keeps a just-closed SQLite file locked for a moment: retry, and never fail a test over a temp folder.
+  t.after(() => {
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  });
   mkdirSync(clientConfigDir(home), { recursive: true });
   return home;
 }
@@ -39,7 +42,8 @@ test('two members: an offline final turn within the interval is recovered, count
     headers: { 'X-Admin-Key': 'test', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
   const board = async () => (await fetchBoard(origin + '/api/board')).json();
   const alice = await admin('members', 'POST', { name: 'Alice', role: 'manager', quotaPct: 20 });
-  const bob = await admin('members', 'POST', { name: 'Bob' });
+  // Family branch: the owner (Alice, manager) is immune to quota verdicts, so Bob is the one on a tight share.
+  const bob = await admin('members', 'POST', { name: 'Bob', quotaPct: 5 });
   await admin('settings', 'PATCH', { webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test', webhookType: 'feishu' });
   const quota = (fraction) => ({ observedAt: clock, buckets: {
     'gemini-weekly': { remainingFraction: fraction, resetTime: new Date(weeklyReset).toISOString() },
@@ -125,9 +129,9 @@ test('two members: an offline final turn within the interval is recovered, count
   assert.deepEqual(posted, [[1], [2]]);
   assert.equal(attempts, 3);
   assert.deepEqual([done.summary.totalTokens, done.summary.totalSteps, b.steps], [8000, 3, 2]);
-  assert.deepEqual([a.poolUsedPct, a.quotaStatus, b.poolUsedPct], [21, 'over', 7]);
+  assert.deepEqual([a.poolUsedPct, a.quotaStatus, a.quotaImmune, b.poolUsedPct, b.quotaStatus], [21, 'ok', true, 7, 'over']);
   assert.ok(b.recentDevices[0].usageThroughAt >= window.observedAt);
-  assert.equal((await alerts()).length, 1, 'the last device triggers an alert for the idle manager');
+  assert.equal((await alerts()).length, 1, 'the last device triggers the alert that was held back, for the member over their share');
   await drain();
   assert.equal(attempts, 3);
   assert.equal((await alerts()).length, 1);
