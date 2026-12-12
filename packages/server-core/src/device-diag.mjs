@@ -53,7 +53,8 @@ export const UPSERT_DEVICE_DIAG_SQL = `INSERT INTO device_diagnostics (member_id
 function cleanText(value, max) {
   // Printable characters only, after the privacy filter (a second pass on top of the device's own); this text
   // is shown to the admin, never interpreted.
-  return scrubDiagnosticText(String(value || '').replace(/[^\x20-\x7E一-鿿…\n]/g, ''), { max });
+  // Keeps ASCII, CJK ideographs and CJK / full-width punctuation (（）：，。 etc.).
+  return scrubDiagnosticText(String(value || '').replace(/[^\x20-\x7E\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF…\n]/g, ''), { max });
 }
 
 const STAGES = new Set(['hook-pre', 'hook-stop', 'statusline', 'sync', 'update', 'launcher', 'notice', 'cli', 'report']);

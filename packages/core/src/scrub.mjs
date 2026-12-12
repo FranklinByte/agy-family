@@ -103,6 +103,8 @@ export function scrubDiagnosticText(text, { home = '', max = MAX_DEFAULT } = {})
     .split(/([ \t\n]+)/)
     .map((part) => {
       if (!part || /^[ \t\n]+$/.test(part)) return part;
+      // Already filtered (the board filters what the device filtered): leave placeholders as they are.
+      if (/<(?:path|email|redacted|url|invite)>/.test(part)) return part;
       const [, lead, core, trail] = EDGE_PUNCT_RE.exec(part) || [null, '', part, ''];
       if (!core) return part;
       if (/^[a-z][a-z0-9+.-]*:\/\//i.test(core)) return lead + scrubUrl(core) + trail;

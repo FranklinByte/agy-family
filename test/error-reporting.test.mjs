@@ -66,6 +66,17 @@ test('privacy filter: no e-mails, tokens, user names, project paths or invite li
   assert.equal(s("TypeError: Cannot read properties of undefined (reading 'lock')"), "TypeError: Cannot read properties of undefined (reading 'lock')");
   assert.equal(s('x'.repeat(500), { max: 50 }).length, 50);
 
+  // Filtering twice (device, then board) changes nothing.
+  for (const raw of [
+    "open 'C:\\Users\\Alex\\Documents\\x.txt' for a@b.com",
+    'at f (/Users/alice/work/app.js:3:1) token agf_1234567890abcdef',
+    'fetch https://board.example.com/api/sync?key=1 join agyfam://join?d=xyz',
+    '诊断（测试）：open ~/.config/agy-family/client.json',
+  ]) {
+    const once = s(raw);
+    assert.equal(scrubDiagnosticText(once), once, raw);
+  }
+
   // The board does not know the device's home directory and still removes the common layouts.
   assert.equal(scrubDiagnosticText('open /Users/dave/.gemini/x and C:\\Users\\Eve\\proj'), 'open ~/.gemini/x and ~/<path>');
 });
@@ -116,6 +127,8 @@ test('error log: deduplicated, bounded, filtered, and carried by the self-check'
   const diag = collectClientDiag({ home, hookEnabled: true });
   assert.ok(diag.errs.length >= 1 && diag.errs.length <= 6);
   assert.deepEqual(Object.keys(diag.errs[0]).sort().filter((k) => !['code', 'st'].includes(k)), ['at', 'msg', 'n', 'stage']);
+  const cjk = sanitizeDeviceDiag({ ...diag, errs: [{ at: 1, stage: 'sync', msg: "诊断（测试）：open '~/<path>' for <email>" }] });
+  assert.equal(cjk.errs[0].msg, "诊断（测试）：open '~/<path>' for <email>", 'Chinese punctuation and placeholders survive the board');
   const onBoard = sanitizeDeviceDiag({ ...diag, errs: [...diag.errs, { at: 1, stage: 'sync', msg: 'leak alice@example.com C:\\Users\\Alice\\work\\x' }, { stage: 'evil', msg: 'x', at: 1 }] });
   assert.ok(onBoard.errs.every((e) => !/alice@|Alice/.test(e.msg)));
   assert.ok(!onBoard.errs.some((e) => e.stage === 'evil'));

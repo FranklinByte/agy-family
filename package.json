@@ -1,6 +1,6 @@
 {
   "name": "agy-family",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Zero-privacy-leak transparent usage dashboard, /family slash command, and fair-use budget guardrail for Google One / Antigravity family groups.",
   "license": "MIT",
   "type": "module",
