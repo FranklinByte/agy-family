@@ -1,0 +1,753 @@
+// Privacy-preserving Google Family account verification & non-family usage exclusion engine.
+//
+// Design guarantees:
+// 1. Plaintext email addresses NEVER leave the client or appear on public board endpoints;
+//    only normalized lowercase SHA-256 hex digests (`expectedEmailHash` / `activeEmailHash`) are compared.
+// 2. Reads local active account email strictly read-only (zero OS Keychain prompts, zero network calls).
+// 3. When a member switches to a non-family Google account (`activeEmailHash !== expectedEmailHash`),
+//    deltas accrued during that session are recorded in local `excluded` offsets and omitted from sync,
+//    so even switching accounts mid-hour never pollutes family group usage or share percentages.
+
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { estimateUsageUsd } from './pricing.mjs';
+import { loadSqliteAsync } from './quiet-sqlite-warning.mjs';
+import { decodeCredentialJson, readAntigravitySystemCredentialSecret } from './system-credential.mjs';
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const EMAIL_BASIC_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const LEDGER_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
+const ACTIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const SYSTEM_CRED_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export function normalizeEmail(rawEmail) {
+  const s = String(rawEmail || '').trim().toLowerCase();
+  if (!s || !EMAIL_BASIC_RE.test(s)) return '';
+  return s;
+}
+
+export function isSha256Hex(val) {
+  return SHA256_HEX_RE.test(String(val || '').trim());
+}
+
+export function normalizeSha256Hex(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return SHA256_HEX_RE.test(s) ? s : '';
+}
+
+export function hashEmailSha256(rawEmail) {
+  const clean = normalizeEmail(rawEmail);
+  if (!clean) return null;
+  return createHash('sha256').update(clean).digest('hex');
+}
+
+export function maskEmailHint(rawEmail) {
+  const clean = normalizeEmail(rawEmail);
+  if (!clean) return '';
+  const at = clean.indexOf('@');
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  if (local.length <= 1) return `***@${domain}`;
+  if (local.length === 2) return `${local[0]}***@${domain}`;
+  return `${local.slice(0, 2)}***@${domain}`;
+}
+
+function decodeJwtEmailUnsafe(jwt) {
+  if (typeof jwt !== 'string' || !jwt.includes('.')) return '';
+  const parts = jwt.trim().split('.');
+  if (parts.length < 2 || !parts[1]) return '';
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return normalizeEmail(claims?.email || '');
+  } catch {
+    return '';
+  }
+}
+
+export function extractEmailFromHookPayload(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const candidate =
+    payload.email ||
+    payload.user_email ||
+    payload.userEmail ||
+    payload.account?.email ||
+    payload.user?.email ||
+    '';
+  return normalizeEmail(candidate);
+}
+
+export function writeActiveAccountCache(
+  emailHash,
+  { home = homedir(), slot = 'any', source = 'detected', now = Date.now() } = {},
+) {
+  const cleanHash = normalizeSha256Hex(emailHash);
+  if (!cleanHash) return false;
+  const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
+  try {
+    let existing = {};
+    if (existsSync(cacheFile)) {
+      try {
+        existing = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
+      } catch {
+        existing = {};
+      }
+    }
+    const entry = { emailHash: cleanHash, source: String(source || 'detected').slice(0, 24), observedAt: now };
+    const next = {
+      ...existing,
+      emailHash: cleanHash,
+      source: entry.source,
+      observedAt: now,
+      ...(slot === 'desktop' || slot === 'cli' ? { [slot]: entry } : {}),
+    };
+    mkdirSync(dirname(cacheFile), { recursive: true });
+    writeFileSync(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    try {
+      chmodSync(cacheFile, 0o600);
+    } catch {
+      // Ignore chmod errors on non-POSIX filesystems.
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readActiveAccountCache(home, now) {
+  try {
+    const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
+    if (!existsSync(cacheFile)) return { any: '', desktop: '', cli: '', systemCred: null };
+    const cached = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
+    const fresh = (entry) =>
+      entry &&
+      normalizeSha256Hex(entry.emailHash) &&
+      now - Number(entry.observedAt || 0) <= ACTIVE_CACHE_TTL_MS
+        ? normalizeSha256Hex(entry.emailHash)
+        : '';
+    const sysRaw = cached.systemCred && typeof cached.systemCred === 'object' ? cached.systemCred : null;
+    const systemCred =
+      sysRaw && Number.isFinite(Number(sysRaw.observedAt))
+        ? {
+            emailHash: normalizeSha256Hex(sysRaw.emailHash || ''),
+            scopeFp: String(sysRaw.scopeFp || ''),
+            observedAt: Number(sysRaw.observedAt),
+          }
+        : null;
+    return {
+      any: fresh(cached),
+      desktop: fresh(cached.desktop),
+      cli: fresh(cached.cli),
+      systemCred,
+    };
+  } catch {
+    return { any: '', desktop: '', cli: '', systemCred: null };
+  }
+}
+
+function writeSystemCredentialAccountCache(emailHash, { home = homedir(), scopeFp = '', now = Date.now() } = {}) {
+  const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
+  try {
+    let existing = {};
+    if (existsSync(cacheFile)) {
+      try {
+        existing = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
+      } catch {
+        existing = {};
+      }
+    }
+    const cleanHash = normalizeSha256Hex(emailHash);
+    const next = {
+      ...existing,
+      systemCred: {
+        emailHash: cleanHash,
+        scopeFp: String(scopeFp || ''),
+        observedAt: now,
+      },
+    };
+    mkdirSync(dirname(cacheFile), { recursive: true });
+    writeFileSync(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    try {
+      chmodSync(cacheFile, 0o600);
+    } catch {
+      // Ignore chmod errors on non-POSIX filesystems.
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function fingerprintCredentialUserScope({ home = homedir(), platform = process.platform, env = process.env } = {}) {
+  if (platform !== 'win32') return '';
+  const useEnvDirs = home === homedir() || env !== process.env;
+  const appData = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
+  const candidates = [
+    join(appData, 'Antigravity', 'credential-user-scope'),
+    join(appData, 'antigravity', 'credential-user-scope'),
+  ];
+  for (const fp of candidates) {
+    try {
+      if (!existsSync(fp)) continue;
+      const st = statSync(fp);
+      return `${Math.round(st.mtimeMs || 0)}:${Number(st.size) || 0}`;
+    } catch {
+      // Ignore inaccessible scope marker.
+    }
+  }
+  return '';
+}
+
+export function extractEmailFromSystemCredentialSecret(secret) {
+  const parsed = decodeCredentialJson(secret);
+  if (!parsed || typeof parsed !== 'object') return '';
+  const token = parsed.token && typeof parsed.token === 'object' ? parsed.token : parsed;
+  return (
+    normalizeEmail(parsed.id_token_email || parsed.email || parsed.account?.email || token.email || token.id_token_email || '') ||
+    decodeJwtEmailUnsafe(parsed.id_token || parsed.idToken || token.id_token || token.idToken || '')
+  );
+}
+
+function readEmailHashFromSystemCredential({
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+  now = Date.now(),
+  cachedSystemCred = null,
+  freshSystemCredential = false,
+  execFileSyncFn = undefined,
+} = {}) {
+  const scopeFp = fingerprintCredentialUserScope({ home, platform, env });
+  if (
+    !freshSystemCredential &&
+    cachedSystemCred &&
+    cachedSystemCred.scopeFp === scopeFp &&
+    now - cachedSystemCred.observedAt >= 0 &&
+    now - cachedSystemCred.observedAt <= SYSTEM_CRED_CACHE_TTL_MS
+  ) {
+    return cachedSystemCred.emailHash || '';
+  }
+  const secret = readAntigravitySystemCredentialSecret({
+    platform,
+    env,
+    ...(typeof execFileSyncFn === 'function' ? { execFileSyncFn } : {}),
+  });
+  const email = secret ? extractEmailFromSystemCredentialSecret(secret) : '';
+  const emailHash = email ? hashEmailSha256(email) || '' : '';
+  writeSystemCredentialAccountCache(emailHash, { home, scopeFp, now });
+  return emailHash;
+}
+
+export function defaultDesktopAppStoragePaths({
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+} = {}) {
+  const useEnvDirs = home === homedir() || env !== process.env;
+  if (platform === 'darwin') {
+    return [join(home, 'Library', 'Application Support', 'Antigravity', 'app_storage.json')];
+  }
+  if (platform === 'win32') {
+    const appData = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
+    const localAppData = (useEnvDirs && env.LOCALAPPDATA) || join(home, 'AppData', 'Local');
+    return [
+      join(appData, 'Antigravity', 'app_storage.json'),
+      join(localAppData, 'Antigravity', 'app_storage.json'),
+    ];
+  }
+  const xdg = (useEnvDirs && env.XDG_CONFIG_HOME) || join(home, '.config');
+  return [join(xdg, 'Antigravity', 'app_storage.json')];
+}
+
+export function defaultIdeStateDbPaths({ home = homedir(), platform = process.platform, env = process.env } = {}) {
+  const useEnvDirs = home === homedir() || env !== process.env;
+  if (platform === 'darwin') {
+    return [join(home, 'Library', 'Application Support', 'Antigravity', 'User', 'globalStorage', 'state.vscdb')];
+  }
+  if (platform === 'win32') {
+    const appData = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
+    return [join(appData, 'Antigravity', 'User', 'globalStorage', 'state.vscdb')];
+  }
+  const xdg = (useEnvDirs && env.XDG_CONFIG_HOME) || join(home, '.config');
+  return [join(xdg, 'Antigravity', 'User', 'globalStorage', 'state.vscdb')];
+}
+
+function safeMtimeMs(filePath) {
+  try {
+    return statSync(filePath).mtimeMs || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readEmailFromDesktopAppStorage(filePath) {
+  if (!filePath || !existsSync(filePath)) return { email: '', mtimeMs: 0 };
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return { email: '', mtimeMs: 0 };
+    const email = normalizeEmail(
+      parsed['agy.onboarding.lastLoginUsername'] ||
+        parsed['agy.auth.email'] ||
+        parsed.email ||
+        parsed.userEmail ||
+        parsed.account?.email ||
+        '',
+    );
+    return { email, mtimeMs: email ? safeMtimeMs(filePath) : 0 };
+  } catch {
+    return { email: '', mtimeMs: 0 };
+  }
+}
+
+const NON_OAUTH_HOSTED_AUTH_TYPES = new Set([
+  'gemini-api-key',
+  'agent-platform',
+  'vertex-ai',
+  'api-key',
+]);
+
+export function readEmailFromOAuthTokenFile(tokPath) {
+  if (!tokPath || !existsSync(tokPath)) return { email: '', mtimeMs: 0 };
+  try {
+    let raw = readFileSync(tokPath, 'utf8').trim();
+    if (raw.startsWith('go-keyring-base64:')) {
+      raw = Buffer.from(raw.slice('go-keyring-base64:'.length), 'base64').toString('utf8').trim();
+    } else if (raw.startsWith('go-keyring-encoded:')) {
+      const hex = raw.slice('go-keyring-encoded:'.length);
+      if (/^(?:[\da-f]{2})+$/i.test(hex)) {
+        raw = Buffer.from(hex, 'hex').toString('utf8').trim();
+      }
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { email: '', mtimeMs: 0 };
+    const email =
+      normalizeEmail(parsed.id_token_email || parsed.email || parsed.token?.email || '') ||
+      decodeJwtEmailUnsafe(parsed.id_token || parsed.token?.id_token || '');
+    return { email, mtimeMs: email ? safeMtimeMs(tokPath) : 0 };
+  } catch {
+    return { email: '', mtimeMs: 0 };
+  }
+}
+
+export function readEmailFromCliTokenFile(home) {
+  const candidates = [
+    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    join(home, '.gemini', 'jetski-standalone-oauth-token'),
+  ];
+  let best = { email: '', mtimeMs: 0 };
+  for (const tokPath of candidates) {
+    const res = readEmailFromOAuthTokenFile(tokPath);
+    if (res.email && res.mtimeMs >= best.mtimeMs) {
+      best = res;
+    }
+  }
+  return best;
+}
+
+/**
+ * Inspects a hosted frontend's app-data directory (`dirname(conversationsDir)`) strictly read-only
+ * to determine whether its conversations use non-subscription API keys or a locally verifiable
+ * Google OAuth token (e.g. T3 Code per-instance `antigravity-oauth-token`/`acp_token.json`,
+ * Orca file-storage slot copies, or standalone ACP profiles). Never invokes OS Keychain prompts.
+ */
+export function inspectHostedRootAuth(conversationsDir) {
+  if (!conversationsDir) return { kind: 'unverified', authType: '', emailHash: null };
+  const appDataDir = dirname(conversationsDir);
+  let authType = '';
+  const settingsPath = join(appDataDir, 'settings.json');
+  if (existsSync(settingsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf8'));
+      const rawType = String(parsed?.auth?.type || '').trim().toLowerCase();
+      if (rawType) {
+        authType = rawType;
+        if (NON_OAUTH_HOSTED_AUTH_TYPES.has(rawType)) {
+          return { kind: 'non-oauth', authType: rawType, emailHash: null };
+        }
+      }
+    } catch {
+      // Ignore malformed settings.json and continue checking token files.
+    }
+  }
+
+  let best = { email: '', mtimeMs: 0 };
+  for (const filename of ['antigravity-oauth-token', 'acp_token.json']) {
+    const res = readEmailFromOAuthTokenFile(join(appDataDir, filename));
+    if (res.email && res.mtimeMs >= best.mtimeMs) {
+      best = res;
+    }
+  }
+  if (best.email) {
+    const emailHash = hashEmailSha256(best.email) || null;
+    if (emailHash) {
+      return { kind: 'oauth', authType: authType || 'oauth', emailHash };
+    }
+  }
+  return { kind: 'unverified', authType, emailHash: null };
+}
+
+async function readEmailFromIdeStateDb(dbPath, sqlJsModule = null) {
+  if (!dbPath || !existsSync(dbPath)) return '';
+  try {
+    const { DatabaseSync } = await loadSqliteAsync();
+    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1500 });
+    try {
+      const row = db.prepare("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'").get();
+      if (row?.value) {
+        const parsed = JSON.parse(String(row.value));
+        const email = normalizeEmail(parsed?.email || parsed?.account?.email || '');
+        if (email) return email;
+      }
+    } finally {
+      try {
+        db.close();
+      } catch {}
+    }
+  } catch {
+    // Fall through to optional sql.js reader if running inside an Electron extension host or TCC-restricted shell.
+  }
+
+  if (sqlJsModule && typeof sqlJsModule.Database === 'function') {
+    let db;
+    try {
+      const bytes = readFileSync(dbPath);
+      db = new sqlJsModule.Database(bytes);
+      const res = db.exec("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'");
+      const val = res?.[0]?.values?.[0]?.[0];
+      if (val) {
+        const parsed = JSON.parse(String(val));
+        return normalizeEmail(parsed?.email || parsed?.account?.email || '');
+      }
+    } catch {
+      return '';
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+  return '';
+}
+
+export async function detectLocalActiveAccountHash({
+  home = homedir(),
+  clientKind = 'cli',
+  expectedEmailHash = '',
+  hintEmail = '',
+  hintEmailHash = '',
+  ideStateDbPath = '',
+  sqlJsModule = null,
+  platform = process.platform,
+  env = process.env,
+  now = Date.now(),
+  readSystemCredential = undefined,
+  freshSystemCredential = false,
+  execFileSyncFn = undefined,
+} = {}) {
+  const cleanExpected = normalizeSha256Hex(expectedEmailHash);
+  const explicitHint = normalizeSha256Hex(hintEmailHash) || hashEmailSha256(hintEmail) || '';
+
+  let ideHash = '';
+  let ideSource = '';
+  let ideMtimeMs = 0;
+
+  // 1. Antigravity 2.0 Desktop App (`app_storage.json` -> `agy.onboarding.lastLoginUsername`) — directly readable by unified CLI!
+  for (const appStoragePath of defaultDesktopAppStoragePaths({ home, platform, env })) {
+    const res = readEmailFromDesktopAppStorage(appStoragePath);
+    const h = hashEmailSha256(res.email) || '';
+    if (h) {
+      ideHash = h;
+      ideSource = 'desktop-app-storage';
+      ideMtimeMs = res.mtimeMs;
+      break;
+    }
+  }
+
+  // 2. Fallback for Antigravity 1.x VS Code fork (`state.vscdb`)
+  if (!ideHash && ideStateDbPath) {
+    ideHash = hashEmailSha256(await readEmailFromIdeStateDb(ideStateDbPath, sqlJsModule)) || '';
+    if (ideHash) {
+      ideSource = 'ide-state';
+      ideMtimeMs = safeMtimeMs(ideStateDbPath);
+    }
+  }
+  if (!ideHash) {
+    for (const candidate of defaultIdeStateDbPaths({ home, platform, env })) {
+      ideHash = hashEmailSha256(await readEmailFromIdeStateDb(candidate, sqlJsModule)) || '';
+      if (ideHash) {
+        ideSource = 'ide-state';
+        ideMtimeMs = safeMtimeMs(candidate);
+        break;
+      }
+    }
+  }
+
+  const cliInfo = readEmailFromCliTokenFile(home);
+  let cliHash = hashEmailSha256(cliInfo.email) || '';
+  let cliSource = cliHash ? 'cli-token' : '';
+  const cliMtimeMs = cliInfo.mtimeMs;
+  const cached = readActiveAccountCache(home, now);
+
+  // Windows agy CLI (1.5+) stores its OAuth credential in Windows Credential Manager (`gemini:antigravity`)
+  // instead of `~/.gemini/*oauth-token`. Fall back strictly to the live OS credential (never the saved
+  // family vault) when no CLI token file exists, cached by hash + `credential-user-scope` fingerprint.
+  const shouldReadSystemCred =
+    !explicitHint &&
+    !cliHash &&
+    (readSystemCredential === true ||
+      (readSystemCredential !== false &&
+        platform === 'win32' &&
+        (typeof execFileSyncFn === 'function' || home === homedir())));
+  if (shouldReadSystemCred) {
+    const sysHash = readEmailHashFromSystemCredential({
+      home,
+      platform,
+      env,
+      now,
+      cachedSystemCred: cached.systemCred,
+      freshSystemCredential,
+      execFileSyncFn,
+    });
+    if (sysHash) {
+      cliHash = sysHash;
+      cliSource = platform === 'win32' ? 'windows-credential' : 'system-credential';
+    }
+  }
+
+  const resolvedDesktop = ideHash || cached.desktop || explicitHint || cliHash || cached.any || null;
+  const resolvedCli = explicitHint || cliHash || cached.cli || ideHash || cached.any || null;
+
+  let primaryHash = null;
+  let primarySource = 'none';
+  if (explicitHint) {
+    primaryHash = explicitHint;
+    primarySource = 'hint';
+  } else if (clientKind === 'extension') {
+    if (ideHash) {
+      primaryHash = ideHash;
+      primarySource = ideSource;
+    } else if (cached.desktop) {
+      primaryHash = cached.desktop;
+      primarySource = 'ide-cache';
+    } else if (cliHash) {
+      primaryHash = cliHash;
+      primarySource = cliSource || 'cli-token';
+    } else if (cached.any) {
+      primaryHash = cached.any;
+      primarySource = 'hook-cache';
+    }
+  } else if (cliHash && ideHash) {
+    // Unified CLI covers BOTH Desktop IDE and agy CLI:
+    // If either surface is logged into the bound family email, report verified as primary
+    // (while bySource still excludes the non-family surface's buckets independently!).
+    if (cleanExpected && ideHash === cleanExpected && cliHash !== cleanExpected) {
+      primaryHash = ideHash;
+      primarySource = ideSource;
+    } else if (cleanExpected && cliHash === cleanExpected && ideHash !== cleanExpected) {
+      primaryHash = cliHash;
+      primarySource = cliSource || 'cli-token';
+    } else if (ideMtimeMs > cliMtimeMs) {
+      primaryHash = ideHash;
+      primarySource = ideSource;
+    } else {
+      primaryHash = cliHash;
+      primarySource = cliSource || 'cli-token';
+    }
+  } else if (cliHash) {
+    primaryHash = cliHash;
+    primarySource = cliSource || 'cli-token';
+  } else if (ideHash) {
+    primaryHash = ideHash;
+    primarySource = ideSource;
+  } else if (cached.desktop || cached.cli || cached.any) {
+    primaryHash = cached.cli || cached.desktop || cached.any;
+    primarySource = 'hook-cache';
+  }
+
+  return {
+    emailHash: primaryHash,
+    source: primarySource,
+    bySource: {
+      desktop: resolvedDesktop,
+      cli: resolvedCli,
+    },
+  };
+}
+
+function makeRawSnap(b) {
+  return {
+    in: Math.max(0, Math.round(Number(b.inputTokens) || 0)),
+    out: Math.max(0, Math.round(Number(b.outputTokens) || 0)),
+    cache: Math.max(0, Math.round(Number(b.cacheReadTokens) || 0)),
+    think: Math.max(0, Math.round(Number(b.thinkingTokens) || 0)),
+    steps: Math.max(0, Math.round(Number(b.steps) || 0)),
+  };
+}
+
+function parseFingerprintSnap(fp) {
+  if (typeof fp !== 'string' || !fp) return { in: 0, out: 0, cache: 0, think: 0, steps: 0 };
+  const parts = fp.split(':');
+  return {
+    in: Math.max(0, Math.round(Number(parts[0]) || 0)),
+    out: Math.max(0, Math.round(Number(parts[1]) || 0)),
+    cache: Math.max(0, Math.round(Number(parts[2]) || 0)),
+    think: Math.max(0, Math.round(Number(parts[3]) || 0)),
+    steps: Math.max(0, Math.round(Number(parts[4]) || 0)),
+  };
+}
+
+function pruneMapByHour(obj, minHourMs) {
+  const out = {};
+  if (!obj || typeof obj !== 'object') return out;
+  for (const [k, v] of Object.entries(obj)) {
+    const hourMs = Number(String(k).split('|')[0]);
+    if (Number.isFinite(hourMs) && hourMs >= minHourMs && v && typeof v === 'object') {
+      out[k] = {
+        in: Math.max(0, Number(v.in) || 0),
+        out: Math.max(0, Number(v.out) || 0),
+        cache: Math.max(0, Number(v.cache) || 0),
+        think: Math.max(0, Number(v.think) || 0),
+        steps: Math.max(0, Number(v.steps) || 0),
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * Filters aggregated hourly buckets against the member's bound Google Family email SHA-256 hash.
+ * - `unbound` (no `expectedEmailHash`): passes all buckets through untouched.
+ * - `mismatch` (`activeEmailHash` present and != `expectedEmailHash`): accumulates any token/step growth
+ *   since the last verified snapshot into persistent `excluded` offsets, and omits non-family buckets
+ *   so non-family account usage is never uploaded.
+ * - `verified` (`activeEmailHash === expectedEmailHash`): subtracts accumulated `excluded` offsets per bucket
+ *   and updates `lastRaw` watermarks, so switching away and switching back within the same hour preserves
+ *   exact family-only attribution.
+ */
+export function applyAccountAttributionFilter(
+  rawBuckets = [],
+  {
+    expectedEmailHash = '',
+    activeEmailHash = '',
+    activeBySource = null,
+    syncedHashes = null,
+    ledger = null,
+    now = Date.now(),
+  } = {},
+) {
+  const expected = normalizeSha256Hex(expectedEmailHash);
+  const primaryActive = normalizeSha256Hex(activeEmailHash);
+
+  if (!expected) {
+    return {
+      buckets: rawBuckets || [],
+      accountStatus: 'unbound',
+      pausedByMismatch: false,
+      hasMismatchSource: false,
+      nextLedger: ledger || null,
+    };
+  }
+
+  const minHourMs = now - LEDGER_RETENTION_MS;
+  const validPrev =
+    ledger &&
+    typeof ledger === 'object' &&
+    normalizeSha256Hex(ledger.expectedEmailHash) === expected &&
+    Boolean(ledger.initialized);
+
+  const nextLastRaw = validPrev ? pruneMapByHour(ledger.lastRaw, minHourMs) : {};
+  const nextExcluded = validPrev ? pruneMapByHour(ledger.excluded, minHourMs) : {};
+  const prevSynced = syncedHashes && typeof syncedHashes === 'object' ? syncedHashes : {};
+
+  let hasMismatchSource = Boolean(primaryActive && primaryActive !== expected);
+  const adjusted = [];
+
+  for (const b of rawBuckets || []) {
+    const key = `${b.hourMs}|${b.source}|${b.model}`;
+    const cur = makeRawSnap(b);
+    const sourceActive = normalizeSha256Hex(
+      activeBySource && typeof activeBySource === 'object' && b.source in activeBySource
+        ? activeBySource[b.source]
+        : primaryActive,
+    );
+
+    if (sourceActive && sourceActive !== expected) {
+      hasMismatchSource = true;
+      if (!validPrev) {
+        const syncedSnap = parseFingerprintSnap(prevSynced[key]);
+        nextExcluded[key] = {
+          in: Math.max(0, cur.in - syncedSnap.in),
+          out: Math.max(0, cur.out - syncedSnap.out),
+          cache: Math.max(0, cur.cache - syncedSnap.cache),
+          think: Math.max(0, cur.think - syncedSnap.think),
+          steps: Math.max(0, cur.steps - syncedSnap.steps),
+        };
+      } else {
+        const prev = nextLastRaw[key] || parseFingerprintSnap(prevSynced[key]);
+        const ex = nextExcluded[key] || { in: 0, out: 0, cache: 0, think: 0, steps: 0 };
+        nextExcluded[key] = {
+          in: ex.in + Math.max(0, cur.in - prev.in),
+          out: ex.out + Math.max(0, cur.out - prev.out),
+          cache: ex.cache + Math.max(0, cur.cache - prev.cache),
+          think: ex.think + Math.max(0, cur.think - prev.think),
+          steps: ex.steps + Math.max(0, cur.steps - prev.steps),
+        };
+      }
+      nextLastRaw[key] = cur;
+      continue;
+    }
+
+    nextLastRaw[key] = cur;
+    const ex = nextExcluded[key] || { in: 0, out: 0, cache: 0, think: 0, steps: 0 };
+    const inputTokens = Math.max(0, cur.in - ex.in);
+    const outputTokens = Math.max(0, cur.out - ex.out);
+    const cacheReadTokens = Math.max(0, cur.cache - ex.cache);
+    const thinkingTokens = Math.max(0, cur.think - ex.think);
+    const steps = Math.max(0, cur.steps - ex.steps);
+
+    if (inputTokens + outputTokens + cacheReadTokens === 0 && steps === 0) continue;
+
+    adjusted.push({
+      hourMs: b.hourMs,
+      source: b.source,
+      model: b.model,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      thinkingTokens,
+      steps: Math.max(1, steps),
+      estUsd: estimateUsageUsd({
+        model: b.model,
+        input: inputTokens,
+        output: outputTokens,
+        cacheRead: cacheReadTokens,
+      }),
+    });
+  }
+
+  let accountStatus = 'unknown';
+  let pausedByMismatch = false;
+  if (primaryActive) {
+    if (primaryActive === expected) {
+      accountStatus = 'verified';
+    } else {
+      accountStatus = 'mismatch';
+      pausedByMismatch = true;
+    }
+  }
+
+  return {
+    buckets: adjusted,
+    accountStatus,
+    pausedByMismatch,
+    hasMismatchSource,
+    nextLedger: {
+      expectedEmailHash: expected,
+      initialized: true,
+      lastRaw: nextLastRaw,
+      excluded: nextExcluded,
+      updatedAt: now,
+    },
+  };
+}

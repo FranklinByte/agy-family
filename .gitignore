@@ -1,0 +1,8 @@
+node_modules/
+.DS_Store
+.env
+data/
+*.db
+*.db-shm
+*.db-wal
+packages/worker/.wrangler/

@@ -1,0 +1,10 @@
+{
+  "name": "agy-family",
+  "version": "0.7.4",
+  "type": "module",
+  "description": "Zero-privacy-leak CLI reporter and self-hosted server launcher for Antigravity family groups.",
+  "bin": {
+    "agy-family": "./bin/agy-family.mjs"
+  },
+  "license": "MIT"
+}

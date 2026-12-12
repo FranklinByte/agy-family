@@ -1,0 +1,62 @@
+{
+  "name": "agy-family",
+  "version": "0.7.4",
+  "description": "Zero-privacy-leak transparent usage dashboard, /family slash command, and fair-use budget guardrail for Google One / Antigravity family groups.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "agy-family": "packages/cli/bin/agy-family.mjs"
+  },
+  "files": [
+    "packages/core/src/",
+    "packages/cli/bin/",
+    "packages/cli/src/",
+    "packages/server-core/src/",
+    "packages/server-node/src/",
+    "packages/worker/src/",
+    "packages/worker/migrations/",
+    "skills/",
+    "wrangler.jsonc",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "author": "xy-tuoren",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xy-tuoren/agy-family.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xy-tuoren/agy-family/issues"
+  },
+  "homepage": "https://github.com/xy-tuoren/agy-family#readme",
+  "keywords": [
+    "antigravity",
+    "google-one",
+    "family-group",
+    "ai-usage",
+    "quota",
+    "cli",
+    "fair-use"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "serve": "node packages/server-node/src/server.mjs",
+    "cli": "node packages/cli/bin/agy-family.mjs",
+    "deploy": "npx wrangler d1 migrations apply DB --remote && npx wrangler deploy",
+    "deploy:cf": "bash scripts/cf-deploy.sh"
+  },
+  "cloudflare": {
+    "bindings": {
+      "AGY_FAMILY_ADMIN_KEY": {
+        "description": "Strong secret password for unlocking the Family Group Manager Console (家庭组管理后台). Generate with `openssl rand -hex 16` or any long random passphrase."
+      },
+      "DB": {
+        "description": "Cloudflare D1 SQLite database storing anonymized hourly usage buckets, fair-use rules, and shared AI Credits snapshots."
+      }
+    }
+  }
+}

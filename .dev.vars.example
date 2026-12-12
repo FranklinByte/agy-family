@@ -1,0 +1,3 @@
+# Prompted automatically during "Deploy to Cloudflare" setup and used by `wrangler dev`.
+# Set a strong random secret for unlocking the Family Manager Console (Admin Drawer).
+AGY_FAMILY_ADMIN_KEY=

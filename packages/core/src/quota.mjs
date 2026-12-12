@@ -1,0 +1,1254 @@
+// Standalone, zero-secret, zero-external-tool subscription quota capture & master sync for agy-family.
+// Captures official Antigravity CLI `statusLine` JSON payloads (plan_tier + 5h/weekly remaining_fraction & reset_time)
+// into `~/.config/agy-family/quota-cache.json`, chaining cleanly with any existing user statusLine command.
+// NEVER reads, stores, or transmits Google OAuth tokens or client secrets.
+
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  defaultDesktopAppStoragePaths,
+  extractEmailFromSystemCredentialSecret,
+  hashEmailSha256,
+  maskEmailHint,
+  normalizeEmail,
+  normalizeSha256Hex,
+  readEmailFromCliTokenFile,
+} from './account.mjs';
+import { normalizeBaseUrl } from './invite.mjs';
+import { readAntigravitySystemCredentialSecret, resolvePowerShellBinary } from './system-credential.mjs';
+
+export { resolvePowerShellBinary };
+
+const EPOCH_SENTINEL_MS = 86_400_000;
+const RESET_TOLERANCE_MS = 5_000;
+const EARLY_RESET_GRACE_MS = 5 * 60 * 1000;
+const MAX_CACHE_AGE_MS = 6 * 60 * 60 * 1000;
+export const DEFAULT_QUOTA_PROBE_MIN_AGE_MS = 15 * 60 * 1000;
+export const DEFAULT_QUOTA_PROBE_BACKOFF_MS = 10 * 60 * 1000;
+
+export function hashAgyBarAccountKey(rawEmail) {
+  const clean = normalizeEmail(rawEmail);
+  if (!clean) return '';
+  return createHash('sha1').update(clean).digest('hex').slice(0, 12);
+}
+
+function normalizeAgyBarKey(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return /^[a-f0-9]{12}$/.test(s) ? s : '';
+}
+
+function readAgyBarQuotaSlot({ home = homedir(), agyBarKey = '', now = Date.now() } = {}) {
+  const cleanKey = normalizeAgyBarKey(agyBarKey);
+  if (!cleanKey) return null;
+  const agyBarDir = join(home, '.gemini', 'config', 'agy-bar');
+  const qc = readJsonSafe(join(agyBarDir, 'quota-cache.json'));
+  const accounts = qc?.accounts && typeof qc.accounts === 'object' ? qc.accounts : null;
+  if (!accounts) return null;
+
+  let qEntry = accounts[cleanKey] && typeof accounts[cleanKey] === 'object' ? accounts[cleanKey] : null;
+  let planTier = '';
+  let accountLabel = '';
+
+  const idx = readJsonSafe(join(agyBarDir, 'accounts', 'index.json'));
+  const idxList = Array.isArray(idx?.accounts)
+    ? idx.accounts
+    : idx?.accounts && typeof idx.accounts === 'object'
+      ? Object.values(idx.accounts)
+      : [];
+  const meta = idxList.find(
+    (a) =>
+      a &&
+      typeof a === 'object' &&
+      (normalizeAgyBarKey(a.emailHash) === cleanKey || normalizeAgyBarKey(a.quotaKey) === cleanKey),
+  );
+  if (meta) {
+    planTier = normalizePlanTier(meta.tier || '');
+    accountLabel = String(meta.maskedEmail || '').trim().slice(0, 80);
+    if (!qEntry) {
+      const altKey = normalizeAgyBarKey(meta.quotaKey || meta.emailHash || '');
+      if (altKey && accounts[altKey] && typeof accounts[altKey] === 'object') {
+        qEntry = accounts[altKey];
+      }
+    }
+  }
+  if (!qEntry || !qEntry.buckets || typeof qEntry.buckets !== 'object') return null;
+
+  const obs = Number(qEntry.updatedAt || qEntry.observedAt) || 0;
+  if (!obs || now - obs > MAX_CACHE_AGE_MS) return null;
+  return {
+    observedAt: obs,
+    updatedAt: obs,
+    planTier,
+    accountLabel,
+    source: 'agy-bar-cache',
+    buckets: qEntry.buckets,
+  };
+}
+
+export function normalizePlanTier(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const up = s.toUpperCase();
+  if (up === 'ULTRA' || up.includes('ULTRA')) return 'Google AI Ultra';
+  if (up === 'PRO' || up.includes('PRO')) return 'Google AI Pro';
+  if (up === 'FREE') return 'Free';
+  return s.slice(0, 40);
+}
+
+export function masterConfigPath(home = homedir()) {
+  return join(home, '.config', 'agy-family', 'master.json');
+}
+
+export function localQuotaCachePath(home = homedir()) {
+  return join(home, '.config', 'agy-family', 'quota-cache.json');
+}
+
+export function statusLineChainPath(home = homedir()) {
+  return join(home, '.config', 'agy-family', 'statusline-chain.json');
+}
+
+export function agyCliSettingsPath(home = homedir()) {
+  return join(home, '.gemini', 'antigravity-cli', 'settings.json');
+}
+
+function readJsonSafe(filePath) {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonAtomic(filePath, data, mode = 0o600) {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (dir.endsWith(`${join('.config', 'agy-family')}`)) {
+    try {
+      chmodSync(dir, 0o700);
+    } catch {}
+  }
+  const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode });
+  try {
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {}
+    throw err;
+  }
+  try {
+    chmodSync(filePath, mode);
+  } catch {
+    // Ignore on non-POSIX filesystems.
+  }
+}
+
+export function readMasterConfig({ home = homedir() } = {}) {
+  const raw = readJsonSafe(masterConfigPath(home));
+  return raw && typeof raw === 'object' ? raw : null;
+}
+
+export function writeMasterConfig(data, { home = homedir() } = {}) {
+  const fp = masterConfigPath(home);
+  writeJsonAtomic(fp, data, 0o600);
+  return fp;
+}
+
+export function removeMasterConfig({ home = homedir() } = {}) {
+  const fp = masterConfigPath(home);
+  const hadCfg = existsSync(fp);
+  if (hadCfg) rmSync(fp, { force: true });
+  const qFp = localQuotaCachePath(home);
+  if (existsSync(qFp)) rmSync(qFp, { force: true });
+  return hadCfg;
+}
+
+export function readLocalQuotaCache({ home = homedir() } = {}) {
+  const raw = readJsonSafe(localQuotaCachePath(home));
+  return raw && typeof raw === 'object' ? raw : null;
+}
+
+export function writeLocalQuotaCache(cacheObj, { home = homedir() } = {}) {
+  const fp = localQuotaCachePath(home);
+  writeJsonAtomic(fp, cacheObj, 0o600);
+  return fp;
+}
+
+export function readLocalActiveEmailHint({
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+  readSystemCredential = undefined,
+  execFileSyncFn = undefined,
+} = {}) {
+  const cliTok = readEmailFromCliTokenFile(home);
+  if (cliTok.email) {
+    return {
+      email: cliTok.email,
+      emailHash: hashEmailSha256(cliTok.email),
+      maskedEmail: maskEmailHint(cliTok.email),
+      source: 'cli-token',
+    };
+  }
+
+  // Fallback: Antigravity 2.0 Desktop app_storage.json
+  for (const fp of defaultDesktopAppStoragePaths({ home, platform, env })) {
+    const parsed = readJsonSafe(fp);
+    const email = normalizeEmail(
+      parsed?.['agy.onboarding.lastLoginUsername'] || parsed?.['agy.auth.email'] || parsed?.email || '',
+    );
+    if (email) {
+      return { email, emailHash: hashEmailSha256(email), maskedEmail: maskEmailHint(email), source: 'desktop-app-storage' };
+    }
+  }
+
+  // Fallback on Windows: agy CLI (1.5+) stores its OAuth credential in Windows Credential Manager (`gemini:antigravity`).
+  const shouldReadSystemCred =
+    readSystemCredential === true ||
+    (readSystemCredential !== false &&
+      platform === 'win32' &&
+      (typeof execFileSyncFn === 'function' || home === homedir()));
+  if (shouldReadSystemCred) {
+    const secret = readAntigravitySystemCredentialSecret({
+      platform,
+      env,
+      ...(typeof execFileSyncFn === 'function' ? { execFileSyncFn } : {}),
+    });
+    const email = secret ? extractEmailFromSystemCredentialSecret(secret) : '';
+    if (email) {
+      return {
+        email,
+        emailHash: hashEmailSha256(email),
+        maskedEmail: maskEmailHint(email),
+        source: platform === 'win32' ? 'windows-credential' : 'system-credential',
+      };
+    }
+  }
+  return null;
+}
+
+function normalizeBucketEntry(raw, observedAt) {
+  if (!raw || typeof raw !== 'object' || raw.disabled === true) return null;
+  const f = Number(raw.remaining_fraction ?? raw.remainingFraction ?? raw.remaining);
+  if (!Number.isFinite(f) || f < 0) return null;
+  const clamped = Math.round(Math.max(0, Math.min(1, f > 1 && f <= 100 ? f / 100 : f)) * 10_000) / 10_000;
+  const rawReset = raw.reset_ts ?? raw.resetAt ?? raw.reset_time ?? raw.resetTime ?? null;
+  let resetTime = null;
+  let resetTs = null;
+  if (rawReset !== null && rawReset !== undefined && rawReset !== '') {
+    const ms = typeof rawReset === 'number' ? rawReset : Date.parse(String(rawReset));
+    if (Number.isFinite(ms) && ms > EPOCH_SENTINEL_MS) {
+      resetTs = Math.round(ms);
+      resetTime = new Date(resetTs).toISOString();
+    }
+  }
+  return {
+    remainingFraction: clamped,
+    ...(resetTime ? { resetTime } : {}),
+    ...(resetTs ? { resetTs } : {}),
+    observedAt: Number(raw.observedAt) || observedAt,
+  };
+}
+
+function pickFresherQuotaBucket(incoming, cached, now) {
+  if (!incoming) return cached || null;
+  if (!cached) return incoming;
+  if (now - (Number(cached.observedAt) || 0) > MAX_CACHE_AGE_MS) return incoming;
+  const inTs = incoming.resetTs || null;
+  const caTs = cached.resetTs || null;
+  if (inTs && caTs) {
+    if (caTs > inTs + RESET_TOLERANCE_MS) return cached;
+    if (inTs > caTs + RESET_TOLERANCE_MS) return incoming;
+    return cached.remainingFraction < incoming.remainingFraction - 1e-6 ? cached : incoming;
+  }
+  if (!inTs && caTs && caTs > now && incoming.remainingFraction >= 0.999 && cached.remainingFraction < 0.999) {
+    // Allow genuine early resets (incoming >5 min newer than cached) while still blocking short propagation races.
+    const cachedObs = Number(cached.observedAt) || 0;
+    const incomingObs = Number(incoming.observedAt) || now;
+    if (incomingObs - cachedObs <= EARLY_RESET_GRACE_MS) {
+      return cached;
+    }
+  }
+  return incoming;
+}
+
+function normalizeBucketsForOutput(rawBuckets, observedAt) {
+  if (!rawBuckets || typeof rawBuckets !== 'object') return null;
+  const out = {};
+  for (const key of ['gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly']) {
+    const b = normalizeBucketEntry(rawBuckets[key], observedAt);
+    if (b) {
+      out[key] = {
+        remainingFraction: b.remainingFraction,
+        ...(b.resetTime ? { resetTime: b.resetTime } : {}),
+      };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Passively ingest Antigravity CLI's official `statusLine` JSON payload into `~/.config/agy-family/quota-cache.json`.
+ * Never stores plaintext email — stores only SHA-256 hash + masked hint + numeric quota fractions & reset timestamps.
+ */
+export function ingestStatusLineQuotaPayload(payload, { home = homedir(), now = Date.now(), source = '' } = {}) {
+  if (!payload || typeof payload !== 'object' || !payload.quota || typeof payload.quota !== 'object') {
+    return { captured: false, matchedMaster: false, quota: null };
+  }
+
+  const rawEmail = normalizeEmail(payload.email || payload.account?.email || payload.user_email || '');
+  const emailHash = rawEmail ? hashEmailSha256(rawEmail) : normalizeSha256Hex(payload.emailHash || '');
+  const maskedEmail = rawEmail ? maskEmailHint(rawEmail) : String(payload.maskedEmail || '').trim().slice(0, 80);
+  const agyBarKey = rawEmail ? hashAgyBarAccountKey(rawEmail) : normalizeAgyBarKey(payload.agyBarKey || '');
+  const accountKey = emailHash || 'default';
+  const planTier = normalizePlanTier(payload.plan_tier || payload.planTier || payload.tier || '');
+
+  const existing = readLocalQuotaCache({ home }) || { version: 1, accounts: {} };
+  const accounts = existing.accounts && typeof existing.accounts === 'object' ? { ...existing.accounts } : {};
+  const prevSlot = accounts[accountKey] && typeof accounts[accountKey] === 'object' ? accounts[accountKey] : {};
+  const prevBuckets = prevSlot.buckets && typeof prevSlot.buckets === 'object' ? prevSlot.buckets : {};
+
+  const mergedBuckets = {};
+  for (const key of ['gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly']) {
+    const inc = normalizeBucketEntry(payload.quota[key], now);
+    const prev = normalizeBucketEntry(prevBuckets[key], prevSlot.updatedAt || now);
+    const winner = pickFresherQuotaBucket(inc, prev, now);
+    if (winner) mergedBuckets[key] = winner;
+  }
+
+  if (Object.keys(mergedBuckets).length === 0) {
+    return { captured: false, matchedMaster: false, quota: null };
+  }
+
+  const nextSlot = {
+    emailHash,
+    ...(agyBarKey || prevSlot.agyBarKey ? { agyBarKey: agyBarKey || prevSlot.agyBarKey } : {}),
+    accountLabel: maskedEmail || prevSlot.accountLabel || '',
+    planTier: planTier || prevSlot.planTier || '',
+    source: String(source || 'agy-family-statusline').slice(0, 24) || 'agy-family-statusline',
+    observedAt: now,
+    updatedAt: now,
+    buckets: mergedBuckets,
+  };
+  accounts[accountKey] = nextSlot;
+
+  writeLocalQuotaCache(
+    {
+      version: 1,
+      lastAccountKey: accountKey,
+      updatedAt: now,
+      accounts,
+    },
+    { home },
+  );
+
+  const mCfg = readMasterConfig({ home });
+  const mHash = normalizeSha256Hex(mCfg?.emailHash || '');
+  const matchedMaster = Boolean(mCfg && (!mHash || (emailHash && emailHash === mHash)));
+
+  const quotaOut = {
+    emailHash: nextSlot.emailHash || '',
+    planTier: nextSlot.planTier,
+    accountLabel: nextSlot.accountLabel || (matchedMaster && mCfg?.maskedEmail) || '',
+    source: nextSlot.source,
+    isMasterExplicit: matchedMaster,
+    observedAt: now,
+    buckets: normalizeBucketsForOutput(mergedBuckets, now),
+  };
+
+  return { captured: true, matchedMaster, emailHash, quota: quotaOut };
+}
+
+export function extractLocalSubscriptionQuota({
+  home = homedir(),
+  masterConfig = undefined,
+  expectedEmailHash = '',
+  now = Date.now(),
+} = {}) {
+  const mCfg = masterConfig !== undefined ? masterConfig : readMasterConfig({ home });
+  const rawCache = readLocalQuotaCache({ home });
+  const cache = rawCache && typeof rawCache === 'object' ? rawCache : null;
+
+  const pickSlot = (key) => {
+    if (!key || !cache?.accounts || typeof cache.accounts !== 'object') return null;
+    const slot = cache.accounts[key];
+    return slot && typeof slot === 'object' ? slot : null;
+  };
+
+  let slot = null;
+  let isMasterExplicit = false;
+
+  const mHash = normalizeSha256Hex(mCfg?.emailHash || '');
+  const cleanExpected = normalizeSha256Hex(expectedEmailHash);
+  // Only allow master.json to satisfy this board when either no expectedEmailHash is set
+  // or master.json's bound account matches expectedEmailHash. Prevents leaking master quota/email
+  // to an unrelated third-party board!
+  const masterAppliesToBoard = Boolean(mCfg && (!cleanExpected || !mHash || mHash === cleanExpected));
+  const masterAgyBarKey = normalizeAgyBarKey(
+    (masterAppliesToBoard ? mCfg?.agyBarKey || (mCfg?.emailAddress ? hashAgyBarAccountKey(mCfg.emailAddress) : '') : '') || '',
+  );
+
+  // Priority 1: Explicitly bound Master Account (when applicable to this board)
+  if (masterAppliesToBoard && cache) {
+    slot = (mHash && pickSlot(mHash)) || (!mHash && pickSlot(cache.lastAccountKey)) || (!mHash && pickSlot('default')) || null;
+    if (slot) isMasterExplicit = true;
+  }
+
+  // Priority 2: Expected family member emailHash
+  if (!slot && cleanExpected && cache) {
+    slot = pickSlot(cleanExpected);
+  }
+
+  // Priority 3: Unbound single-account fallback (legacy flat cache or lastAccountKey when no email hash bound)
+  if (!slot && !cleanExpected && !mHash && cache) {
+    if (cache.buckets && typeof cache.buckets === 'object') {
+      slot = cache;
+    } else {
+      slot = pickSlot(cache.lastAccountKey) || pickSlot('default');
+    }
+  }
+
+  if (!slot) {
+    // Even if agy-family's own quota-cache has no entry yet, check agy-bar's zero-secret read-only
+    // multi-account cache when masterConfig carries a verified agyBarKey / emailAddress.
+    const agyBarOnly = masterAgyBarKey ? readAgyBarQuotaSlot({ home, agyBarKey: masterAgyBarKey, now }) : null;
+    if (!agyBarOnly) return null;
+    slot = agyBarOnly;
+    if (masterAppliesToBoard) isMasterExplicit = true;
+  } else {
+    // If agy-bar has a strictly newer quota refresh for the exact same bound account (e.g. user ran
+    // `agy-bar account refresh` while switched to a personal account), merge per-bucket via pickFresherQuotaBucket.
+    const slotAgyBarKey = normalizeAgyBarKey(slot.agyBarKey || masterAgyBarKey || '');
+    if (slotAgyBarKey) {
+      const agyBarSlot = readAgyBarQuotaSlot({ home, agyBarKey: slotAgyBarKey, now });
+      const slotObs = Number(slot.observedAt || slot.updatedAt) || 0;
+      if (agyBarSlot && agyBarSlot.observedAt > slotObs) {
+        const merged = {};
+        for (const key of ['gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly']) {
+          const inc = normalizeBucketEntry(agyBarSlot.buckets?.[key], agyBarSlot.observedAt);
+          const prev = normalizeBucketEntry(slot.buckets?.[key], slotObs || now);
+          const winner = pickFresherQuotaBucket(inc, prev, now);
+          if (winner) merged[key] = winner;
+        }
+        slot = {
+          ...slot,
+          ...agyBarSlot,
+          buckets: Object.keys(merged).length > 0 ? merged : agyBarSlot.buckets,
+          emailHash: slot.emailHash || (isMasterExplicit ? mHash : '') || cleanExpected || '',
+          planTier: agyBarSlot.planTier || slot.planTier || '',
+          accountLabel: agyBarSlot.accountLabel || slot.accountLabel || '',
+        };
+      }
+    }
+  }
+  const obs = Number(slot.observedAt || slot.updatedAt) || now;
+  const buckets = normalizeBucketsForOutput(slot.buckets, obs);
+  if (!buckets) return null;
+
+  return {
+    emailHash: normalizeSha256Hex(slot.emailHash || (isMasterExplicit ? mHash : '') || cleanExpected || ''),
+    planTier: normalizePlanTier(slot.planTier || slot.tier || (isMasterExplicit ? mCfg?.planTier : '') || ''),
+    accountLabel: String(slot.accountLabel || (isMasterExplicit ? mCfg?.maskedEmail : '') || ''),
+    source: String(slot.source || 'agy-family-statusline'),
+    isMasterExplicit,
+    observedAt: obs,
+    buckets,
+  };
+}
+
+function shQuote(val) {
+  return `'${String(val).replaceAll("'", "'\\''")}'`;
+}
+
+export function buildWindowsNodeInvocation(executable, argsTail) {
+  const exe = String(executable || '').trim();
+  if (!exe || /["\r\n&|<>^%]/.test(exe)) {
+    throw new Error('Invalid Node.js executable path for Windows command.');
+  }
+  return /\s/.test(exe) ? `call "${exe}" ${argsTail}` : `${exe} ${argsTail}`;
+}
+
+export function buildStatusLineTapCommand(executable, cliPath, platform = process.platform) {
+  if (platform === 'win32') {
+    const encoded = Buffer.from(pathToFileURL(cliPath).href).toString('base64');
+    return buildWindowsNodeInvocation(
+      executable,
+      `-e "process.argv.push('hook-run','statusline');import(Buffer.from('${encoded}','base64').toString())"`,
+    );
+  }
+  return `${shQuote(executable)} ${shQuote(cliPath)} hook-run statusline`;
+}
+
+export function isManagedStatusLineCommand(cmd) {
+  const s = String(cmd || '');
+  return s.includes('agy-family') && s.includes('statusline');
+}
+
+export function installStatusLineTap({
+  executable = process.execPath,
+  cliPath,
+  home = homedir(),
+  platform = process.platform,
+} = {}) {
+  const settingsFile = agyCliSettingsPath(home);
+  const chainFile = statusLineChainPath(home);
+  const existingSettings = readJsonSafe(settingsFile) || {};
+  const existingSl = existingSettings.statusLine && typeof existingSettings.statusLine === 'object' ? existingSettings.statusLine : null;
+
+  let chainedCommand = '';
+  if (existingSl && typeof existingSl.command === 'string' && existingSl.command.trim() && !isManagedStatusLineCommand(existingSl.command)) {
+    chainedCommand = existingSl.command.trim();
+    writeJsonAtomic(
+      chainFile,
+      {
+        command: chainedCommand,
+        enabled: existingSl.enabled !== false,
+        type: existingSl.type || 'command',
+        savedAt: Date.now(),
+      },
+      0o600,
+    );
+  } else {
+    const savedChain = readJsonSafe(chainFile);
+    if (savedChain?.command) chainedCommand = String(savedChain.command);
+  }
+
+  const tapCommand = buildStatusLineTapCommand(executable, cliPath, platform);
+  const nextSettings = {
+    ...existingSettings,
+    statusLine: {
+      type: 'command',
+      command: tapCommand,
+      enabled: true,
+    },
+  };
+  writeJsonAtomic(settingsFile, nextSettings, 0o600);
+
+  return {
+    settingsFile,
+    tapCommand,
+    chained: Boolean(chainedCommand),
+    chainedCommand,
+  };
+}
+
+export function uninstallStatusLineTap({ home = homedir() } = {}) {
+  const settingsFile = agyCliSettingsPath(home);
+  const chainFile = statusLineChainPath(home);
+  const settings = readJsonSafe(settingsFile);
+  const chain = readJsonSafe(chainFile);
+  let restored = false;
+
+  if (settings && typeof settings === 'object') {
+    const curCmd = settings.statusLine?.command || '';
+    if (isManagedStatusLineCommand(curCmd)) {
+      const next = { ...settings };
+      if (chain?.command) {
+        next.statusLine = {
+          type: chain.type || 'command',
+          command: chain.command,
+          enabled: chain.enabled !== false,
+        };
+      } else {
+        delete next.statusLine;
+      }
+      writeJsonAtomic(settingsFile, next, 0o600);
+      restored = true;
+    }
+  }
+  if (existsSync(chainFile)) rmSync(chainFile, { force: true });
+  return { restored, hadChained: Boolean(chain?.command) };
+}
+
+export function inspectStatusLineTap({ home = homedir() } = {}) {
+  const settings = readJsonSafe(agyCliSettingsPath(home));
+  const chain = readJsonSafe(statusLineChainPath(home));
+  const cmd = settings?.statusLine?.command || '';
+  return {
+    installed: isManagedStatusLineCommand(cmd),
+    enabled: Boolean(settings?.statusLine?.enabled !== false && isManagedStatusLineCommand(cmd)),
+    chained: Boolean(chain?.command),
+  };
+}
+
+export function formatCompactStatusLineOutput(quota) {
+  if (!quota || !quota.buckets) return '';
+  const tier = (quota.planTier || '').replace(/^Google AI\s+/i, '').trim() || 'AGY';
+  const g5 = quota.buckets['gemini-5h']?.remainingFraction;
+  const gw = quota.buckets['gemini-weekly']?.remainingFraction;
+  const parts = [tier];
+  if (g5 !== undefined) parts.push(`G5h ${Math.round(g5 * 100)}%`);
+  if (gw !== undefined) parts.push(`Wk ${Math.round(gw * 100)}%`);
+  return parts.join(' · ');
+}
+
+export async function pushMasterQuotaToServer({
+  url,
+  adminKey,
+  quota,
+  fetchFn = globalThis.fetch,
+  timeoutMs = 15_000,
+} = {}) {
+  const base = normalizeBaseUrl(url);
+  if (!adminKey) throw new Error('Admin Key is required to push master subscription quota.');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(`${base}/api/admin/master-quota`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Key': String(adminKey).trim(),
+      },
+      body: JSON.stringify(quota),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    if (!res.ok) {
+      throw new Error(json?.error || `HTTP ${res.status}: ${text.slice(0, 160)}`);
+    }
+    return json;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function formatResetCountdown(resetAtMs, now = Date.now()) {
+  if (!resetAtMs || !Number.isFinite(resetAtMs) || resetAtMs <= now) return '';
+  const mins = Math.ceil((resetAtMs - now) / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const remM = mins % 60;
+  if (h < 24) return remM > 0 ? `${h}h${remM}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  const remH = h % 24;
+  return remH > 0 ? `${d}d${remH}h` : `${d}d`;
+}
+
+export function quotaProbeStatePath(home = homedir()) {
+  return join(home, '.config', 'agy-family', 'last-quota-probe.json');
+}
+
+function isExecutableFile(fp, platform = process.platform) {
+  if (!fp || !existsSync(fp)) return false;
+  if (platform === 'win32') return true;
+  try {
+    accessSync(fp, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getEnvValueCaseInsensitive(env, name) {
+  if (!env || typeof env !== 'object') return '';
+  if (env[name] !== undefined) return String(env[name] || '');
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === lower) return String(env[k] || '');
+  }
+  return '';
+}
+
+function withPrependedPath(env, extraDirs, platform = process.platform) {
+  const sep = platform === 'win32' ? ';' : ':';
+  const next = { ...(env || {}) };
+  let pathKey = 'PATH';
+  for (const k of Object.keys(next)) {
+    if (k.toLowerCase() === 'path') {
+      pathKey = k;
+      break;
+    }
+  }
+  const existing = String(next[pathKey] || '')
+    .split(sep)
+    .filter(Boolean);
+  const merged = [];
+  const seen = new Set();
+  for (const d of [...extraDirs, ...existing]) {
+    if (!d) continue;
+    const norm = platform === 'win32' ? d.toLowerCase() : d;
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    merged.push(d);
+  }
+  next[pathKey] = merged.join(sep);
+  return next;
+}
+
+export function resolveAgyCliBinary({ home = homedir(), env = process.env, platform = process.platform } = {}) {
+  const override = getEnvValueCaseInsensitive(env, 'AGY_BIN').trim();
+  if (override && isExecutableFile(override, platform)) return override;
+  const sep = platform === 'win32' ? ';' : ':';
+  const binNames = platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy.bat', 'agy'] : ['agy'];
+  const localAppData = getEnvValueCaseInsensitive(env, 'LOCALAPPDATA') || join(home, 'AppData', 'Local');
+  const searchDirs = [
+    join(home, '.local', 'bin'),
+    join(home, '.gemini', 'antigravity-cli', 'bin'),
+    ...(platform === 'win32'
+      ? [
+          join(localAppData, 'Programs', 'antigravity'),
+          join(localAppData, 'Programs', 'Antigravity'),
+          join(localAppData, 'Programs', 'Antigravity', 'bin'),
+          join(localAppData, 'antigravity-cli'),
+          join(localAppData, 'Google', 'Antigravity'),
+        ]
+      : platform === 'darwin'
+        ? ['/opt/homebrew/bin', '/usr/local/bin']
+        : ['/usr/local/bin', '/usr/bin']),
+    ...getEnvValueCaseInsensitive(env, 'PATH')
+      .split(sep)
+      .filter(Boolean),
+  ];
+  const seen = new Set();
+  for (const dir of searchDirs) {
+    const key = platform === 'win32' ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const name of binNames) {
+      const candidate = join(dir, name);
+      if (isExecutableFile(candidate, platform)) return candidate;
+    }
+  }
+  return null;
+}
+
+export function resolvePython3Binary({ env = process.env, platform = process.platform } = {}) {
+  if (platform === 'win32') return null;
+  const override = getEnvValueCaseInsensitive(env, 'PYTHON3_BIN').trim();
+  if (override && isExecutableFile(override, platform)) return override;
+  const candidates = [
+    ...getEnvValueCaseInsensitive(env, 'PATH')
+      .split(':')
+      .filter(Boolean)
+      .map((d) => join(d, 'python3')),
+    '/usr/bin/python3',
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+  ];
+  const seen = new Set();
+  for (const fp of candidates) {
+    if (seen.has(fp)) continue;
+    seen.add(fp);
+    if (isExecutableFile(fp, platform)) return fp;
+  }
+  return null;
+}
+
+/**
+ * Decide whether this device should run a zero-token headless `agy --settings` statusLine startup probe
+ * to refresh live 5h/weekly subscription quota even when members only use Desktop IDE (never opening CLI).
+ * Supports macOS / Linux (POSIX PTY via python3) and Windows 10/11 (native Win32 ConPTY via PowerShell).
+ */
+export function shouldAutoProbeQuota({
+  home = homedir(),
+  expectedEmailHash = '',
+  minAgeMs = DEFAULT_QUOTA_PROBE_MIN_AGE_MS,
+  backoffMs = DEFAULT_QUOTA_PROBE_BACKOFF_MS,
+  now = Date.now(),
+  force = false,
+  platform = process.platform,
+  env = process.env,
+} = {}) {
+  if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32') {
+    return { shouldProbe: false, reason: 'unsupported-platform' };
+  }
+
+  const localHint = readLocalActiveEmailHint({ home, platform, env });
+  const cleanExpected = normalizeSha256Hex(expectedEmailHash);
+
+  if (platform !== 'win32') {
+    if (!localHint || localHint.source !== 'cli-token' || !localHint.emailHash) {
+      return { shouldProbe: false, reason: 'no-cli-login' };
+    }
+    if (cleanExpected && localHint.emailHash !== cleanExpected) {
+      return { shouldProbe: false, reason: 'account-mismatch', emailHash: localHint.emailHash };
+    }
+  } else {
+    // On Windows, `agy` CLI may store credentials in Windows Credential Manager without a plaintext token file,
+    // so only reject when we positively know the signed-in account does not match.
+    if (localHint?.emailHash && cleanExpected && localHint.emailHash !== cleanExpected) {
+      return { shouldProbe: false, reason: 'account-mismatch', emailHash: localHint.emailHash };
+    }
+  }
+
+  const agyBin = resolveAgyCliBinary({ home, env, platform });
+  if (!agyBin) {
+    return { shouldProbe: false, reason: 'agy-not-found', emailHash: localHint?.emailHash || '' };
+  }
+
+  let python3Bin = null;
+  let powershellBin = null;
+  if (platform === 'win32') {
+    powershellBin = resolvePowerShellBinary({ env, platform });
+    if (!powershellBin) {
+      return { shouldProbe: false, reason: 'powershell-not-found', emailHash: localHint?.emailHash || '' };
+    }
+  } else {
+    python3Bin = resolvePython3Binary({ env, platform });
+    if (!python3Bin) {
+      return { shouldProbe: false, reason: 'python3-not-found', emailHash: localHint?.emailHash || '' };
+    }
+  }
+
+  const cacheAccountKey = localHint?.emailHash || cleanExpected || '';
+  if (!force) {
+    const cache = readLocalQuotaCache({ home });
+    const slot = (cacheAccountKey && cache?.accounts?.[cacheAccountKey]) || (!cacheAccountKey && cache?.accounts?.[cache?.lastAccountKey]) || null;
+    const obs = Number(slot?.observedAt || slot?.updatedAt || 0);
+    if (obs > 0 && now - obs < minAgeMs) {
+      return { shouldProbe: false, reason: 'cache-fresh', ageMs: now - obs, emailHash: cacheAccountKey };
+    }
+    const probeState = readJsonSafe(quotaProbeStatePath(home));
+    const lastAttempt = Number(probeState?.lastAttemptAt || 0);
+    if (lastAttempt > 0 && now - lastAttempt < backoffMs) {
+      return { shouldProbe: false, reason: 'backoff', ageMs: now - lastAttempt, emailHash: cacheAccountKey };
+    }
+  }
+
+  return {
+    shouldProbe: true,
+    reason: force ? 'forced' : 'stale-cache',
+    agyBin,
+    python3Bin,
+    powershellBin,
+    emailHash: cacheAccountKey,
+  };
+}
+
+const PTY_PROBE_PY = [
+  'import json, os, pty, select, signal, subprocess, sys, time',
+  'agy_bin, settings_file, out_file, timeout_s = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])',
+  'master, slave = pty.openpty()',
+  'env = os.environ.copy()',
+  'env["TERM"] = "xterm-256color"',
+  'p = subprocess.Popen([agy_bin, "--settings", settings_file], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True, start_new_session=True)',
+  'os.close(slave)',
+  't0 = time.time()',
+  'got_quota_at = None',
+  'try:',
+  '    while time.time() - t0 < timeout_s:',
+  '        if p.poll() is not None:',
+  '            break',
+  '        r, _, _ = select.select([master], [], [], 0.2)',
+  '        if r:',
+  '            try:',
+  '                os.read(master, 4096)',
+  '            except OSError:',
+  '                break',
+  '        if os.path.exists(out_file) and os.path.getsize(out_file) > 2:',
+  '            try:',
+  '                with open(out_file, "r", encoding="utf-8") as fh:',
+  '                    d = json.load(fh)',
+  '                if isinstance(d, dict) and isinstance(d.get("quota"), dict) and len(d["quota"]) > 0:',
+  '                    if got_quota_at is None:',
+  '                        got_quota_at = time.time()',
+  '                    if d.get("plan_tier") or (time.time() - got_quota_at) >= 1.5:',
+  '                        break',
+  '            except Exception:',
+  '                pass',
+  'finally:',
+  '    try:',
+  '        os.killpg(os.getpgid(p.pid), signal.SIGTERM)',
+  '    except Exception:',
+  '        try:',
+  '            p.terminate()',
+  '        except Exception:',
+  '            pass',
+  '    try:',
+  '        p.wait(timeout=2)',
+  '    except Exception:',
+  '        try:',
+  '            os.killpg(os.getpgid(p.pid), signal.SIGKILL)',
+  '        except Exception:',
+  '            try:',
+  '                p.kill()',
+  '            except Exception:',
+  '                pass',
+  '    try:',
+  '        os.close(master)',
+  '    except Exception:',
+  '        pass',
+].join('\n');
+
+// Strict C# 5.0 (Windows PowerShell 5.1 + pwsh compatible) Win32 ConPTY runner:
+// launches `agy --settings <file>` inside a hidden pseudo-console with zero window flash,
+// drains output on a background thread, exits as soon as quota + plan_tier arrive, and cleans up process tree.
+export const WIN_CONPTY_PROBE_PS1 = [
+  'param(',
+  '  [string]$AgyBin,',
+  '  [string]$SettingsFile,',
+  '  [string]$OutFile,',
+  '  [double]$TimeoutSec = 14',
+  ')',
+  '$ErrorActionPreference = "SilentlyContinue"',
+  '$env:TERM = "xterm-256color"',
+  "if (-not ([System.Management.Automation.PSTypeName]'AgyFamilyConPty').Type) {",
+  "  $cs = @'",
+  'using System;',
+  'using System.Diagnostics;',
+  'using System.Runtime.InteropServices;',
+  'using System.Text;',
+  'using System.Threading;',
+  'public static class AgyFamilyConPty {',
+  '  [StructLayout(LayoutKind.Sequential)]',
+  '  public struct COORD { public short X; public short Y; }',
+  '  [StructLayout(LayoutKind.Sequential)]',
+  '  public struct SECURITY_ATTRIBUTES { public int nLength; public IntPtr lpSecurityDescriptor; public bool bInheritHandle; }',
+  '  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]',
+  '  public struct STARTUPINFO {',
+  '    public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;',
+  '    public int dwX; public int dwY; public int dwXSize; public int dwYSize;',
+  '    public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute; public int dwFlags;',
+  '    public short wShowWindow; public short cbReserved2; public IntPtr lpReserved2;',
+  '    public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;',
+  '  }',
+  '  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]',
+  '  public struct STARTUPINFOEX { public STARTUPINFO StartupInfo; public IntPtr lpAttributeList; }',
+  '  [StructLayout(LayoutKind.Sequential)]',
+  '  public struct PROCESS_INFORMATION { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern bool CreatePipe(out IntPtr hReadPipe, out IntPtr hWritePipe, ref SECURITY_ATTRIBUTES lpPipeAttributes, int nSize);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern int CreatePseudoConsole(COORD size, IntPtr hInput, IntPtr hOutput, uint dwFlags, out IntPtr phPC);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern void ClosePseudoConsole(IntPtr hPC);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern bool UpdateProcThreadAttribute(IntPtr lpAttributeList, uint dwFlags, IntPtr Attribute, IntPtr lpValue, IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);',
+  '  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+  '  public static extern bool CreateProcessW(string lpApplicationName, StringBuilder lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOEX lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern bool ReadFile(IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, IntPtr lpOverlapped);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);',
+  '  [DllImport("kernel32.dll", SetLastError = true)]',
+  '  public static extern bool CloseHandle(IntPtr hObject);',
+  '  public static int RunProbe(string cmdLine, string outFile, int timeoutMs) {',
+  '    IntPtr inRead = IntPtr.Zero, inWrite = IntPtr.Zero, outRead = IntPtr.Zero, outWrite = IntPtr.Zero;',
+  '    IntPtr hPC = IntPtr.Zero, attrList = IntPtr.Zero;',
+  '    PROCESS_INFORMATION pi = new PROCESS_INFORMATION();',
+  '    bool attrInit = false;',
+  '    try {',
+  '      SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();',
+  '      sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));',
+  '      sa.bInheritHandle = false;',
+  '      if (!CreatePipe(out inRead, out inWrite, ref sa, 0)) return 1;',
+  '      if (!CreatePipe(out outRead, out outWrite, ref sa, 0)) return 2;',
+  '      COORD size = new COORD(); size.X = 120; size.Y = 30;',
+  '      int hr = CreatePseudoConsole(size, inRead, outWrite, 0, out hPC);',
+  '      if (hr != 0 || hPC == IntPtr.Zero) return 3;',
+  '      CloseHandle(inRead); inRead = IntPtr.Zero;',
+  '      CloseHandle(outWrite); outWrite = IntPtr.Zero;',
+  '      IntPtr lpSize = IntPtr.Zero;',
+  '      InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref lpSize);',
+  '      attrList = Marshal.AllocHGlobal(lpSize);',
+  '      if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref lpSize)) return 4;',
+  '      attrInit = true;',
+  '      if (!UpdateProcThreadAttribute(attrList, 0, new IntPtr(0x00020016), hPC, new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) return 5;',
+  '      STARTUPINFOEX siEx = new STARTUPINFOEX();',
+  '      siEx.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));',
+  '      siEx.StartupInfo.dwFlags = 0x00000001;',
+  '      siEx.StartupInfo.wShowWindow = 0;',
+  '      siEx.lpAttributeList = attrList;',
+  '      StringBuilder sb = new StringBuilder(cmdLine);',
+  '      if (!CreateProcessW(null, sb, IntPtr.Zero, IntPtr.Zero, false, 0x00080000u, IntPtr.Zero, null, ref siEx, out pi)) return 6;',
+  '      IntPtr drainHandle = outRead;',
+  '      Thread drainer = new Thread(delegate() {',
+  '        byte[] buf = new byte[4096];',
+  '        uint read = 0;',
+  '        while (ReadFile(drainHandle, buf, (uint)buf.Length, out read, IntPtr.Zero) && read > 0) {}',
+  '      });',
+  '      drainer.IsBackground = true;',
+  '      drainer.Start();',
+  '      DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);',
+  '      DateTime? gotQuotaAt = null;',
+  '      while (DateTime.UtcNow < deadline) {',
+  '        if (WaitForSingleObject(pi.hProcess, 0) == 0u) break;',
+  '        if (System.IO.File.Exists(outFile)) {',
+  '          try {',
+  '            string txt = System.IO.File.ReadAllText(outFile, Encoding.UTF8);',
+  '            if (txt.Length > 2 && txt.IndexOf("\\"quota\\"") >= 0) {',
+  '              if (!gotQuotaAt.HasValue) gotQuotaAt = DateTime.UtcNow;',
+  '              bool hasTier = txt.IndexOf("\\"plan_tier\\":\\"\\"") < 0 && txt.IndexOf("\\"plan_tier\\"") >= 0;',
+  '              if (hasTier || (DateTime.UtcNow - gotQuotaAt.Value).TotalMilliseconds >= 1500) break;',
+  '            }',
+  '          } catch {}',
+  '        }',
+  '        Thread.Sleep(200);',
+  '      }',
+  '      return 0;',
+  '    } finally {',
+  '      if (hPC != IntPtr.Zero) { try { ClosePseudoConsole(hPC); } catch {} }',
+  '      if (pi.dwProcessId > 0) {',
+  '        try {',
+  '          string taskkillPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "taskkill.exe");',
+  '          ProcessStartInfo k = new ProcessStartInfo(taskkillPath, "/PID " + pi.dwProcessId + " /T /F");',
+  '          k.CreateNoWindow = true; k.UseShellExecute = false;',
+  '          Process kp = Process.Start(k);',
+  '          if (kp != null) { kp.WaitForExit(2000); kp.Dispose(); }',
+  '        } catch {}',
+  '      }',
+  '      if (pi.hProcess != IntPtr.Zero) {',
+  '        try { TerminateProcess(pi.hProcess, 0); } catch {}',
+  '        try { WaitForSingleObject(pi.hProcess, 1000); } catch {}',
+  '        try { CloseHandle(pi.hProcess); } catch {}',
+  '      }',
+  '      if (pi.hThread != IntPtr.Zero) { try { CloseHandle(pi.hThread); } catch {} }',
+  '      if (attrInit && attrList != IntPtr.Zero) { try { DeleteProcThreadAttributeList(attrList); } catch {} }',
+  '      if (attrList != IntPtr.Zero) { try { Marshal.FreeHGlobal(attrList); } catch {} }',
+  '      if (inRead != IntPtr.Zero) { try { CloseHandle(inRead); } catch {} }',
+  '      if (inWrite != IntPtr.Zero) { try { CloseHandle(inWrite); } catch {} }',
+  '      if (outRead != IntPtr.Zero) { try { CloseHandle(outRead); } catch {} }',
+  '      if (outWrite != IntPtr.Zero) { try { CloseHandle(outWrite); } catch {} }',
+  '    }',
+  '  }',
+  '}',
+  "'@",
+  '  Add-Type -TypeDefinition $cs -Language CSharp',
+  '}',
+  'if ($AgyBin -match "[\\r\\n\\x00`"&|<>^%]" -or $SettingsFile -match "[\\r\\n\\x00`"&|<>^%]") { exit 2 }',
+  '$cmdExe = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) "cmd.exe"',
+  'if ($AgyBin -match "\\.(cmd|bat)$") {',
+  '  $cmdLine = "`"" + $cmdExe + "`" /d /c `"`"" + $AgyBin + "`" --settings `"" + $SettingsFile + "`"`""',
+  '} else {',
+  '  $cmdLine = "`"" + $AgyBin + "`" --settings `"" + $SettingsFile + "`""',
+  '}',
+  '[void][AgyFamilyConPty]::RunProbe($cmdLine, $OutFile, [int]([Math]::Max(5, $TimeoutSec) * 1000))',
+].join('\r\n');
+
+/**
+ * Run a zero-token, zero-conversation startup probe against the official `agy` CLI using `--settings <file>`
+ * (never touches user's settings.json, never sends a prompt, never reads or transmits OAuth secrets).
+ * Captures fresh live `quota` + `plan_tier` + `email` into `~/.config/agy-family/quota-cache.json`.
+ */
+export async function probeLiveQuotaViaAgyCli({
+  home = homedir(),
+  expectedEmailHash = '',
+  force = false,
+  minAgeMs = DEFAULT_QUOTA_PROBE_MIN_AGE_MS,
+  backoffMs = DEFAULT_QUOTA_PROBE_BACKOFF_MS,
+  timeoutMs = 14_000,
+  now = Date.now(),
+  platform = process.platform,
+  env = process.env,
+  executable = process.execPath,
+  probeRunner = null,
+} = {}) {
+  const decision = shouldAutoProbeQuota({
+    home,
+    expectedEmailHash,
+    minAgeMs,
+    backoffMs,
+    now,
+    force,
+    platform,
+    env,
+  });
+  if (!decision.shouldProbe) {
+    return { probed: false, captured: false, matchedMaster: false, quota: null, reason: decision.reason };
+  }
+
+  const stateFile = quotaProbeStatePath(home);
+  const prevState = readJsonSafe(stateFile) || {};
+  try {
+    writeJsonAtomic(
+      stateFile,
+      {
+        ...prevState,
+        lastAttemptAt: now,
+        pid: process.pid,
+      },
+      0o600,
+    );
+  } catch {}
+
+  let capturedPayload = null;
+  let tmpDir = '';
+  try {
+    if (typeof probeRunner === 'function') {
+      capturedPayload = await probeRunner({
+        agyBin: decision.agyBin,
+        python3Bin: decision.python3Bin,
+        powershellBin: decision.powershellBin,
+        timeoutMs,
+      });
+    } else {
+      tmpDir = mkdtempSync(join(tmpdir(), 'agy-family-probe-'));
+      try {
+        chmodSync(tmpDir, 0o700);
+      } catch {}
+      const outFile = join(tmpDir, 'quota.json');
+      const capScript = join(tmpDir, 'cap.mjs');
+      const settingsFile = join(tmpDir, 'settings.json');
+      writeFileSync(
+        capScript,
+        `import fs from 'node:fs';\n` +
+          `const chunks = [];\n` +
+          `for await (const c of process.stdin) chunks.push(c);\n` +
+          `const raw = Buffer.concat(chunks).toString('utf8').trim();\n` +
+          `if (!raw) process.exit(0);\n` +
+          `try {\n` +
+          `  const j = JSON.parse(raw);\n` +
+          `  if (j && typeof j.quota === 'object' && Object.keys(j.quota).length > 0) {\n` +
+          `    const data = JSON.stringify({ email: j.email || '', plan_tier: j.plan_tier || '', quota: j.quota });\n` +
+          `    const tmp = ${JSON.stringify(outFile)} + '.tmp';\n` +
+          `    fs.writeFileSync(tmp, data, { mode: 0o600 });\n` +
+          `    try { fs.renameSync(tmp, ${JSON.stringify(outFile)}); } catch { fs.writeFileSync(${JSON.stringify(outFile)}, data, { mode: 0o600 }); try { fs.unlinkSync(tmp); } catch {} }\n` +
+          `  }\n` +
+          `} catch {}\n`,
+        { encoding: 'utf8', mode: 0o700 },
+      );
+
+      // On Windows `agy` runs statusLine via `cmd /c`: using `call "<absNode>" "<script>"` (or `<absNode> "<script>"`)
+      // avoids both CWD `node.exe` hijacking and `cmd /c`'s outer-quote stripping quirk when paths contain spaces.
+      const statusLineCmd =
+        platform === 'win32'
+          ? buildWindowsNodeInvocation(executable, `"${capScript}"`)
+          : `${shQuote(executable)} ${shQuote(capScript)}`;
+      writeFileSync(
+        settingsFile,
+        JSON.stringify({
+          statusLine: {
+            type: 'command',
+            command: statusLineCmd,
+            enabled: true,
+          },
+        }),
+        { encoding: 'utf8', mode: 0o600 },
+      );
+
+      const timeoutSec = Math.max(5, Math.min(25, Math.round(timeoutMs / 1000)));
+      const childEnv = withPrependedPath(
+        {
+          ...env,
+          ...(platform === 'win32' ? { USERPROFILE: home } : { HOME: home }),
+          TERM: 'xterm-256color',
+        },
+        platform === 'win32'
+          ? [dirname(decision.agyBin), dirname(executable)]
+          : [dirname(decision.agyBin), dirname(executable), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'],
+        platform,
+      );
+
+      await new Promise((resolveDone) => {
+        let child;
+        if (platform === 'win32') {
+          const psFile = join(tmpDir, 'probe.ps1');
+          writeFileSync(psFile, WIN_CONPTY_PROBE_PS1, 'utf8');
+          child = spawn(
+            decision.powershellBin,
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-WindowStyle',
+              'Hidden',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-File',
+              psFile,
+              '-AgyBin',
+              decision.agyBin,
+              '-SettingsFile',
+              settingsFile,
+              '-OutFile',
+              outFile,
+              '-TimeoutSec',
+              String(timeoutSec),
+            ],
+            {
+              env: childEnv,
+              stdio: ['ignore', 'ignore', 'ignore'],
+              windowsHide: true,
+            },
+          );
+        } else {
+          child = spawn(decision.python3Bin, ['-c', PTY_PROBE_PY, decision.agyBin, settingsFile, outFile, String(timeoutSec)], {
+            env: childEnv,
+            stdio: ['ignore', 'ignore', 'ignore'],
+          });
+        }
+        const hardKill = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {}
+          resolveDone();
+        }, timeoutMs + 4_000);
+        hardKill.unref?.();
+        child.on('error', () => {
+          clearTimeout(hardKill);
+          resolveDone();
+        });
+        child.on('close', () => {
+          clearTimeout(hardKill);
+          resolveDone();
+        });
+      });
+
+      capturedPayload = readJsonSafe(outFile);
+    }
+
+    if (capturedPayload && typeof capturedPayload === 'object' && capturedPayload.quota) {
+      const doneNow = typeof probeRunner === 'function' ? now : Date.now();
+      const ingested = ingestStatusLineQuotaPayload(capturedPayload, { home, now: doneNow });
+      try {
+        writeJsonAtomic(
+          stateFile,
+          {
+            lastAttemptAt: now,
+            lastSuccessAt: ingested.captured ? doneNow : prevState.lastSuccessAt || 0,
+            ok: Boolean(ingested.captured),
+            reason: ingested.captured ? 'captured' : 'empty-quota',
+          },
+          0o600,
+        );
+      } catch {}
+      return {
+        probed: true,
+        captured: Boolean(ingested.captured),
+        matchedMaster: Boolean(ingested.matchedMaster),
+        emailHash: ingested.emailHash || '',
+        quota: ingested.quota || null,
+        reason: ingested.captured ? 'captured' : 'empty-quota',
+      };
+    }
+
+    try {
+      writeJsonAtomic(
+        stateFile,
+        {
+          ...prevState,
+          lastAttemptAt: now,
+          ok: false,
+          reason: 'timeout',
+        },
+        0o600,
+      );
+    } catch {}
+    return { probed: true, captured: false, matchedMaster: false, quota: null, reason: 'timeout' };
+  } finally {
+    if (tmpDir) {
+      try {
+        rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
