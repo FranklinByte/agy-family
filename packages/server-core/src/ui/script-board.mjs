@@ -1621,26 +1621,23 @@ function renderBoard(d) {
     if (mq?.configured && (has5hData || hasWkData)) {
       const parts = [];
       const tipParts = [];
+      // This card totals the weekly cycle, so its corner names only the weekly reset; the 5-hour window stays in the tooltip (and in the quota card).
       if (has5hData) {
         if (next5h) {
           const cd5 = fmtResetCountdown(next5h.resetInMs);
-          const tm5 = fmtResetTimeShort(next5h.resetAt, false);
-          parts.push('5h ' + cd5 + ' (' + tm5 + ')');
           tipParts.push((lang === 'zh' ? '5 小时重置：' : '5h reset: ') + new Date(next5h.resetAt).toLocaleString() + ' (' + cd5 + ')');
         } else {
-          parts.push(lang === 'zh' ? '5h 满额' : '5h full');
           tipParts.push(lang === 'zh' ? '5 小时额度：满额待触发' : '5h quota: full / ready');
         }
       }
       if (hasWkData) {
-        const wkLblShort = lang === 'zh' ? '周 ' : 'Wk ';
         if (nextWk) {
           const cdW = fmtResetCountdown(nextWk.resetInMs);
           const tmW = fmtResetTimeShort(nextWk.resetAt, true);
-          parts.push(wkLblShort + cdW + ' (' + tmW + ')');
+          parts.push(lang === 'zh' ? '周额度 ' + cdW + ' 后重置（' + tmW + '）' : 'Weekly resets in ' + cdW + ' (' + tmW + ')');
           tipParts.push((lang === 'zh' ? '周额度重置：' : 'Weekly reset: ') + new Date(nextWk.resetAt).toLocaleString() + ' (' + cdW + ')');
         } else {
-          parts.push(lang === 'zh' ? '周 满额' : 'Wk full');
+          parts.push(lang === 'zh' ? '周额度满额' : 'Weekly full');
           tipParts.push(lang === 'zh' ? '周额度：满额待触发' : 'Weekly quota: full / ready');
         }
       }
@@ -1794,7 +1791,8 @@ function renderBoard(d) {
       k4Meta.style.color = mq.stale ? 'var(--warn)' : 'var(--muted)';
       k4Meta.innerHTML = '<span class="mq-tier-pill">' + esc(shortTier) + '</span> ' + esc(syncAge);
     }
-    const renderSlot = (winLbl, pct, resetMs, resetAt) => {
+    // The window names (5 hours / weekly) head the two columns once; each slot only says when it resets.
+    const renderSlot = (pct, resetMs, resetAt) => {
       const hasVal = pct !== null && pct !== undefined;
       const cls = mqHealthCls(pct);
       const valStr = hasVal ? Math.round(Number(pct)) + '%' : '—';
@@ -1804,23 +1802,23 @@ function renderBoard(d) {
         ? (lang === 'zh' ? cd + ' 后重置' + (exactTm ? '（' + exactTm + '）' : '') : 'resets in ' + cd + (exactTm ? ' (' + exactTm + ')' : ''))
         : '';
       return '<div class="mq-slot" title="' + esc(tip) + '">' +
-        '<div class="mq-slot-top"><span>' + esc(winLbl) + (cd ? ' ' + esc(cd) : '') + '</span><strong class="mono ' + cls + '">' + esc(valStr) + '</strong></div>' +
+        '<div class="mq-slot-top"><span>' + esc(cd ? (lang === 'zh' ? cd + ' 后重置' : 'resets in ' + cd) : '') + '</span><strong class="mono ' + cls + '">' + esc(valStr) + '</strong></div>' +
         '<div class="mq-track"><div class="mq-fill ' + cls + '" style="width:' + (hasVal ? Math.max(0, Math.min(100, Number(pct))) : 0) + '%"></div></div>' +
       '</div>';
     };
     const g = mq.gemini || {};
     const tp = mq.thirdParty || {};
-    const wkLbl = lang === 'zh' ? '周' : 'wk';
     if (k4Body) {
       k4Body.innerHTML =
         '<div class="mq-bars">' +
+          '<div class="mq-row mq-head"><span></span><span>' + esc(lang === 'zh' ? '5 小时额度' : '5-hour') + '</span><span>' + esc(lang === 'zh' ? '每周额度' : 'Weekly') + '</span></div>' +
           '<div class="mq-row"><span class="mq-fam">Gemini</span>' +
-            renderSlot('5h', g.fiveHourPct, g.fiveHourResetInMs, g.fiveHourResetAt) +
-            renderSlot(wkLbl, g.weeklyPct, g.weeklyResetInMs, g.weeklyResetAt) +
+            renderSlot(g.fiveHourPct, g.fiveHourResetInMs, g.fiveHourResetAt) +
+            renderSlot(g.weeklyPct, g.weeklyResetInMs, g.weeklyResetAt) +
           '</div>' +
           '<div class="mq-row"><span class="mq-fam">Claude</span>' +
-            renderSlot('5h', tp.fiveHourPct, tp.fiveHourResetInMs, tp.fiveHourResetAt) +
-            renderSlot(wkLbl, tp.weeklyPct, tp.weeklyResetInMs, tp.weeklyResetAt) +
+            renderSlot(tp.fiveHourPct, tp.fiveHourResetInMs, tp.fiveHourResetAt) +
+            renderSlot(tp.weeklyPct, tp.weeklyResetInMs, tp.weeklyResetAt) +
           '</div>' +
         '</div>';
     }
@@ -1856,14 +1854,6 @@ function renderBoard(d) {
           '<div class="mq-sub-row"><span class="mq-sub-item warn">' +
             esc(lang === 'zh' ? '缓存偏旧 · 待后台刷新' : 'Stale · awaiting auto-refresh') +
           '</span></div>',
-        );
-      } else if (next5h || nextWk) {
-        const resetCls = mq.status === 'limited' ? ' danger' : (mq.status === 'low' ? ' warn' : '');
-        rows.push(
-          '<div class="mq-sub-row">' +
-            (next5h ? '<span class="mq-sub-item' + resetCls + '">' + esc((lang === 'zh' ? '5h重置 ' : '5h reset ') + fmtResetTimeShort(next5h.resetAt, false)) + '</span>' : '') +
-            (nextWk ? '<span class="mq-sub-item' + resetCls + '">' + esc((lang === 'zh' ? '周重置 ' : 'Wk reset ') + fmtResetTimeShort(nextWk.resetAt, true)) + '</span>' : '') +
-          '</div>',
         );
       }
       k4Sub.innerHTML = rows.join('');

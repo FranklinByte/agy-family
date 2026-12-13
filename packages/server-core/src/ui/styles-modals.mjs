@@ -2329,6 +2329,7 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
     gap: 8px;
     font-size: 11px;
   }
+  .mq-head { font-size: 10.5px; font-weight: 600; color: var(--body); margin-bottom: -2px; }
   .mq-fam {
     font-weight: 600;
     color: var(--body);
