@@ -3,14 +3,19 @@
 // Used by the board page (its source is inlined into the page script) and by tests, so the function must stay
 // self-contained: no imports and no references to anything outside its own body.
 //
-// device: { version, lastSeenAt, diag?, accountStatus? }   (diag = the device self-check, admin views only)
-// opts:   { stableLabel?, now?, lang? }                     (stableLabel = newest stable build, e.g. 1.0.3)
+// device: { version, lastSeenAt, diag?, accountStatus?, autoUpdateOff? }   (diag = the device self-check, admin views only;
+//           autoUpdateOff = the one self-check fact the public board is given)
+// opts:   { stableLabel?, stableSince?, now?, lang? }   (stableLabel = newest stable build, e.g. 1.0.3; stableSince = when
+//           the board first saw it)
 //
-// Returns { state, family, behind, idle, issues: [{ level: 'bad' | 'warn' | 'note', text }] } where state is
+// Returns { state, family, behind, idle, issues: [{ level: 'bad' | 'warn' | 'note', text }] } plus, only when they apply,
+// `manual: true` (behind and auto-update is off: someone has to run the update) and `staleDays` (kept syncing on the
+// old build for that many days, two or more, after the new one came out). state is
 //   'old'    still on the upstream client: the member has to run the install command once
 //   'bad'    on the family build but something is broken (update failing, hook off)
 //   'behind' on an older family build: updates itself the next time Antigravity is used
-//   'warn'   works, with something worth knowing (wrong account signed in, auto-update switched off)
+//   'warn'   works, with something worth knowing (wrong account signed in, auto-update switched off, behind and
+//            not going to update by itself)
 //   'idle'   not seen for a week: listed, but nobody is nagged about it
 //   'ok'     nothing to do
 
@@ -42,6 +47,10 @@ export function assessClientDevice(device, opts) {
   const idle = Boolean(lastSeenAt) && now - lastSeenAt > 7 * 24 * 3600 * 1000;
   const issues = [];
   const add = (level, zhText, enText) => issues.push({ level, text: zh ? zhText : enText });
+  const autoOff = Boolean((device && device.autoUpdateOff) || (diag && diag.autoUpdate === false));
+  const stableSince = Number(o.stableSince) || 0;
+  let manual = false;
+  let staleDays = 0;
 
   if (!family) {
     add(
@@ -49,19 +58,37 @@ export function assessClientDevice(device, opts) {
       '还在用原版客户端' + (version ? '（v' + version + '）' : '') + '，需要运行一次安装命令换成家庭组版本',
       'Still on the upstream client' + (version ? ' (v' + version + ')' : '') + ': needs the family install command once',
     );
-  } else if (behind) {
+  } else if (behind && autoOff) {
+    manual = true;
     add(
       'warn',
-      '版本落后（最新是 v' + o.stableLabel + '），下次使用反重力时会自动更新',
-      'Behind the newest build (v' + o.stableLabel + '); updates itself on next use',
+      '版本落后（最新是 v' + o.stableLabel + '），这台设备关闭了自动更新，需要在上面运行 agy-family update',
+      'Behind the newest build (v' + o.stableLabel + ') with auto-update off: run agy-family update on it',
     );
+  } else if (behind) {
+    // Still syncing on the old build days after the new one came out: the automatic update is not getting through.
+    if (stableSince && lastSeenAt > stableSince) staleDays = Math.floor((lastSeenAt - stableSince) / (24 * 3600 * 1000));
+    if (staleDays >= 2) {
+      add(
+        'warn',
+        '新版 v' + o.stableLabel + ' 发布后又用了 ' + staleDays + ' 天，仍未自动更新',
+        'Still not updated ' + staleDays + ' days into v' + o.stableLabel,
+      );
+    } else {
+      staleDays = 0;
+      add(
+        'warn',
+        '版本落后（最新是 v' + o.stableLabel + '），下次使用反重力时会自动更新',
+        'Behind the newest build (v' + o.stableLabel + '); updates itself on next use',
+      );
+    }
   }
   if (diag) {
     if (diag.updErr) {
       add('bad', '自动更新失败：' + diag.updErr + (diag.pending ? '（待装 v' + diag.pending + '）' : ''), 'Auto-update failing: ' + diag.updErr);
     }
     if (diag.hook === false) add('bad', '反重力 hook 未启用，用量不会自动上报', 'Antigravity hook is off: usage is not reported automatically');
-    if (diag.autoUpdate === false) add('warn', '已关闭自动更新', 'Auto-update is switched off');
+    if (diag.autoUpdate === false && !manual) add('warn', '已关闭自动更新', 'Auto-update is switched off');
     if (diag.managed === false) add('warn', '尚未切换到自管理安装', 'Not yet on the self-managed install');
     if (diag.acct && diag.acct.status === 'mismatch') {
       const wrong = (diag.acct.src || []).filter((x) => x && x.m === false).map((x) => x.s);
@@ -103,6 +130,9 @@ export function assessClientDevice(device, opts) {
   }
 
   const has = (level) => issues.some((i) => i.level === level);
-  const state = idle ? 'idle' : !family ? 'old' : has('bad') ? 'bad' : behind ? 'behind' : has('warn') ? 'warn' : 'ok';
-  return { state, family, behind, idle, issues };
+  const state = idle ? 'idle' : !family ? 'old' : has('bad') ? 'bad' : manual || staleDays ? 'warn' : behind ? 'behind' : has('warn') ? 'warn' : 'ok';
+  const out = { state, family, behind, idle, issues };
+  if (manual) out.manual = true;
+  if (staleDays) out.staleDays = staleDays;
+  return out;
 }

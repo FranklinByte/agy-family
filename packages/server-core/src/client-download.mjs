@@ -220,9 +220,13 @@ export async function sharedClientBuilds({ db, repo = '', fetchFn = globalThis.f
       }
     }
   }
+  const stable = newerBuildLabel(local.stable, saved.stable?.label);
+  // When this board first saw the current stable build; left out until that has been written down.
+  const stableSince = stable && saved.stable?.label === stable ? Number(saved.stable.fetched_at) || 0 : 0;
   return {
-    stable: newerBuildLabel(local.stable, saved.stable?.label),
+    stable,
     canary: newerBuildLabel(local.canary, saved.canary?.label),
+    ...(stableSince ? { stableSince } : {}),
   };
 }
 

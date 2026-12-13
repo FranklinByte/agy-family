@@ -19,7 +19,8 @@ export async function buildFamilyFeed(db, member, { envDefaults = {}, fetchFn = 
   try {
     // Answers from cache immediately; an expired cache is refreshed after this response has been sent.
     const build = await sharedClientBuilds({ db, repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
-    if (build) feed.build = build;
+    // Clients only need the labels.
+    if (build) feed.build = { stable: build.stable, canary: build.canary };
   } catch {
     // No build hint this time; the client still runs its own periodic check.
   }

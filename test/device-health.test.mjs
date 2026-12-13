@@ -90,14 +90,14 @@ test('the board and the console receive what the status views need', async () =>
 
   // Owner's view: waits for the release manifest, so the newest build is known on the first open.
   const overview = await (await req('/api/admin/overview', { headers: ADMIN })).json();
-  assert.deepEqual(overview.clientBuilds, { stable: '0.7.4-local.6', canary: '0.7.4-local.6' });
+  assert.deepEqual([overview.clientBuilds.stable, overview.clientBuilds.canary], ['0.7.4-local.6', '0.7.4-local.6']);
   const alice = overview.members.find((m) => m.name === 'Alice');
   assert.deepEqual(alice.devices.map((d) => d.clientVersion).sort(), ['0.7.4', '0.7.4-local.6']);
   assert.deepEqual(overview.members.find((m) => m.name === 'Bob').devices, []);
 
   // Public board: every device of a member with its version, plus the newest stable label.
   const board = await (await req('/api/board')).json();
-  assert.deepEqual(board.clientBuilds, { stable: '0.7.4-local.6' });
+  assert.equal(board.clientBuilds.stable, '0.7.4-local.6');
   const boardAlice = board.members.find((m) => m.name === 'Alice');
   assert.deepEqual(boardAlice.recentDevices.map((d) => d.clientVersion).sort(), ['0.7.4', '0.7.4-local.6']);
   const states = boardAlice.recentDevices.map((d) => assessClientDevice({ version: d.clientVersion, lastSeenAt: d.lastSeenAt }, { stableLabel: board.clientBuilds.stable, now: NOW }).state).sort();
@@ -113,4 +113,28 @@ test('the page carries the device status views and its script still parses', () 
     assert.ok(script.includes(fn), `missing ${fn}`);
   }
   assert.doesNotMatch(html, /text-overflow\s*:\s*ellipsis/i);
+});
+
+test('a device that is behind: updating by itself, stuck for days, or needing a manual update', () => {
+  const DAY = 24 * HOUR;
+  const opts = { stableLabel: '1.0.8', now: NOW };
+  // Just released: nothing to do.
+  const fresh = assessClientDevice({ version: '1.0.7', lastSeenAt: NOW - HOUR }, { ...opts, stableSince: NOW - 2 * HOUR });
+  assert.deepEqual([fresh.state, fresh.manual, fresh.staleDays], ['behind', undefined, undefined]);
+  // Kept syncing for three days after the release without updating: worth a look.
+  const stuck = assessClientDevice({ version: '1.0.7', lastSeenAt: NOW - HOUR }, { ...opts, stableSince: NOW - 3 * DAY - 2 * HOUR });
+  assert.deepEqual([stuck.state, stuck.staleDays], ['warn', 3]);
+  assert.ok(stuck.issues[0].text.includes('3 天'));
+  // Not used since the release: simply waiting for its next use, however long ago that release was.
+  const unused = assessClientDevice({ version: '1.0.7', lastSeenAt: NOW - 4 * DAY }, { ...opts, stableSince: NOW - 3 * DAY });
+  assert.deepEqual([unused.state, unused.staleDays], ['behind', undefined]);
+  // Auto-update switched off (the public board only gets this one flag; admin views get the whole self-check).
+  for (const device of [{ autoUpdateOff: true }, { diag: { autoUpdate: false } }]) {
+    const manual = assessClientDevice({ version: '1.0.7', lastSeenAt: NOW - HOUR, ...device }, opts);
+    assert.deepEqual([manual.state, manual.manual], ['warn', true]);
+    assert.equal(manual.issues.filter((i) => i.text.includes('自动更新')).length, 1, 'said once, not twice');
+    assert.ok(manual.issues[0].text.includes('agy-family update'));
+  }
+  // Off but already current: nothing about a manual update.
+  assert.equal(assessClientDevice({ version: '1.0.8', lastSeenAt: NOW - HOUR, autoUpdateOff: true }, opts).manual, undefined);
 });

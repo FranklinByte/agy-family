@@ -322,14 +322,17 @@ test('every board instance tells clients about the newest build, even a freshly 
   let release;
   const instanceB = () => new Promise((resolve) => { release = () => resolve(new Response('{}', { status: 200 })); });
   const started = Date.now();
-  assert.deepEqual(await sharedClientBuilds({ db, repo: REPO, fetchFn: instanceB, now: t0 + 1000 }), { stable: '1.0.5', canary: '1.0.6' });
+  const fromB = await sharedClientBuilds({ db, repo: REPO, fetchFn: instanceB, now: t0 + 1000 });
+  assert.deepEqual([fromB.stable, fromB.canary], ['1.0.5', '1.0.6']);
+  assert.ok(fromB.stableSince > 0, 'and since when that stable build has been known');
   assert.ok(Date.now() - started < 1000);
   release?.();
 
   // An instance whose memory is older than the database never answers with the older label.
   const stale = async (url) => new Response(String(url).includes('canary') ? '{"name":"agy-family","version":"1.0.4"}' : '{"name":"agy-family","version":"1.0.4"}', { status: 200 });
   await (await import('../packages/server-core/src/client-download.mjs')).latestClientBuilds({ repo: REPO, fetchFn: stale, now: t0 }).refreshing;
-  assert.deepEqual(await sharedClientBuilds({ db, repo: REPO, fetchFn: stale, now: t0 + 2000 }), { stable: '1.0.5', canary: '1.0.6' });
+  const fromStale = await sharedClientBuilds({ db, repo: REPO, fetchFn: stale, now: t0 + 2000 });
+  assert.deepEqual([fromStale.stable, fromStale.canary], ['1.0.5', '1.0.6']);
 
   // The owner's view waits for the refresh, so it is current on the first open.
   const db2 = createSqliteAdapter(':memory:');

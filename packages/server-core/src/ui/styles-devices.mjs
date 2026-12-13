@@ -50,6 +50,7 @@ export const STYLES_DEVICES = `
   .dh-member { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .dh-member .btn { height: 22px; padding: 0 8px; font-size: 11px; font-weight: 500; }
   .dh-req { font-size: 11px; font-weight: 400; color: var(--warn); }
+  .ver-quiet { font-size: 11px; color: var(--muted); letter-spacing: 0.01em; }
   .dh-errs { margin-top: 3px; }
   .dh-errs summary { cursor: pointer; color: var(--body); font-size: 11.5px; }
   .dh-err { font-size: 11.5px; color: var(--body); margin-top: 3px; padding-left: 10px; border-left: 2px solid var(--hairline-strong); }

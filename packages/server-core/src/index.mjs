@@ -179,7 +179,7 @@ export function createApp({
         try {
           // Newest stable client build, so the page can mark devices that are behind. Cached; never waits.
           const builds = await sharedClientBuilds({ db, repo: envDefaults.clientReleaseRepo, fetchFn, now, defer });
-          if (builds) payload.clientBuilds = { stable: builds.stable };
+          if (builds) payload.clientBuilds = { stable: builds.stable, stableSince: builds.stableSince || null };
         } catch {
           // Optional.
         }
