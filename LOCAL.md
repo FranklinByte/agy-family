@@ -99,6 +99,20 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.
 
+## Where the board runs
+
+Since 2026-12-13 the family board is **self-hosted**: `packages/server-node` (Node 22 + built-in SQLite) runs as
+the systemd unit `agy-family` on the owner's server, behind nginx, and the domain stays on Cloudflare's proxy
+(orange cloud) so members reach it exactly as before and the server's address stays private. It moved off
+Cloudflare Workers because the Worker kept answering "Worker threw exception". The database was copied from D1
+(row counts checked table by table); the Worker is kept dormant (no domain, no cron, no workers.dev URL) and
+`wrangler.jsonc` keeps it that way if Workers Builds redeploys it.
+
+- Deploy a server change: push `main`, then run `agy-family-deploy` on the server (pulls `main`, restarts the
+  unit, checks `/health`). **Pushing alone no longer updates the board.**
+- Logs: `journalctl -u agy-family` (unexpected request errors are logged with method and path only).
+- Data: `/var/lib/agy-family/agy-family.db`, backed up daily (14 kept) by `agy-family-backup.timer`.
+
 ## Install command for members
 
 ```sh
@@ -113,7 +127,7 @@ Existing members only need the first line; their next Antigravity turn migrates 
 1. Bump `FAMILY_VERSION` in `packages/core/src/local-build.mjs` and `version` in `package.json` to the same number.
 2. Run the tests: `node --test test/<name>.test.mjs` for `local-branch core host hook server sync-interval
    worker-adapter`. On Windows `client-sync` hangs and one `usage-coverage` case fails on untouched upstream code too.
-3. Commit and push `main` (pushing also redeploys the board through Cloudflare Workers Builds, about a minute).
+3. Commit and push `main`, then deploy the board (`agy-family-deploy` on the server, see above).
 4. `node scripts/release-local.mjs --publish` — builds `dist/` and publishes to the **canary** channel.
    The first time on a machine, pass `--oauth-from <dir of an installed upstream agy-family>` or set
    `AGY_OAUTH_CLIENT_ID` / `AGY_OAUTH_CLIENT_SECRET`.

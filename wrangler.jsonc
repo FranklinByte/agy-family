@@ -5,9 +5,11 @@
   "observability": {
     "enabled": true
   },
-  // Periodic proactive offline-member check (every 6 hours, included in Cloudflare Workers free tier)
+  // The family board moved to a self-hosted server on 2026-12-13 (see LOCAL.md). This Worker stays dormant:
+  // no cron, no workers.dev URL, no domain, so a Workers Builds redeploy cannot bring the old copy back.
+  "workers_dev": false,
   "triggers": {
-    "crons": ["0 */6 * * *"]
+    "crons": []
   },
   // Leaving database_id empty lets the "Deploy to Cloudflare" button
   // automatically provision a brand-new D1 database in your Cloudflare account.
