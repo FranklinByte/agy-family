@@ -11,6 +11,7 @@ import {
 } from '../device-diag.mjs';
 import { buildFamilyFeed } from '../family-feed.mjs';
 import { ackNotices } from '../notices.mjs';
+import { deviceIpStatements } from '../device-ips.mjs';
 
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
@@ -847,6 +848,9 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         now,
       ],
     });
+    writeStmts.push(
+      ...deviceIpStatements({ memberId: member.id, deviceId, ip: syncIp, country: syncGeo.country, city: syncGeo.city, now }),
+    );
 
     // High-water MAX() values are always preserved in `usage_buckets`. Only withhold coverage
     // (`usageThroughAt`) on a live material rollback touching the current hour, so deleting an

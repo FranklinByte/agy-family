@@ -95,6 +95,9 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **Status line** (1.0.7): the account in a status-line payload is remembered even when the payload has no quota
   figures; and our own tap is recognised on Windows (its path is base64 inside the command), so it is no longer
   chained to itself and is re-pointed at the self-updating install.
+- **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
+  device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
+  owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.
 - **Owner immunity**: the owner (role `manager`) is never judged against a share (`isQuotaImmune`), and is
   always listed last on the board (member table in every sort, share legend, the notices' name picker).
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored

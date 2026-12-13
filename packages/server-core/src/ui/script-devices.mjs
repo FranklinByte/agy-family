@@ -109,7 +109,9 @@ function renderAdminDeviceHealth(data) {
   const box = document.getElementById('adminDeviceHealth');
   if (!box) return;
   const stable = (data && data.clientBuilds && data.clientBuilds.stable) || '';
-  const members = ((data && data.members) || []).filter((m) => m.active !== 0 && m.active !== false);
+  const activeMembers = ((data && data.members) || []).filter((m) => m.active !== 0 && m.active !== false);
+  // The owner goes last, as on the board.
+  const members = activeMembers.filter((m) => m.role !== 'manager').concat(activeMembers.filter((m) => m.role === 'manager'));
   if (!members.length) {
     box.style.display = 'none';
     box.innerHTML = '';
@@ -164,6 +166,18 @@ function renderAdminDeviceHealth(data) {
               (Array.isArray(e.st) && e.st.length ? '<div class="dh-err-st mono">' + esc(e.st.join(' ← ')) + '</div>' : '') + '</div>').join('') +
           '</details>'
         : '';
+      // Owner only: every address this device synced from (newest first).
+      const ips = Array.isArray(dev.ipHistory) ? dev.ipHistory : [];
+      const ipHtml = ips.length
+        ? '<details class="dh-errs dh-ips"><summary>' + esc(lang === 'zh' ? 'IP 记录（' + ips.length + ' 个）' : 'IP history (' + ips.length + ')') + '</summary>' +
+            ips.map((r, i) => '<div class="dh-err"><span class="mono">' + esc(r.ip) + '</span>' +
+              (r.country || r.city ? ' <span class="ntag ntag-gray">' + esc([r.city, r.country].filter(Boolean).join(', ')) + '</span>' : '') +
+              (i === 0 ? ' <span class="ntag ntag-gray">' + esc(lang === 'zh' ? '最近' : 'latest') + '</span>' : '') +
+              '<span class="dh-ago"> ' + esc(lang === 'zh'
+                ? '首次 ' + fmtDiagTime(r.firstAt) + ' · 最近 ' + fmtDiagTime(r.lastAt) + ' · ' + r.syncs + ' 次同步'
+                : 'first ' + fmtDiagTime(r.firstAt) + ' · last ' + fmtDiagTime(r.lastAt) + ' · ' + r.syncs + ' syncs') + '</span></div>').join('') +
+          '</details>'
+        : '';
       const reportBtn = dev.reportAt
         ? '<button type="button" class="btn btn-sm dh-report-btn" data-device-report="' + esc(m.id + '|' + dev.deviceId) + '" data-device-label="' + esc(m.name + ' · ' + tag + ' ' + (dev.platform || '')) + '">' +
             esc((lang === 'zh' ? '诊断报告 · ' : 'Report · ') + fmtAgo(dev.reportAt)) + '</button>'
@@ -176,6 +190,7 @@ function renderAdminDeviceHealth(data) {
           (dev.neverSynced ? '<div class="dh-issue">' + esc(lang === 'zh' ? '这台设备还没有成功同步过，只上报了出错信息' : 'Never synced; only error reports arrived') + '</div>' : '') +
           a.issues.map((i) => '<div class="dh-issue' + (i.level === 'note' ? ' is-note' : '') + '">' + esc(i.text) + '</div>').join('') +
           errHtml +
+          ipHtml +
         '</span></div>';
     });
     if (oldHere.length) oldByMember.push('· ' + m.name + '：' + oldHere.join(lang === 'zh' ? '、' : ', '));

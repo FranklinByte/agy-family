@@ -6,6 +6,7 @@ import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { sharedClientBuilds } from '../client-download.mjs';
 import { DIAG_REQUEST_MAX_AGE_MS, loadDeviceDiagnostics, sanitizeDeviceDiag, sanitizeDiagReport } from '../device-diag.mjs';
+import { loadDeviceIpHistory } from '../device-ips.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
@@ -119,6 +120,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       deviceRows = [];
     }
     const deviceDiagnostics = await loadDeviceDiagnostics(db);
+    const deviceIps = await loadDeviceIpHistory(db);
     // Devices that reported (self-check or detailed report) but never completed a sync are listed too.
     const listedDevices = new Set((deviceRows || []).map((d) => `${d.member_id}\u0000${d.device_id}`));
     for (const key of deviceDiagnostics.keys()) {
@@ -148,6 +150,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         lastIp: d.last_ip || '',
         lastCountry: d.last_country || '',
         lastCity: d.last_city || '',
+        ipHistory: deviceIps.get(`${d.member_id}\u0000${d.device_id}`) || [],
         lastSeenAt: d.last_seen_at || null,
         firstSeenAt: d.first_seen_at || null,
         usageThroughAt: d.through_at || null,
@@ -681,6 +684,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         { sql: 'DELETE FROM device_diagnostics WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM notice_acks WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM notice_views WHERE member_id = ?', params: [id] },
+        { sql: 'DELETE FROM device_ip_history WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM diag_requests WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM subscription_quotas WHERE scope = ?', params: [`member:${id}`] },
         { sql: 'DELETE FROM web_sessions WHERE member_id = ?', params: [id] },
