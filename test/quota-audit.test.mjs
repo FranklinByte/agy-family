@@ -183,10 +183,17 @@ test('the reading archive keeps every device\'s full-precision readings, all fou
   const { archiveQuotaReading, loadQuotaReadingLog } = await import('../packages/server-core/src/stats/quota-audit.mjs');
   const db = await freshDb();
   await addMember(db, 'mA', 'Ann');
+  // The shape a synced reading has after the board normalises it (flat fields).
   const q = (at, gw, g5) => ({
     observedAt: at,
-    gemini: { weeklyPct: gw, weeklyResetAt: RESET, fiveHourPct: g5, fiveHourResetAt: T0 + 5 * H },
-    thirdParty: { weeklyPct: 99.937624, weeklyResetAt: RESET, fiveHourPct: 100, fiveHourResetAt: null },
+    geminiWeeklyPct: gw,
+    geminiWeeklyResetAt: RESET,
+    gemini5hPct: g5,
+    gemini5hResetAt: T0 + 5 * H,
+    thirdPartyWeeklyPct: 99.937624,
+    thirdPartyWeeklyResetAt: RESET,
+    thirdParty5hPct: 100,
+    thirdParty5hResetAt: null,
   });
   await archiveQuotaReading(db, q(T0, 87.26823, 92.32017), { memberId: 'mA', deviceId: 'devAnn0001', now: T0 });
   await archiveQuotaReading(db, q(T0 + 60_000, 87.26823, 92.32017), { memberId: 'mA', deviceId: 'devAnn0001', now: T0 + 60_000 }); // unchanged, 1 min later
@@ -199,6 +206,10 @@ test('the reading archive keeps every device\'s full-precision readings, all fou
   assert.deepEqual([...new Set(rows.map((r) => r.pool))].sort(), ['3p-5h', '3p-weekly', 'gemini-5h', 'gemini-weekly']);
   assert.equal(gw[0].member, 'Ann');
   assert.equal(gw[0].device, '#0001');
+
+  // The nested shape of the reconciled master quota is read too.
+  await archiveQuotaReading(db, { observedAt: T0 + 240_000, gemini: { weeklyPct: 87.2401, weeklyResetAt: RESET } }, { memberId: 'mA', deviceId: 'owner-console', now: T0 + 240_000 });
+  assert.ok((await loadQuotaReadingLog(db, { since: 0 })).some((r) => r.remainingPct === 87.2401 && r.device === '#sole'));
 });
 
 test('full-precision readings make much smaller unclaimed drops visible', async () => {
@@ -213,4 +224,34 @@ test('full-precision readings make much smaller unclaimed drops visible', async 
   assert.equal(s.length, 1);
   assert.equal(s[0].dropPct, 0.1235);
   assert.equal(s[0].endPct, 87.14478);
+});
+
+test('end to end: a verified member\'s synced reading lands in the archive at full precision; another account\'s does not', async () => {
+  const { createApp } = await import('../packages/server-core/src/index.mjs');
+  const { hashEmailSha256 } = await import('../packages/core/src/account.mjs');
+  const now = T0 + 2 * H;
+  const app = createApp({ db: createSqliteAdapter(':memory:'), adminKey: 'k', fetchFn: async () => new Response('{}'), nowFn: () => now });
+  const call = async (path, { method = 'GET', headers = {}, body } = {}) =>
+    (await app(new Request('https://board.example.com' + path, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined }))).json();
+  const m = await call('/api/admin/members', { method: 'POST', headers: { 'X-Admin-Key': 'k' }, body: { name: 'Ann', email: 'ann@example.com', quotaPct: 25 } });
+  const sync = (email, fraction, deviceId) => call('/api/sync', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + m.token },
+    body: {
+      deviceId,
+      client: { kind: 'cli', version: '1.0.8' },
+      account: { emailHash: hashEmailSha256(email), status: 'verified' },
+      buckets: [],
+      subscriptionQuota: {
+        observedAt: now,
+        planTier: 'Google AI Ultra',
+        emailHash: hashEmailSha256(email),
+        buckets: { 'gemini-weekly': { remainingFraction: fraction, resetTime: new Date(RESET).toISOString() } },
+      },
+    },
+  });
+  assert.equal((await sync('ann@example.com', 0.8726823, 'dev_ann_00001')).ok, true);
+  assert.equal((await sync('someone-else@example.com', 0.5, 'dev_ann_00002')).ok, true);
+  const out = await call('/api/admin/quota-readings?days=1', { headers: { 'X-Admin-Key': 'k' } });
+  assert.deepEqual(out.readings.map((r) => [r.pool, r.remainingPct, r.member, r.device]), [['gemini-weekly', 87.26823, 'Ann', '#0001']]);
 });

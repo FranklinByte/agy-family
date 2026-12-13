@@ -62,12 +62,23 @@ export const CREATE_QUOTA_READING_LOG_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS id
 
 let lastLogPruneAt = 0;
 
+// Readings arrive in two shapes: a synced payload as normalised by the board (flat: geminiWeeklyPct …) and the
+// reconciled master quota (nested: gemini.weeklyPct …). Both are read.
 const LOG_WINDOWS = [
-  { reading: 'gemini-weekly', fam: 'gemini', pct: 'weeklyPct', reset: 'weeklyResetAt' },
-  { reading: 'gemini-5h', fam: 'gemini', pct: 'fiveHourPct', reset: 'fiveHourResetAt' },
-  { reading: '3p-weekly', fam: 'thirdParty', pct: 'weeklyPct', reset: 'weeklyResetAt' },
-  { reading: '3p-5h', fam: 'thirdParty', pct: 'fiveHourPct', reset: 'fiveHourResetAt' },
+  { reading: 'gemini-weekly', fam: 'gemini', pct: 'weeklyPct', reset: 'weeklyResetAt', flatPct: 'geminiWeeklyPct', flatReset: 'geminiWeeklyResetAt' },
+  { reading: 'gemini-5h', fam: 'gemini', pct: 'fiveHourPct', reset: 'fiveHourResetAt', flatPct: 'gemini5hPct', flatReset: 'gemini5hResetAt' },
+  { reading: '3p-weekly', fam: 'thirdParty', pct: 'weeklyPct', reset: 'weeklyResetAt', flatPct: 'thirdPartyWeeklyPct', flatReset: 'thirdPartyWeeklyResetAt' },
+  { reading: '3p-5h', fam: 'thirdParty', pct: 'fiveHourPct', reset: 'fiveHourResetAt', flatPct: 'thirdParty5hPct', flatReset: 'thirdParty5hResetAt' },
 ];
+
+function windowValue(quota, w) {
+  const nested = quota[w.fam];
+  const rawPct = nested && nested[w.pct] !== undefined ? nested[w.pct] : quota[w.flatPct];
+  const rawReset = nested && nested[w.reset] !== undefined ? nested[w.reset] : quota[w.flatReset];
+  if (rawPct === null || rawPct === undefined || rawPct === '') return null;
+  const pct = Number(rawPct);
+  return Number.isFinite(pct) ? { pct, resetAt: Number(rawReset) || null } : null;
+}
 
 /**
  * Archives every family-account reading a device sent (all four pools, full precision), so any past drop can be
@@ -78,12 +89,11 @@ export async function archiveQuotaReading(db, quota, { memberId, deviceId = '', 
   // Figures typed in by hand are not readings from Google.
   if (!quota || !memberId || quota.source === 'manual') return;
   for (const w of LOG_WINDOWS) {
-    const fam = quota[w.fam];
-    const pct = Number(fam?.[w.pct]);
-    if (!fam || fam[w.pct] === null || fam[w.pct] === undefined || !Number.isFinite(pct)) continue;
+    const v = windowValue(quota, w);
+    if (!v) continue;
+    const { pct, resetAt } = v;
     const at = Number(quota.windowObservedAt?.[w.reading] || quota.observedAt) || now;
     if (at > now + 5 * MIN) continue;
-    const resetAt = Number(fam[w.reset]) || null;
     const last = await db.get(
       'SELECT observed_at, remaining_pct, reset_at FROM quota_reading_log WHERE pool = ? AND member_id = ? AND device_id = ? ORDER BY observed_at DESC LIMIT 1',
       [w.reading, memberId, deviceId],
