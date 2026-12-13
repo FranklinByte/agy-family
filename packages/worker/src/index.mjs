@@ -90,6 +90,9 @@ export default {
       runtime: 'cloudflare-workers',
       autoMigrate: false,
       defer: ctx && typeof ctx.waitUntil === 'function' ? (promise) => ctx.waitUntil(promise) : null,
+      onError: (err, { method, path }) => {
+        console.error(`[agy-family] ${method} ${path} failed:`, err?.stack || err?.message || err);
+      },
     });
     return app(request);
   },

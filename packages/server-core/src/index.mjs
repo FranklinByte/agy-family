@@ -48,6 +48,8 @@ export function createApp({
   authRateLimit = { maxFailures: 5, windowMs: 120_000, lockMs: 60_000 },
   // Keeps a promise running after the response was sent (Workers: `ctx.waitUntil`). Optional.
   defer = null,
+  // Told about unexpected errors (not the 4xx HttpErrors) so a self-hosted server can log them. Optional.
+  onError = null,
 } = {}) {
   let migrated = false;
   const auth = createAuthHelpers({ db, adminKey, publicBaseUrl, authRateLimit });
@@ -299,6 +301,13 @@ export function createApp({
       if (err instanceof HttpError) {
         const allowCors = !path.startsWith('/api/admin/') && !path.startsWith('/api/auth/');
         return withTransportHeaders(jsonRes({ error: err.message }, err.status, {}, { allowCors }));
+      }
+      if (typeof onError === 'function') {
+        try {
+          onError(err, { method: request.method, path });
+        } catch {
+          // A logging failure must not change the response.
+        }
       }
       return withTransportHeaders(jsonRes({ error: 'Internal server error.' }, 500, {}, { allowCors: false }));
     }

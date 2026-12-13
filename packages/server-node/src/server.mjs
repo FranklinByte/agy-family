@@ -59,6 +59,13 @@ export function startNodeServer({
     envDefaults: mergedDefaults,
     runtime: 'node-sqlite',
     autoMigrate: true,
+    // Node keeps running after the response, so background work only needs its errors caught.
+    defer: (promise) => {
+      Promise.resolve(promise).catch((err) => console.error('[agy-family] background task failed:', err?.message || err));
+    },
+    onError: (err, { method, path }) => {
+      console.error(`[agy-family] ${method} ${path} failed:`, err?.stack || err?.message || err);
+    },
   });
 
   const server = createServer(async (req, res) => {
@@ -125,9 +132,16 @@ export function startNodeServer({
       res.writeHead(webRes.status, outHeaders);
       const buf = Buffer.from(await webRes.arrayBuffer());
       res.end(buf);
-    } catch {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Internal server error' }));
+    } catch (err) {
+      // Path only (no query string): queries can carry tokens.
+      const where = `${req.method} ${String(req.url || '').split('?')[0]}`;
+      console.error(`[agy-family] ${where} failed:`, err?.stack || err?.message || err);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Internal server error' }));
+      } else {
+        res.destroy();
+      }
     }
   });
 
