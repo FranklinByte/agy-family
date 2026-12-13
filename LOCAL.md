@@ -48,10 +48,18 @@ else's usage is missing; (2) after the first install, fixing things must not req
   devices uploads one detailed report (install, hooks, update and sync state, Antigravity folders, full error
   log) after its next turn. Read it with 诊断报告 in the console (copyable) or `agy-family diagnose <name>`.
   Tables: `device_diagnostics.report_json/report_at`, `diag_requests` (requests expire after 24 h).
-- **Unverified-peer safeguard** (`usage-coverage.mjs`, `quota-reconcile.mjs`, `caps-lock.mjs`): a member seen
-  syncing from a non-family account during a quota cycle has unknown consumption for that cycle. While such a
-  peer exists, other members are auto-locked only at `UNVERIFIED_PEER_LOCK_FACTOR` (2×) of their own quota
-  instead of 1×, because proportional attribution may be inflating their share.
+- **No unverified-peer safeguard** (removed 2026-12-13, owner's decision): a member seen on a non-family account no
+  longer raises anyone else's lock threshold; everyone is locked at their own share. Unexplained consumption is
+  surfaced as evidence instead (next item).
+- **Unclaimed quota drops** (`stats/quota-audit.mjs`, 家庭组管理 → 额度核对, `GET /api/admin/quota-audit`): every
+  accepted weekly-pool reading is stored (`quota_readings`, 35 days) and every device's account state over time
+  (`device_account_log`, 60 days). Each interval in which the pool fell is compared with the usage reported around
+  it (buckets touching the interval ±1 h count in full, erring towards "claimed"); neighbouring unexplained
+  intervals are joined, and a stretch with ≥ 0.3% unclaimed (and more than half of its drop) is listed with what
+  every device was doing: reported usage, synced past it with nothing, on another account, silent, or not yet
+  synced (`waiting` for 24 h). The $→% rate is the median over ≥ 3 reported stretches; until then a rough average
+  of stretches that had reported usage, and the whole-cycle comparison is not shown. 复制证据 gives text for the
+  members' group. The 25% shares are still computed as before; nothing is taken away from anyone.
 - **Family notices** (`packages/server-core/src/notices.mjs`, `ui/script-notices.mjs`, `ui/styles-notices.mjs`):
   the admin posts plain-text notices under 家庭组管理 → 公告管理 (`/api/admin/notices`); everyone who can open the
   board reads them from the 公告 button or at `/notices` (`GET /api/notices`, same access rule as the board).

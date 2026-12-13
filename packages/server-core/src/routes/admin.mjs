@@ -7,6 +7,7 @@ import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { sharedClientBuilds } from '../client-download.mjs';
 import { DIAG_REQUEST_MAX_AGE_MS, loadDeviceDiagnostics, sanitizeDeviceDiag, sanitizeDiagReport } from '../device-diag.mjs';
 import { loadDeviceIpHistory } from '../device-ips.mjs';
+import { computeUnclaimedDrops, recordQuotaReadings } from '../stats/quota-audit.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
@@ -685,6 +686,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         { sql: 'DELETE FROM notice_acks WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM notice_views WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_ip_history WHERE member_id = ?', params: [id] },
+        { sql: 'DELETE FROM device_account_log WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM diag_requests WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM subscription_quotas WHERE scope = ?', params: [`member:${id}`] },
         { sql: 'DELETE FROM web_sessions WHERE member_id = ?', params: [id] },
@@ -817,6 +819,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const settings = await loadSettings(db, envDefaults);
     const masterSubscriptionQuota = await loadMasterSubscriptionQuota(db, now);
     await recordPoolChanges(db, prevMasterQuota, masterSubscriptionQuota);
+    await recordQuotaReadings(db, masterSubscriptionQuota, { memberId: mgr?.id || null, now });
     await maybeAlertLowMasterQuota({ db, masterQuota: masterSubscriptionQuota, settings, now, fetchFn });
     if (masterSubscriptionQuota?.configured) {
       const todayBoard = await buildBoardPayload(db, { period: 'today', envDefaults, now });
@@ -893,6 +896,13 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const id = safeDecodeURIComponent(creditDeleteMatch[1]);
     await db.run('DELETE FROM credit_snapshots WHERE id = ?', [id]);
     return adminJsonRes({ ok: true, deleted: id });
+  }
+
+  // Stretches where the family quota went down but the reported usage cannot account for it, with evidence.
+  if (request.method === 'GET' && path === '/api/admin/quota-audit') {
+    const settings = await loadSettings(db, envDefaults);
+    const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
+    return adminJsonRes(await computeUnclaimedDrops(db, { settings, now, lang }));
   }
 
   if (request.method === 'GET' && path === '/api/admin/notices') {

@@ -52,7 +52,7 @@ import {
 } from '../packages/server-core/src/client-download.mjs';
 import { sanitizeDeviceDiag } from '../packages/server-core/src/device-diag.mjs';
 import { createApp } from '../packages/server-core/src/index.mjs';
-import { evaluateMemberLockState, isHeldForUnverifiedPeer, UNVERIFIED_PEER_LOCK_FACTOR } from '../packages/server-core/src/stats/caps-lock.mjs';
+import { evaluateMemberLockState } from '../packages/server-core/src/stats/caps-lock.mjs';
 import { assessQuotaWindows } from '../packages/server-core/src/usage-coverage.mjs';
 
 const REPO = 'family-owner/agy-family';
@@ -543,7 +543,7 @@ test('quota windows flag members seen on a non-family account in the current cyc
   assert.deepEqual(out['gemini-weekly'].info.suspectMembers, ['Bob']);
 });
 
-test('auto-lock holds back for other members while a peer has unknown usage', () => {
+test('a member on a non-family account does not hold back anyone else\'s lock', () => {
   const pool = (memberPoolPct, extra = {}) => ({
     available: true,
     poolKey: 'gemini',
@@ -567,25 +567,9 @@ test('auto-lock holds back for other members while a peer has unknown usage', ()
       subscriptionUsage: { gemini, thirdParty: { available: false } },
       now: Date.UTC(2026, 11, 13),
     });
-
-  assert.equal(UNVERIFIED_PEER_LOCK_FACTOR, 2);
-  assert.equal(isHeldForUnverifiedPeer(pool(30, { suspectPeers: ['Bob'] })), true);
-  assert.equal(isHeldForUnverifiedPeer(pool(50, { suspectPeers: ['Bob'] })), false);
-  assert.equal(isHeldForUnverifiedPeer(pool(30)), false);
-
-  // Everyone accounted for: over quota locks as before.
   assert.equal(evaluate(pool(30)).locked, true);
-
-  // A peer was on a non-family account this cycle: 30% of a 25% quota may be an artefact of their missing usage.
-  const held = evaluate(pool(30, { suspectPeers: ['Bob'] }));
-  assert.equal(held.locked, false);
-  assert.equal(held.deferred, true);
-  assert.equal(held.deferReason, 'unverified-peer');
-  assert.deepEqual(held.pendingMembers, ['Bob']);
-
-  // Twice the quota cannot be explained that way: locked regardless.
-  assert.equal(evaluate(pool(55, { suspectPeers: ['Bob'] })).locked, true);
-  // Under quota: nothing to do either way.
+  // The owner chose 25% for everyone, whatever another member's account looks like.
+  assert.equal(evaluate(pool(30, { suspectPeers: ['Bob'] })).locked, true);
   assert.equal(evaluate(pool(20, { suspectPeers: ['Bob'] })).locked, false);
 });
 

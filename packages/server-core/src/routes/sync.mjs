@@ -12,6 +12,7 @@ import {
 import { buildFamilyFeed } from '../family-feed.mjs';
 import { ackNotices } from '../notices.mjs';
 import { deviceIpStatements } from '../device-ips.mjs';
+import { deviceAccountStatements, recordQuotaReadings } from '../stats/quota-audit.mjs';
 
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
@@ -850,6 +851,8 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     });
     writeStmts.push(
       ...deviceIpStatements({ memberId: member.id, deviceId, ip: syncIp, country: syncGeo.country, city: syncGeo.city, now }),
+      // Which account this device was on, and when: evidence for the owner's unclaimed-drop report.
+      ...deviceAccountStatements({ memberId: member.id, deviceId, status: accountStatus, now }),
     );
 
     // High-water MAX() values are always preserved in `usage_buckets`. Only withhold coverage
@@ -1017,6 +1020,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         fetchFn,
       });
       await recordPoolChanges(db, prevMasterQuota, masterSubscriptionQuota);
+      await recordQuotaReadings(db, masterSubscriptionQuota, { memberId: member.id, now });
       await maybeAlertLowMasterQuota({ db, masterQuota: masterSubscriptionQuota, settings, now, fetchFn });
     }
 

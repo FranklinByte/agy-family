@@ -328,6 +328,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         <!-- Tab 1: Members -->
         <div class="tab-pane active" id="pane-members">
           <div id="adminDeviceHealth" class="device-health-box" style="display:none"></div>
+          <div id="adminQuotaAudit" class="device-health-box" style="display:none"></div>
           <div class="sec-h" data-i18n="addMember">添加家庭成员</div>
           <div class="row-2">
             <div class="field"><label data-i18n="name">成员姓名 / 昵称</label><input id="newMemberName" placeholder="如：小明" /></div>
