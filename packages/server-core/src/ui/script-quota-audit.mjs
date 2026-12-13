@@ -93,9 +93,12 @@ function renderQuotaAudit(data) {
       '<span class="dh-title">' + esc(lang === 'zh' ? '额度核对' : 'Quota check') + '</span>' +
       '<span class="dh-summary ' + (unclaimedTotal ? 'is-bad' : 'is-ok') + '">' + esc(summary) + '</span>' +
       (waiting ? '<span class="dh-sub">' + esc(lang === 'zh' ? waiting + ' 段等待设备同步' : waiting + ' waiting for devices') + '</span>' : '') +
-    '</div></div>' +
+    '</div>' +
+      '<button type="button" class="btn btn-sm" data-qa-export title="' + esc(lang === 'zh' ? '每台设备上报的谷歌额度读数原样存档（保留 400 天），导出近 30 天为表格' : 'Every reading as reported, kept 400 days; exports the last 30 days') + '">' +
+        esc(lang === 'zh' ? '导出读数存档' : 'Export readings') + '</button>' +
+    '</div>' +
     '<div class="dh-issue is-note">' + esc(lang === 'zh'
-      ? 'Google 的额度掉了、但同一段时间没人上报对应用量时列在这里（近 14 天，小于 ' + (data.minUnclaimedPct || 0.3) + '% 的不算）。点开看每台设备当时的情况，可以复制发到群里一起核对。'
+      ? 'Google 的额度掉了、但同一段时间没人上报对应用量时列在这里（近 14 天；精确读数小于 ' + (data.minUnclaimedPctFine || 0.05) + '%、旧版客户端的粗略读数小于 ' + (data.minUnclaimedPct || 0.3) + '% 的不算）。点开看每台设备当时的情况，可以复制发到群里一起核对。'
       : 'Stretches where the quota fell but nobody reported matching usage (last 14 days).') + '</div>' +
     (cycleLines.length ? '<div class="dh-issue is-note mono">' + esc(cycleLines.join(' · ')) + '</div>' : '') +
     (items.length ? '<div class="qa-list">' + items.join('') + '</div>' : '');
@@ -111,7 +114,45 @@ async function loadQuotaAudit() {
   }
 }
 
+const QA_POOL_NAMES = { 'gemini-weekly': ['Gemini 周', 'Gemini weekly'], 'gemini-5h': ['Gemini 5 小时', 'Gemini 5h'], '3p-weekly': ['Claude 周', 'Claude weekly'], '3p-5h': ['Claude 5 小时', 'Claude 5h'] };
+function qaBeijing(ms) {
+  if (!ms) return '';
+  const d = new Date(Number(ms) + 8 * 3600000);
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds());
+}
+function qaCsvCell(v) {
+  const t = String(v === null || v === undefined ? '' : v);
+  return /[",]/.test(t) || t.indexOf(QA_NL) !== -1 ? '"' + t.split('"').join('""') + '"' : t;
+}
+async function exportQuotaReadings() {
+  const data = await adminReq('/api/admin/quota-readings?days=30');
+  const rows = Array.isArray(data.readings) ? data.readings : [];
+  const head = lang === 'zh' ? ['读到的时间（北京）', '额度池', '剩余百分比', '下次重置（北京）', '上报成员', '设备', '看板收到的时间（北京）'] : ['Observed (UTC+8)', 'Pool', 'Remaining %', 'Resets (UTC+8)', 'Member', 'Device', 'Received (UTC+8)'];
+  const lines = [head.join(',')].concat(rows.map((r) => [
+    qaBeijing(r.observedAt), (QA_POOL_NAMES[r.pool] || [r.pool, r.pool])[lang === 'zh' ? 0 : 1], r.remainingPct, qaBeijing(r.resetAt), r.member, r.device, qaBeijing(r.receivedAt),
+  ].map(qaCsvCell).join(',')));
+  const blob = new Blob([String.fromCharCode(0xFEFF) + lines.join(QA_NL)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'quota-readings-' + qaBeijing(Date.now()).slice(0, 10) + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  showToast(lang === 'zh' ? '已导出 ' + rows.length + ' 条读数' : rows.length + ' readings exported');
+}
+
 document.getElementById('adminQuotaAudit').addEventListener('click', async (e) => {
+  if (e.target.closest('[data-qa-export]')) {
+    try {
+      await exportQuotaReadings();
+    } catch (err) {
+      showToast(err.message || String(err), 'err');
+    }
+    return;
+  }
   const btn = e.target.closest('[data-qa-copy]');
   if (!btn) return;
   const text = quotaAuditTexts[Number(btn.getAttribute('data-qa-copy'))];

@@ -812,3 +812,32 @@ test('status line tap: our own command is recognised on Windows too, and is neve
   writeFileSync(settingsFile, JSON.stringify({ statusLine: { type: 'command', command: 'starship statusline', enabled: true } }));
   assert.equal(installStatusLineTap({ executable: '/usr/bin/node', cliPath: '/x/agy-family/launcher.mjs', home, platform: 'linux' }).chainedCommand, 'starship statusline');
 });
+
+test('the client keeps Google\'s quota precision instead of rounding it to 0.01%', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { ingestStatusLineQuotaPayload } = await import('../packages/core/src/quota.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'agf-precision-'));
+  try {
+    const out = ingestStatusLineQuotaPayload(
+      {
+        email: 'precision@example.com',
+        plan_tier: 'ULTRA',
+        quota: {
+          'gemini-weekly': { remaining_fraction: 0.8726823, reset_time: '2026-12-19T06:59:03Z' },
+          '3p-weekly': { remaining_fraction: 0.99937624, reset_time: '2026-12-19T07:00:10Z' },
+        },
+      },
+      { home, now: Date.UTC(2026, 11, 13, 12) },
+    );
+    assert.equal(out.quota.buckets['gemini-weekly'].remainingFraction, 0.8726823);
+    assert.equal(out.quota.buckets['3p-weekly'].remainingFraction, 0.99937624);
+  } finally {
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Windows may hold the folder briefly.
+    }
+  }
+});

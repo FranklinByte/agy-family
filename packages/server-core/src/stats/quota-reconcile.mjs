@@ -17,22 +17,28 @@ export function normalizePlanTierLabel(raw) {
   return s.slice(0, 40);
 }
 
+// Google reports the remaining share with 7–8 significant digits (e.g. 0.8726823). Keep it to 0.00001% so a single
+// session shows up as a change; the page rounds for display.
+export function roundQuotaPct(n) {
+  return Math.round(Number(n) * 100_000) / 100_000;
+}
+
 function parseQuotaPct(bucket, directPct) {
   if (directPct !== undefined && directPct !== null && directPct !== '') {
     const n = Number(directPct);
-    if (Number.isFinite(n)) return Math.round(Math.max(0, Math.min(100, n)) * 10) / 10;
+    if (Number.isFinite(n)) return roundQuotaPct(Math.max(0, Math.min(100, n)));
   }
   if (!bucket || typeof bucket !== 'object' || bucket.disabled === true) return null;
   if (bucket.remainingPct !== undefined && bucket.remainingPct !== null && bucket.remainingPct !== '') {
     const n = Number(bucket.remainingPct);
-    if (Number.isFinite(n)) return Math.round(Math.max(0, Math.min(100, n)) * 10) / 10;
+    if (Number.isFinite(n)) return roundQuotaPct(Math.max(0, Math.min(100, n)));
   }
   const frac = bucket.remainingFraction ?? bucket.remaining_fraction ?? bucket.remaining;
   if (frac !== undefined && frac !== null && frac !== '') {
     const f = Number(frac);
     if (Number.isFinite(f)) {
       const pct = f > 1 && f <= 100 ? f : f * 100;
-      return Math.round(Math.max(0, Math.min(100, pct)) * 10) / 10;
+      return roundQuotaPct(Math.max(0, Math.min(100, pct)));
     }
   }
   return null;

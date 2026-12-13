@@ -1,7 +1,12 @@
 import { ADD_DEVICE_REPORT_COLUMNS_SQL, CREATE_DEVICE_DIAGNOSTICS_SQL, CREATE_DIAG_REQUESTS_SQL } from './device-diag.mjs';
 import { CREATE_CLIENT_BUILDS_SQL } from './client-download.mjs';
 import { CREATE_DEVICE_IP_HISTORY_SQL, SEED_DEVICE_IP_HISTORY_SQL } from './device-ips.mjs';
-import { CREATE_DEVICE_ACCOUNT_LOG_SQL, CREATE_QUOTA_READINGS_SQL } from './stats/quota-audit.mjs';
+import {
+  CREATE_DEVICE_ACCOUNT_LOG_SQL,
+  CREATE_QUOTA_READING_LOG_INDEX_SQL,
+  CREATE_QUOTA_READING_LOG_SQL,
+  CREATE_QUOTA_READINGS_SQL,
+} from './stats/quota-audit.mjs';
 import { ADD_NOTICE_EXPIRED_COLUMN_SQL, ADD_NOTICE_REMIND_COLUMN_SQL, CREATE_NOTICE_ACKS_SQL, CREATE_NOTICE_VIEWS_SQL, CREATE_NOTICES_SQL } from './notices.mjs';
 // Unified SQLite / Cloudflare D1 schema.
 // Identical SQL works on both Cloudflare D1 and Node.js built-in node:sqlite.
@@ -155,6 +160,8 @@ export const SCHEMA_STATEMENTS = Object.freeze([
   SEED_DEVICE_IP_HISTORY_SQL,
   CREATE_QUOTA_READINGS_SQL,
   CREATE_DEVICE_ACCOUNT_LOG_SQL,
+  CREATE_QUOTA_READING_LOG_SQL,
+  CREATE_QUOTA_READING_LOG_INDEX_SQL,
   `CREATE TABLE IF NOT EXISTS device_sync_coverage (
     member_id TEXT NOT NULL,
     device_id TEXT NOT NULL,

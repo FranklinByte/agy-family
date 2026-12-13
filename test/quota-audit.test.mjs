@@ -178,3 +178,39 @@ test('a drop far bigger than what was reported at the same time is listed too', 
   assert.equal(s.people.find((p) => p.name === 'Ben').devices[0].kind, 'reported');
   assert.ok(g.cycle.claimedPct != null, 'the whole cycle is compared once the rate is measured');
 });
+
+test('the reading archive keeps every device\'s full-precision readings, all four pools, and exports them', async () => {
+  const { archiveQuotaReading, loadQuotaReadingLog } = await import('../packages/server-core/src/stats/quota-audit.mjs');
+  const db = await freshDb();
+  await addMember(db, 'mA', 'Ann');
+  const q = (at, gw, g5) => ({
+    observedAt: at,
+    gemini: { weeklyPct: gw, weeklyResetAt: RESET, fiveHourPct: g5, fiveHourResetAt: T0 + 5 * H },
+    thirdParty: { weeklyPct: 99.937624, weeklyResetAt: RESET, fiveHourPct: 100, fiveHourResetAt: null },
+  });
+  await archiveQuotaReading(db, q(T0, 87.26823, 92.32017), { memberId: 'mA', deviceId: 'devAnn0001', now: T0 });
+  await archiveQuotaReading(db, q(T0 + 60_000, 87.26823, 92.32017), { memberId: 'mA', deviceId: 'devAnn0001', now: T0 + 60_000 }); // unchanged, 1 min later
+  await archiveQuotaReading(db, q(T0 + 120_000, 87.25101, 92.11876), { memberId: 'mA', deviceId: 'devAnn0001', now: T0 + 120_000 });
+  await archiveQuotaReading(db, { ...q(T0 + 180_000, 50, 50), source: 'manual' }, { memberId: 'mA', deviceId: 'devAnn0001', now: T0 + 180_000 });
+
+  const rows = await loadQuotaReadingLog(db, { since: 0 });
+  const gw = rows.filter((r) => r.pool === 'gemini-weekly');
+  assert.deepEqual(gw.map((r) => r.remainingPct), [87.26823, 87.25101], 'full precision, unchanged repeat thinned, hand-typed ignored');
+  assert.deepEqual([...new Set(rows.map((r) => r.pool))].sort(), ['3p-5h', '3p-weekly', 'gemini-5h', 'gemini-weekly']);
+  assert.equal(gw[0].member, 'Ann');
+  assert.equal(gw[0].device, '#0001');
+});
+
+test('full-precision readings make much smaller unclaimed drops visible', async () => {
+  const db = await freshDb();
+  await addMember(db, 'mA', 'Ann');
+  const late = T0 + 30 * H;
+  await addDevice(db, 'mA', 'devAnn0001', 'macOS', { lastSeenAt: late, throughAt: late });
+  // 0.12345% gone with nothing reported: below the 0.3% bar for rounded readings, above the 0.05% bar for fine ones.
+  await recordQuotaReadings(db, quotaAt(T0 + 2 * H, 87.26823), { now: T0 + 2 * H });
+  await recordQuotaReadings(db, quotaAt(T0 + 3 * H, 87.14478), { now: T0 + 3 * H });
+  const s = (await computeUnclaimedDrops(db, { now: T0 + 40 * H, days: 3 })).pools[0].stretches;
+  assert.equal(s.length, 1);
+  assert.equal(s[0].dropPct, 0.1235);
+  assert.equal(s[0].endPct, 87.14478);
+});

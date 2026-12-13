@@ -12,7 +12,7 @@ import {
 import { buildFamilyFeed } from '../family-feed.mjs';
 import { ackNotices } from '../notices.mjs';
 import { deviceIpStatements } from '../device-ips.mjs';
-import { deviceAccountStatements, recordQuotaReadings } from '../stats/quota-audit.mjs';
+import { archiveQuotaReading, deviceAccountStatements, recordQuotaReadings } from '../stats/quota-audit.mjs';
 
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
@@ -890,6 +890,14 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       const canWriteMasterQuota = boundHash ? quotaVerifiedForBound : (!isMismatch || isExplicitMaster);
       const safeLabel = normSubQuota.accountLabel || member.email_hint || member.name || '';
       const memberRowSource = boundHash ? 'sync-verified' : member.role === 'manager' ? 'sync' : 'sync-unbound';
+      // The archive keeps every family-account reading, exactly as the device sent it, for later disputes.
+      if (quotaVerifiedForBound || (!boundHash && member.role === 'manager' && canWriteMasterQuota)) {
+        try {
+          await archiveQuotaReading(db, normSubQuota, { memberId: member.id, deviceId, now });
+        } catch {
+          // The archive must never fail a sync.
+        }
+      }
       if (canWriteMemberQuota) {
         writeStmts.push({
           sql: UPSERT_SUBSCRIPTION_QUOTA_SQL,

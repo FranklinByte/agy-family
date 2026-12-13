@@ -1900,10 +1900,10 @@ function renderBoard(d) {
     const tp = mq.thirdParty || {};
     const parts = [];
     if (g.weeklyPct !== null && g.weeklyPct !== undefined) {
-      parts.push('Gemini ' + (lang === 'zh' ? '周 ' : 'wk ') + g.weeklyPct + '%' + (g.weeklyResetInMs ? ' (' + fmtResetCountdown(g.weeklyResetInMs) + ')' : '') + (g.fiveHourPct !== null ? ' · 5h ' + g.fiveHourPct + '%' : ''));
+      parts.push('Gemini ' + (lang === 'zh' ? '周 ' : 'wk ') + (Math.round(Number(g.weeklyPct) * 10) / 10) + '%' + (g.weeklyResetInMs ? ' (' + fmtResetCountdown(g.weeklyResetInMs) + ')' : '') + (g.fiveHourPct !== null ? ' · 5h ' + g.fiveHourPct + '%' : ''));
     }
     if (tp.weeklyPct !== null && tp.weeklyPct !== undefined && (tp.weeklyPct <= 20 || (tp.fiveHourPct !== null && tp.fiveHourPct <= 20))) {
-      parts.push('Claude ' + (lang === 'zh' ? '周 ' : 'wk ') + tp.weeklyPct + '%' + (tp.fiveHourPct !== null ? ' · 5h ' + tp.fiveHourPct + '%' : ''));
+      parts.push('Claude ' + (lang === 'zh' ? '周 ' : 'wk ') + (Math.round(Number(tp.weeklyPct) * 10) / 10) + '%' + (tp.fiveHourPct !== null ? ' · 5h ' + (Math.round(Number(tp.fiveHourPct) * 10) / 10) + '%' : ''));
     }
     banner.innerHTML = warnSvg +
       '<div><span class="callout-strong">' +

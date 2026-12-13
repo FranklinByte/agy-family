@@ -7,7 +7,7 @@ import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { sharedClientBuilds } from '../client-download.mjs';
 import { DIAG_REQUEST_MAX_AGE_MS, loadDeviceDiagnostics, sanitizeDeviceDiag, sanitizeDiagReport } from '../device-diag.mjs';
 import { loadDeviceIpHistory } from '../device-ips.mjs';
-import { computeUnclaimedDrops, recordQuotaReadings } from '../stats/quota-audit.mjs';
+import { archiveQuotaReading, computeUnclaimedDrops, loadQuotaReadingLog, recordQuotaReadings } from '../stats/quota-audit.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
@@ -820,6 +820,13 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const masterSubscriptionQuota = await loadMasterSubscriptionQuota(db, now);
     await recordPoolChanges(db, prevMasterQuota, masterSubscriptionQuota);
     await recordQuotaReadings(db, masterSubscriptionQuota, { memberId: mgr?.id || null, now });
+    if (mgr?.id) {
+      try {
+        await archiveQuotaReading(db, normWithLabel, { memberId: mgr.id, deviceId: 'owner-console', now });
+      } catch {
+        // The archive must never fail the update.
+      }
+    }
     await maybeAlertLowMasterQuota({ db, masterQuota: masterSubscriptionQuota, settings, now, fetchFn });
     if (masterSubscriptionQuota?.configured) {
       const todayBoard = await buildBoardPayload(db, { period: 'today', envDefaults, now });
@@ -903,6 +910,12 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const settings = await loadSettings(db, envDefaults);
     const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
     return adminJsonRes(await computeUnclaimedDrops(db, { settings, now, lang }));
+  }
+
+  // The quota reading archive, for export (the page turns it into a CSV file).
+  if (request.method === 'GET' && path === '/api/admin/quota-readings') {
+    const days = Math.max(1, Math.min(400, Number(url.searchParams.get('days')) || 30));
+    return adminJsonRes({ days, readings: await loadQuotaReadingLog(db, { since: now - days * 86_400_000 }) });
   }
 
   if (request.method === 'GET' && path === '/api/admin/notices') {

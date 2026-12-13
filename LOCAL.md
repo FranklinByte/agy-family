@@ -51,11 +51,18 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **No unverified-peer safeguard** (removed 2026-12-13, owner's decision): a member seen on a non-family account no
   longer raises anyone else's lock threshold; everyone is locked at their own share. Unexplained consumption is
   surfaced as evidence instead (next item).
+- **Quota precision and archive**: Google reports the remaining share with 7–8 significant digits (0.8726823). Since
+  1.0.8 the client keeps it (it used to round to 0.0001 of the fraction) and the board keeps 0.00001% (it used to
+  round to 0.1%; the page still rounds for display). Every family-account reading a device sends — all four pools —
+  is archived in `quota_reading_log` (400 days; unchanged repeats from one device at most every 10 min; hand-typed
+  figures excluded); 额度核对 → 导出读数存档 downloads the last 30 days as CSV (`GET /api/admin/quota-readings`).
+  The board's sync interval was lowered to 60 s on 2026-12-13 so active devices read the quota every minute.
 - **Unclaimed quota drops** (`stats/quota-audit.mjs`, 家庭组管理 → 额度核对, `GET /api/admin/quota-audit`): every
   accepted weekly-pool reading is stored (`quota_readings`, 35 days) and every device's account state over time
   (`device_account_log`, 60 days). Each interval in which the pool fell is compared with the usage reported around
   it (buckets touching the interval ±1 h count in full, erring towards "claimed"); neighbouring unexplained
-  intervals are joined, and a stretch with ≥ 0.3% unclaimed (and more than half of its drop) is listed with what
+  intervals are joined, and a stretch with ≥ 0.05% unclaimed on full-precision readings (≥ 0.3% on readings
+  rounded to 0.1% by older clients), and more than half of its drop, is listed with what
   every device was doing: reported usage, synced past it with nothing, on another account, silent, or not yet
   synced (`waiting` for 24 h). The $→% rate is the median over ≥ 3 reported stretches; until then a rough average
   of stretches that had reported usage, and the whole-cycle comparison is not shown. 复制证据 gives text for the

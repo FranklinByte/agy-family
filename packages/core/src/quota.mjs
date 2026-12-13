@@ -237,7 +237,8 @@ function normalizeBucketEntry(raw, observedAt) {
   if (!raw || typeof raw !== 'object' || raw.disabled === true) return null;
   const f = Number(raw.remaining_fraction ?? raw.remainingFraction ?? raw.remaining);
   if (!Number.isFinite(f) || f < 0) return null;
-  const clamped = Math.round(Math.max(0, Math.min(1, f > 1 && f <= 100 ? f / 100 : f)) * 10_000) / 10_000;
+  // Keep Google's precision (7–8 significant digits, e.g. 0.8726823): the board measures single sessions with it.
+  const clamped = Math.round(Math.max(0, Math.min(1, f > 1 && f <= 100 ? f / 100 : f)) * 1e9) / 1e9;
   const rawReset = raw.reset_ts ?? raw.resetAt ?? raw.reset_time ?? raw.resetTime ?? null;
   let resetTime = null;
   let resetTs = null;

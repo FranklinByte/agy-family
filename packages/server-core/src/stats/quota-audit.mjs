@@ -7,7 +7,8 @@
 // another account, or not synced since). Nothing here is shown on the public board.
 //
 // Inputs, all recorded by the board itself:
-//   quota_readings      every accepted reading of the weekly pools (deduplicated, kept 35 days)
+//   quota_readings      every accepted reading of the weekly pools, one series (deduplicated, kept 400 days)
+//   quota_reading_log   the archive: every reading every device sent, all four pools, full precision (400 days)
 //   device_account_log  per device, which account state its syncs reported and from when to when (kept 60 days)
 //   usage_buckets       hourly usage per device and model (already there)
 
@@ -20,12 +21,16 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const RESET_TOLERANCE = 10 * MIN;
 
-export const QUOTA_READING_RETENTION_MS = 35 * DAY;
+// Kept long enough to settle a dispute about any past week.
+export const QUOTA_READING_RETENTION_MS = 400 * DAY;
 export const ACCOUNT_LOG_RETENTION_MS = 60 * DAY;
 // An unchanged reading is still stored after this long, so a later drop can be placed in a short stretch of time.
 const UNCHANGED_READING_EVERY_MS = 10 * MIN;
-// Google reports the weekly pools to 0.1%; anything below 0.3% is too close to rounding to call.
+// Readings rounded to 0.1% (older clients) cannot support a call below 0.3%; full-precision readings (Google gives
+// 7–8 significant digits) can, down to 0.05%.
 export const MIN_UNCLAIMED_PCT = 0.3;
+export const MIN_UNCLAIMED_PCT_FINE = 0.05;
+const isFinePct = (pct) => Math.abs(Number(pct) * 10 - Math.round(Number(pct) * 10)) > 1e-6;
 // After this long every device has had its chance to upload; a stretch still unexplained is reported as such.
 const SYNC_GRACE_MS = 24 * HOUR;
 
@@ -42,6 +47,77 @@ export const CREATE_QUOTA_READINGS_SQL = `CREATE TABLE IF NOT EXISTS quota_readi
   member_id TEXT,
   PRIMARY KEY (pool, observed_at)
 )`;
+
+export const CREATE_QUOTA_READING_LOG_SQL = `CREATE TABLE IF NOT EXISTS quota_reading_log (
+  pool TEXT NOT NULL,
+  observed_at INTEGER NOT NULL,
+  received_at INTEGER NOT NULL,
+  remaining_pct REAL NOT NULL,
+  reset_at INTEGER,
+  member_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  PRIMARY KEY (pool, observed_at, member_id, device_id)
+)`;
+export const CREATE_QUOTA_READING_LOG_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_quota_reading_log_time ON quota_reading_log (observed_at)';
+
+let lastLogPruneAt = 0;
+
+const LOG_WINDOWS = [
+  { reading: 'gemini-weekly', fam: 'gemini', pct: 'weeklyPct', reset: 'weeklyResetAt' },
+  { reading: 'gemini-5h', fam: 'gemini', pct: 'fiveHourPct', reset: 'fiveHourResetAt' },
+  { reading: '3p-weekly', fam: 'thirdParty', pct: 'weeklyPct', reset: 'weeklyResetAt' },
+  { reading: '3p-5h', fam: 'thirdParty', pct: 'fiveHourPct', reset: 'fiveHourResetAt' },
+];
+
+/**
+ * Archives every family-account reading a device sent (all four pools, full precision), so any past drop can be
+ * shown later exactly as it was reported. An unchanged value from the same device is stored at most every 10 min.
+ * Call only for readings verified to belong to the family account.
+ */
+export async function archiveQuotaReading(db, quota, { memberId, deviceId = '', now = Date.now() } = {}) {
+  // Figures typed in by hand are not readings from Google.
+  if (!quota || !memberId || quota.source === 'manual') return;
+  for (const w of LOG_WINDOWS) {
+    const fam = quota[w.fam];
+    const pct = Number(fam?.[w.pct]);
+    if (!fam || fam[w.pct] === null || fam[w.pct] === undefined || !Number.isFinite(pct)) continue;
+    const at = Number(quota.windowObservedAt?.[w.reading] || quota.observedAt) || now;
+    if (at > now + 5 * MIN) continue;
+    const resetAt = Number(fam[w.reset]) || null;
+    const last = await db.get(
+      'SELECT observed_at, remaining_pct, reset_at FROM quota_reading_log WHERE pool = ? AND member_id = ? AND device_id = ? ORDER BY observed_at DESC LIMIT 1',
+      [w.reading, memberId, deviceId],
+    );
+    if (last && at <= Number(last.observed_at)) continue;
+    if (last && Number(last.remaining_pct) === pct && sameReset(Number(last.reset_at) || null, resetAt) && at - Number(last.observed_at) < UNCHANGED_READING_EVERY_MS) continue;
+    await db.run(
+      'INSERT OR IGNORE INTO quota_reading_log (pool, observed_at, received_at, remaining_pct, reset_at, member_id, device_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [w.reading, at, now, pct, resetAt, memberId, deviceId],
+    );
+  }
+  if (now - lastLogPruneAt > DAY) {
+    lastLogPruneAt = now;
+    await db.run('DELETE FROM quota_reading_log WHERE observed_at < ?', [now - QUOTA_READING_RETENTION_MS]);
+  }
+}
+
+/** The archive for export, oldest first: one row per reading with the member's name and the device's short tag. */
+export async function loadQuotaReadingLog(db, { since = 0 } = {}) {
+  const rows = (await db.all(
+    `SELECT l.pool, l.observed_at, l.received_at, l.remaining_pct, l.reset_at, l.member_id, l.device_id, m.name
+     FROM quota_reading_log l LEFT JOIN members m ON m.id = l.member_id WHERE l.observed_at >= ? ORDER BY l.observed_at ASC`,
+    [since],
+  ).catch(() => [])) || [];
+  return rows.map((r) => ({
+    pool: r.pool,
+    observedAt: Number(r.observed_at),
+    receivedAt: Number(r.received_at),
+    remainingPct: Number(r.remaining_pct),
+    resetAt: Number(r.reset_at) || null,
+    member: r.name || r.member_id,
+    device: '#' + String(r.device_id || '').slice(-4),
+  }));
+}
 
 export const CREATE_DEVICE_ACCOUNT_LOG_SQL = `CREATE TABLE IF NOT EXISTS device_account_log (
   member_id TEXT NOT NULL,
@@ -118,6 +194,7 @@ function median(values) {
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+const round4 = (n) => Math.round((Number(n) || 0) * 10_000) / 10_000;
 
 /**
  * Usage (USD) of one pool that could belong to (start, end]. Readings lag the usage behind them and usage is
@@ -149,7 +226,7 @@ function declineIntervals(readings) {
     if (!sameReset(a.resetAt, b.resetAt)) continue;
     const drop = a.pct - b.pct;
     if (drop > 0.0001) {
-      out.push({ start: a.at, end: b.at, startPct: a.pct, endPct: b.pct, drop: round1(drop), startBy: a.memberId, endBy: b.memberId, resetAt: b.resetAt, index: i });
+      out.push({ start: a.at, end: b.at, startPct: a.pct, endPct: b.pct, drop: round4(drop), startBy: a.memberId, endBy: b.memberId, resetAt: b.resetAt, index: i });
     }
   }
   return out;
@@ -179,7 +256,7 @@ function declineStretches(readings) {
         cur.endPct = b.pct;
         cur.endBy = b.memberId;
       }
-      cur.drop = round1(cur.startPct - cur.endPct);
+      cur.drop = round4(cur.startPct - cur.endPct);
     } else {
       cur = null;
     }
@@ -274,7 +351,10 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
     // How much quota a dollar of reported usage takes. Only stretches that had reported usage teach it: a stretch
     // nobody reported anything for would otherwise be "explained" by everyone else's usage.
     const taught = stretches.filter((x) => x.claimed.total > 0);
-    const samples = taught.filter((x) => x.drop >= 0.3 && x.claimed.total >= 3).map((x) => x.drop / x.claimed.total);
+    // Full-precision stretches are usable from much smaller sessions.
+    const samples = taught
+      .filter((x) => (isFinePct(x.startPct) || isFinePct(x.endPct) ? x.drop >= 0.05 && x.claimed.total >= 0.5 : x.drop >= 0.3 && x.claimed.total >= 3))
+      .map((x) => x.drop / x.claimed.total);
     let rate = null;
     if (samples.length >= 3) {
       rate = { pctPerUsd: median(samples), basis: 'median', samples: samples.length };
@@ -306,11 +386,12 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
 
     const flagged = [];
     for (const g of groups) {
-      const drop = round1(g.startPct - g.endPct);
+      const fine = isFinePct(g.startPct) || isFinePct(g.endPct);
+      const drop = fine ? round4(g.startPct - g.endPct) : round1(g.startPct - g.endPct);
       const claimed = claimedIn(buckets, g.start, g.end);
       const claimedPct = k ? claimed.total * k : 0;
-      const unclaimed = round1(drop - claimedPct);
-      if (unclaimed < MIN_UNCLAIMED_PCT || unclaimed < drop * 0.5) continue;
+      const unclaimed = fine ? round4(drop - claimedPct) : round1(drop - claimedPct);
+      if (unclaimed < (fine ? MIN_UNCLAIMED_PCT_FINE : MIN_UNCLAIMED_PCT) || unclaimed < drop * 0.5) continue;
       const people = members.map((m) => {
         const mine = devices.filter((d) => d.member_id === m.id);
         const notes = mine.map((d) => deviceNote({
@@ -347,7 +428,7 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
 
     const cycleResetAt = readings.length ? readings[readings.length - 1].resetAt : null;
     const inCycle = stretches.filter((s) => sameReset(s.resetAt, cycleResetAt));
-    const cycleDrop = round1(inCycle.reduce((sum, x) => sum + x.drop, 0));
+    const cycleDrop = round4(inCycle.reduce((sum, x) => sum + x.drop, 0));
     // Comparing the whole cycle needs a rate measured on its own (median of reported stretches), not one derived
     // from the same totals.
     const cycleClaimed = rate && rate.basis === 'median' ? round1(inCycle.reduce((sum, x) => sum + x.claimed.total, 0) * k) : null;
@@ -361,5 +442,5 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
       stretches: flagged.reverse(),
     });
   }
-  return { generatedAt: now, minUnclaimedPct: MIN_UNCLAIMED_PCT, pools };
+  return { generatedAt: now, minUnclaimedPct: MIN_UNCLAIMED_PCT, minUnclaimedPctFine: MIN_UNCLAIMED_PCT_FINE, pools };
 }

@@ -400,7 +400,7 @@ async function loadAdmin() {
         const tip = resetAt ? new Date(resetAt).toLocaleString() : '';
         return '<div class="mq-gauge-card" title="' + esc(tip) + '">' +
           '<div class="mq-gauge-head"><span>' + esc(title) + '</span><span class="mono">' + esc(resetTxt) + '</span></div>' +
-          '<div class="mq-gauge-val mono ' + cls + '">' + (hasVal ? esc(pct + '%') : '—') + '</div>' +
+          '<div class="mq-gauge-val mono ' + cls + '">' + (hasVal ? esc((Math.round(Number(pct) * 100) / 100) + '%') : '—') + '</div>' +
           '<div class="mq-track" style="height:5px"><div class="mq-fill ' + cls + '" style="width:' + (hasVal ? Math.max(0, Math.min(100, Number(pct))) : 0) + '%"></div></div>' +
         '</div>';
       };
