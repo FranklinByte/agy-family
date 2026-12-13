@@ -561,8 +561,6 @@ export async function buildBoardPayload(
       lastSeenAt: Number(kd.last_seen_at) || null,
       firstSeenAt: Number(kd.first_seen_at) || null,
       usageThroughAt: Number(kd.through_at) || null,
-      // So the tag can say "update by hand" instead of promising an automatic update that will not come.
-      ...(kd.auto_update_off ? { autoUpdateOff: true } : {}),
     }));
 
     return {

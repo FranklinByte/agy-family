@@ -4,7 +4,7 @@
 // self-contained: no imports and no references to anything outside its own body.
 //
 // device: { version, lastSeenAt, diag?, accountStatus?, autoUpdateOff? }   (diag = the device self-check, admin views only;
-//           autoUpdateOff = the one self-check fact the public board is given)
+//           autoUpdateOff = the same fact as diag.autoUpdate === false; the public board is given neither)
 // opts:   { stableLabel?, stableSince?, now?, lang? }   (stableLabel = newest stable build, e.g. 1.0.3; stableSince = when
 //           the board first saw it)
 //

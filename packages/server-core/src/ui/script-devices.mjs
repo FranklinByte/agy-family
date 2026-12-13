@@ -20,14 +20,12 @@ function fmtDiagTime(ts) {
 function deviceStateWord(a) {
   if (a.state === 'idle') return lang === 'zh' ? '久未联络' : 'idle';
   if (a.state === 'old') return lang === 'zh' ? '原版' : 'upstream';
-  if (a.manual) return lang === 'zh' ? '需手动更新' : 'manual update needed';
-  if (a.staleDays) return lang === 'zh' ? '落后 ' + a.staleDays + ' 天' : a.staleDays + ' days behind';
-  if (a.behind) return lang === 'zh' ? '自动更新中' : 'updating';
+  if (a.behind) return lang === 'zh' ? '未更新' : 'not updated';
   return lang === 'zh' ? '最新' : 'current';
 }
 
-// Next to a member's name on the board. Everyone sees it, so members notice their own outdated device too.
-// Quiet when there is nothing to do (just the version, in grey); a coloured tag only when something is.
+// Next to a member's name on the board, which anyone with the address can open: it says only whether a device
+// is behind, never why (auto-update switched off, stuck for days …). The owner sees the reasons under 设备状态.
 function renderClientStateTag(m, d) {
   const devices = Array.isArray(m.recentDevices) ? m.recentDevices : [];
   if (!devices.length) {
@@ -36,49 +34,29 @@ function renderClientStateTag(m, d) {
       esc(lang === 'zh' ? '未安装客户端' : 'No client yet') + '</span>';
   }
   const stable = (d && d.clientBuilds && d.clientBuilds.stable) || '';
-  const stableSince = (d && d.clientBuilds && d.clientBuilds.stableSince) || 0;
-  const rated = devices.map((dev) => ({ dev, a: assessClientDevice(
-    { version: dev.clientVersion, lastSeenAt: dev.lastSeenAt, autoUpdateOff: dev.autoUpdateOff },
-    { stableLabel: stable, stableSince: stableSince, lang },
-  ) }));
+  const rated = devices.map((dev) => ({ dev, a: assessClientDevice({ version: dev.clientVersion, lastSeenAt: dev.lastSeenAt }, { stableLabel: stable, lang }) }));
   const active = rated.filter((r) => !r.a.idle);
   const pool = active.length ? active : rated.slice(0, 1);
   const old = pool.filter((r) => !r.a.family);
   const behind = pool.filter((r) => r.a.family && r.a.behind);
-  let tip = rated.map((r) =>
-    (r.dev.tag || '') + (r.dev.platform ? ' ' + r.dev.platform : '') + ' · v' + (r.dev.clientVersion || '?') +
-    '（' + deviceStateWord(r.a) + '）' + (r.dev.lastSeenAt ? ' · ' + fmtAgo(r.dev.lastSeenAt) : '')
-  ).join(' | ');
+  const tip = rated.map((r) => 'v' + (r.dev.clientVersion || '?') + '（' + deviceStateWord(r.a) + '）').join(' | ');
   const many = pool.length > 1;
-  const count = (n) => n + '/' + pool.length + (lang === 'zh' ? ' 台' : ' ');
-  let cls = 'ntag ntag-good';
+  let cls = 'ver-quiet';
   let text = '';
   if (old.length) {
     cls = 'ntag ntag-over';
     text = many
       ? (lang === 'zh' ? old.length + '/' + pool.length + ' 台是原版 · 需换新版' : old.length + '/' + pool.length + ' on upstream · switch needed')
-      : (lang === 'zh' ? '原版 v' + (old[0].dev.clientVersion || '?') + ' · 需换新版' : 'upstream v' + (old[0].dev.clientVersion || '?') + ' · switch needed');
+      : (lang === 'zh' ? '原版 · 需换新版' : 'upstream · switch needed');
   } else if (!active.length) {
     cls = 'ntag ntag-gray';
     text = 'v' + (pool[0].dev.clientVersion || '?') + (lang === 'zh' ? ' · 久未联络' : ' · idle');
   } else if (behind.length) {
     cls = 'ntag ntag-warn';
-    const manual = behind.filter((r) => r.a.manual);
-    const stale = behind.filter((r) => r.a.staleDays);
-    const ver = 'v' + (behind[0].dev.clientVersion || '?');
-    if (manual.length) {
-      text = many ? count(manual.length) + (lang === 'zh' ? '需手动更新' : 'need a manual update') : 'v' + manual[0].dev.clientVersion + (lang === 'zh' ? ' · 需手动更新' : ' · manual update needed');
-      tip = (lang === 'zh' ? '这台设备关闭了自动更新，请在上面运行：agy-family update（最新是 v' + stable + '） | ' : 'Auto-update is off on this device. Run: agy-family update (newest is v' + stable + ') | ') + tip;
-    } else if (stale.length) {
-      const days = Math.max.apply(null, stale.map((r) => r.a.staleDays));
-      text = many ? count(stale.length) + (lang === 'zh' ? '落后 ' + days + ' 天' : days + ' days behind') : 'v' + stale[0].dev.clientVersion + (lang === 'zh' ? ' · 落后 ' + days + ' 天' : ' · ' + days + ' days behind');
-      tip = (lang === 'zh' ? '新版 v' + stable + ' 发布后一直在用，但没有自动更新上去 | ' : 'In use since v' + stable + ' came out, but not updated | ') + tip;
-    } else {
-      text = many ? count(behind.length) + (lang === 'zh' ? '自动更新中' : 'updating') : ver + ' → ' + stable + (lang === 'zh' ? ' 自动更新中' : ' updating');
-      tip = (lang === 'zh' ? '下次使用反重力时自动更新，无需操作 | ' : 'Updates itself on next use | ') + tip;
-    }
+    text = many
+      ? (lang === 'zh' ? behind.length + '/' + pool.length + ' 台未更新' : behind.length + '/' + pool.length + ' not updated')
+      : (lang === 'zh' ? '未更新' : 'not updated');
   } else {
-    cls = 'ver-quiet';
     text = 'v' + (pool[0].dev.clientVersion || '?') + (many ? (lang === 'zh' ? ' · ' + pool.length + ' 台' : ' · ' + pool.length + ' devices') : '');
   }
   return '<span class="' + cls + ' mono" title="' + esc(tip) + '">' + esc(text) + '</span>';

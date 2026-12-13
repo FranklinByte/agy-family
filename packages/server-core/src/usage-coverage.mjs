@@ -51,8 +51,7 @@ export async function recordPoolChanges(db, before, after) {
   else for (const { sql, params } of updates) await db.run(sql, params);
 }
 
-export const deviceCoverageSql = `SELECT d.*, c.through_at, g.last_mismatch_at,
-  CASE WHEN g.diag_json LIKE '%"autoUpdate":false%' THEN 1 ELSE 0 END AS auto_update_off FROM member_devices d LEFT JOIN device_sync_coverage c
+export const deviceCoverageSql = `SELECT d.*, c.through_at, g.last_mismatch_at FROM member_devices d LEFT JOIN device_sync_coverage c
   ON c.member_id=d.member_id AND c.device_id=d.device_id LEFT JOIN device_diagnostics g
   ON g.member_id=d.member_id AND g.device_id=d.device_id ORDER BY d.last_seen_at DESC`;
 

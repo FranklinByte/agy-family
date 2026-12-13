@@ -116,11 +116,12 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **Status line** (1.0.7): the account in a status-line payload is remembered even when the payload has no quota
   figures; and our own tap is recognised on Windows (its path is base64 inside the command), so it is no longer
   chained to itself and is re-pointed at the self-updating install.
-- **Version tag on the board** (`ui/script-devices.mjs`, rules in `packages/core/src/device-health.mjs`): quiet grey
-  `v1.0.7` when current; yellow `v1.0.7 → 1.0.8 自动更新中` when behind, `落后 N 天` when the device kept syncing for
-  two or more days after the release, `需手动更新` when its auto-update is off (the board gets that one flag,
-  `recentDevices[].autoUpdateOff`); red only for the upstream client. `clientBuilds.stableSince` is when the board
-  first saw the current stable build.
+- **Version tag on the board** (`ui/script-devices.mjs`, rules in `packages/core/src/device-health.mjs`): the board
+  is public, so the tag says only whether a device is behind — grey `v1.0.8` when current, yellow `未更新` (or
+  `1/2 台未更新`) when not, red for the upstream client — never why (owner's request, 2026-12-14). The reasons
+  (auto-update switched off → 需手动更新, stuck N days since the release, update errors) appear only under
+  家庭组管理 → 设备状态, from the self-check the public board is not given. `clientBuilds.stableSince` is when the
+  board first saw the current stable build.
 - **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
   device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.
