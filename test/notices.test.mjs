@@ -428,3 +428,36 @@ test('the owner is immune to quota verdicts: usage is shown, never "over"', asyn
   assert.equal(detail.quota.immune, true);
   for (const win of ['period', 'today', 'weekly', 'cycle']) assert.equal(detail.quota[win].quotaStatus, 'ok');
 });
+
+test('an expired notice is kept but asks for nothing: no pop-up, no banner, listed last', async () => {
+  const { req, clock } = makeApp();
+  const post = async (body) => (await (await req('/api/admin/notices', { method: 'POST', headers: ADMIN, body })).json()).notice;
+  const old = await post({ title: 'Install the family build', body: 'Run the command once.', pinned: true });
+  clock.now += 60_000;
+  const other = await post({ title: 'Weekly note', remind: false });
+  const patch = (id, body) => req(`/api/admin/notices/${id}`, { method: 'PATCH', headers: ADMIN, body });
+
+  assert.equal((await patch(old.id, { expired: true })).status, 200);
+  const board = await (await req('/api/board')).json();
+  assert.equal(board.notices.pinned, null, 'no longer pinned');
+  assert.deepEqual(board.notices.remind, [], 'no longer a must-read');
+  assert.equal(board.notices.latest.id, other.id);
+  assert.equal(board.notices.count, 1);
+
+  const list = (await (await req('/api/notices')).json()).notices;
+  assert.deepEqual(list.map((n) => [n.id, n.expired, n.pinned, n.remind]), [
+    [other.id, false, false, false],
+    [old.id, true, false, false],
+  ]);
+  assert.equal(list[1].updatedAt, list[1].createdAt, 'expiring is not an edit of the text');
+
+  // Only expired notices left: nothing at all for the banner or the unread dot.
+  await patch(other.id, { expired: true });
+  const quiet = (await (await req('/api/board')).json()).notices;
+  assert.deepEqual([quiet.count, quiet.latestAt, quiet.latest, quiet.pinned, quiet.remind], [0, 0, null, null, []]);
+
+  // Restoring lists it again without switching the pop-up or pinning back on.
+  await patch(old.id, { expired: false });
+  const restored = (await (await req('/api/notices')).json()).notices.find((n) => n.id === old.id);
+  assert.deepEqual([restored.expired, restored.pinned, restored.remind], [false, false, false]);
+});

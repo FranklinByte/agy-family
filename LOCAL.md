@@ -56,6 +56,8 @@ else's usage is missing; (2) after the first install, fixing things must not req
   the admin posts plain-text notices under 家庭组管理 → 公告管理 (`/api/admin/notices`); everyone who can open the
   board reads them from the 公告 button or at `/notices` (`GET /api/notices`, same access rule as the board).
   Text is escaped; only http(s) URLs become links. Tables `notices`, `notice_acks`.
+- **Expired notices** (`expired` column, 公告管理 → 标为过期 / 恢复): kept for the record, but no pop-up, no banner or
+  unread dot, listed last and greyed out; expiring also unpins it and turns off `remind`.
 - **Must-read notices** (`remind`, on by default): the board pops them up on every visit until the visitor
   clicks 不再提醒 (`POST /api/notices/ack`; stored per member when signed in, else in the browser). Notices are
   web-only on purpose (the owner decided interrupting Antigravity is too much): the board never sends them to

@@ -38,6 +38,7 @@ export const STYLES_NOTICES = `
     background: var(--canvas-soft);
     padding: 13px 15px;
   }
+  .notice-item.is-expired { opacity: 0.55; }
   .notice-item.is-pinned { border-color: color-mix(in srgb, var(--primary) 32%, var(--hairline)); }
   .notice-item.is-remind {
     border-color: color-mix(in srgb, var(--danger) 42%, var(--hairline));

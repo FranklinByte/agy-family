@@ -4,6 +4,9 @@
 // A notice marked `remind` is a must-read: the board pops it up on every visit until the visitor chooses
 // "do not show again". Notices are web-only; they are never shown inside Antigravity.
 //
+// An `expired` notice is kept for the record but no longer asks for attention: it never pops up, never appears in
+// the board's banner or unread dot, and is listed last, greyed out. Expiring also unpins it and drops `remind`.
+//
 // Two things are recorded per member, so the owner can tell who still needs a nudge:
 //   notice_views — the notice was displayed to that member (first time, last time, how often);
 //   notice_acks  — the member chose "do not show again".
@@ -25,11 +28,14 @@ export const CREATE_NOTICES_SQL = `CREATE TABLE IF NOT EXISTS notices (
     pinned INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    remind INTEGER NOT NULL DEFAULT 1
+    remind INTEGER NOT NULL DEFAULT 1,
+    expired INTEGER NOT NULL DEFAULT 0
   )`;
 
 /** For boards whose `notices` table was created before must-read notices existed. */
 export const ADD_NOTICE_REMIND_COLUMN_SQL = 'ALTER TABLE notices ADD COLUMN remind INTEGER NOT NULL DEFAULT 1';
+/** For boards whose `notices` table was created before notices could expire. */
+export const ADD_NOTICE_EXPIRED_COLUMN_SQL = 'ALTER TABLE notices ADD COLUMN expired INTEGER NOT NULL DEFAULT 0';
 
 export const CREATE_NOTICE_ACKS_SQL = `CREATE TABLE IF NOT EXISTS notice_acks (
     notice_id TEXT NOT NULL,
@@ -91,6 +97,7 @@ export function sanitizeNoticeInput(raw, { partial = false } = {}) {
     out.remind = 1;
   }
   if (partial && raw.remindAgain === true) out.remindAgain = true;
+  if (partial && raw.expired !== undefined) out.expired = asFlag(raw.expired);
   if (partial && !Object.keys(out).length) return { error: '没有需要修改的内容。' };
   return { value: out };
 }
@@ -102,6 +109,7 @@ function toNotice(row, { withBody = true } = {}) {
     ...(withBody ? { body: row.body || '' } : {}),
     pinned: Boolean(row.pinned),
     remind: Boolean(row.remind ?? 1),
+    expired: Boolean(row.expired),
     createdAt: Number(row.created_at) || 0,
     updatedAt: Number(row.updated_at) || 0,
   };
@@ -113,10 +121,10 @@ async function ackedIdsOf(db, memberId) {
   return new Set((rows || []).map((r) => r.notice_id));
 }
 
-/** Pinned first, then newest first. With `memberId`, each notice also says whether that member confirmed it. */
+/** Pinned first, then newest first, expired ones last. With `memberId`, each notice also says whether that member confirmed it. */
 export async function listNotices(db, { memberId = '' } = {}) {
   const rows = await db.all(
-    'SELECT id, title, body, pinned, remind, created_at, updated_at FROM notices ORDER BY pinned DESC, created_at DESC LIMIT ?',
+    'SELECT id, title, body, pinned, remind, expired, created_at, updated_at FROM notices ORDER BY expired ASC, pinned DESC, created_at DESC LIMIT ?',
     [NOTICE_LIMIT],
   );
   const acked = await ackedIdsOf(db, memberId);
@@ -172,9 +180,10 @@ export async function listNoticesForAdmin(db) {
  */
 export async function loadNoticeSummary(db, { memberId = '' } = {}) {
   const rows = await db.all(
-    'SELECT id, title, pinned, remind, created_at, updated_at FROM notices ORDER BY created_at DESC LIMIT ?',
+    'SELECT id, title, pinned, remind, created_at, updated_at FROM notices WHERE expired = 0 ORDER BY created_at DESC LIMIT ?',
     [NOTICE_LIMIT],
   );
+  // Expired notices ask for no attention, so they are left out here entirely.
   const list = rows || [];
   if (!list.length) return { count: 0, latestAt: 0, latest: null, pinned: null, remind: [] };
   const pinned = list.find((r) => r.pinned);
@@ -258,21 +267,28 @@ export async function createNotice(db, input, now) {
 }
 
 export async function updateNotice(db, id, patch, now) {
-  const existing = await db.get('SELECT id, title, body, pinned, remind, created_at, updated_at FROM notices WHERE id = ?', [id]);
+  const existing = await db.get('SELECT id, title, body, pinned, remind, expired, created_at, updated_at FROM notices WHERE id = ?', [id]);
   if (!existing) return { notFound: true };
   const next = {
     title: patch.title ?? existing.title,
     body: patch.body ?? existing.body,
     pinned: patch.pinned ?? (existing.pinned ? 1 : 0),
     remind: patch.remind ?? ((existing.remind ?? 1) ? 1 : 0),
+    expired: patch.expired ?? (existing.expired ? 1 : 0),
   };
+  // An expired notice asks for nothing: no pinning, no pop-up. Restoring it does not switch those back on.
+  if (next.expired) {
+    next.pinned = 0;
+    next.remind = 0;
+  }
   // Only a change of the text counts as an edit (shown as 编辑于 …); pinning, reminders and re-reminding do not.
   const updatedAt = next.title !== existing.title || next.body !== existing.body ? now : Number(existing.updated_at) || now;
-  await db.run('UPDATE notices SET title = ?, body = ?, pinned = ?, remind = ?, updated_at = ? WHERE id = ?', [
+  await db.run('UPDATE notices SET title = ?, body = ?, pinned = ?, remind = ?, expired = ?, updated_at = ? WHERE id = ?', [
     next.title,
     next.body,
     next.pinned,
     next.remind,
+    next.expired,
     updatedAt,
     id,
   ]);

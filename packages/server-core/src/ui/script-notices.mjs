@@ -278,13 +278,14 @@ function renderNoticeList() {
   } else {
     body.innerHTML = '<div class="notice-list">' + list.map((n) => {
       const edited = Number(n.updatedAt) - Number(n.createdAt) > 60000;
-      const needsAck = isNoticePending(n);
-      return '<article class="notice-item' + (n.pinned ? ' is-pinned' : '') + (needsAck ? ' is-remind' : '') + '" data-notice-id="' + esc(n.id) + '">' +
+      const needsAck = !n.expired && isNoticePending(n);
+      return '<article class="notice-item' + (n.pinned ? ' is-pinned' : '') + (needsAck ? ' is-remind' : '') + (n.expired ? ' is-expired' : '') + '" data-notice-id="' + esc(n.id) + '">' +
         '<div class="notice-item-head">' +
           '<h3 class="notice-title">' + esc(n.title) + '</h3>' +
           (needsAck ? '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '重要' : 'Important') + '</span>' : '') +
           (n.pinned ? '<span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') +
-          (Number(n.createdAt) > noticeSeenBefore ? '<span class="ntag ntag-good">' + esc(lang === 'zh' ? '新' : 'New') + '</span>' : '') +
+          (n.expired ? '<span class="ntag ntag-gray">' + esc(lang === 'zh' ? '已过期' : 'Expired') + '</span>' : '') +
+          (!n.expired && Number(n.createdAt) > noticeSeenBefore ? '<span class="ntag ntag-good">' + esc(lang === 'zh' ? '新' : 'New') + '</span>' : '') +
         '</div>' +
         '<div class="notice-meta mono">' + esc(fmtNoticeTime(n.createdAt)) +
           (edited ? ' · ' + esc((lang === 'zh' ? '编辑于 ' : 'edited ') + fmtNoticeTime(n.updatedAt)) : '') + '</div>' +
@@ -488,13 +489,18 @@ function renderAdminNotices() {
       '<div>' +
         '<div class="notice-admin-title">' + esc(n.title) +
           (n.remind ? ' <span class="ntag ntag-over">' + esc(lang === 'zh' ? '强制提醒' : 'Must read') + '</span>' : '') +
-          (n.pinned ? ' <span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') + '</div>' +
+          (n.pinned ? ' <span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') +
+          (n.expired ? ' <span class="ntag ntag-gray">' + esc(lang === 'zh' ? '已过期' : 'Expired') + '</span>' : '') + '</div>' +
         (n.body ? '<div class="notice-admin-preview">' + esc(n.body) + '</div>' : '') +
         '<div style="font-size:11px;color:var(--muted);margin-top:3px" class="mono">' + esc(fmtNoticeTime(n.createdAt)) + '</div>' +
         adminNoticeStatusHtml(n) +
       '</div>' +
       '<div class="notice-admin-actions">' +
         '<button type="button" class="btn btn-sm" data-notice-edit="' + esc(n.id) + '">' + esc(lang === 'zh' ? '编辑' : 'Edit') + '</button>' +
+        '<button type="button" class="btn btn-sm" data-notice-expire="' + esc(n.id) + '" data-expired="' + (n.expired ? '1' : '0') + '" title="' + esc(n.expired
+          ? (lang === 'zh' ? '重新列为正常公告（不会自动恢复置顶和强制提醒）' : 'List it as a normal notice again')
+          : (lang === 'zh' ? '保留这条公告，但不再弹出、不再在顶部提示，列表里置灰排在最后' : 'Keep it, but stop all prompts; listed last, greyed out')) + '">' +
+          esc(n.expired ? (lang === 'zh' ? '恢复' : 'Restore') : (lang === 'zh' ? '标为过期' : 'Expire')) + '</button>' +
         '<button type="button" class="btn btn-sm btn-danger" data-notice-del="' + esc(n.id) + '">' + esc(lang === 'zh' ? '删除' : 'Delete') + '</button>' +
       '</div>' +
     '</div>'
@@ -558,6 +564,19 @@ document.getElementById('noticeSaveBtn').addEventListener('click', async (e) => 
 document.getElementById('adminNoticeList').addEventListener('click', async (e) => {
   const editBtn = e.target.closest('[data-notice-edit]');
   const delBtn = e.target.closest('[data-notice-del]');
+  const expireBtn = e.target.closest('[data-notice-expire]');
+  if (expireBtn) {
+    const id = expireBtn.getAttribute('data-notice-expire');
+    const expire = expireBtn.getAttribute('data-expired') !== '1';
+    try {
+      await adminReq('/api/admin/notices/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ expired: expire }) });
+      showToast(expire ? (lang === 'zh' ? '已标为过期，不再提醒' : 'Marked expired') : (lang === 'zh' ? '已恢复' : 'Restored'));
+      await refreshNoticesEverywhere();
+    } catch (err) {
+      showToast(err.message || String(err), 'err');
+    }
+    return;
+  }
   if (editBtn) {
     const n = adminNoticeCache.find((x) => x.id === editBtn.getAttribute('data-notice-edit'));
     if (!n) return;
