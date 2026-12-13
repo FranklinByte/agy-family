@@ -124,12 +124,26 @@ export async function buildBoardPayload(
   const settings = await loadSettings(db, envDefaults);
   const sourceFilter = USAGE_SOURCES.includes(source) ? source : 'all';
   const offsetMs = (Number(settings.timezoneOffsetMin) || 0) * 60 * 1000;
+  // 本周期 = the plan's current weekly quota window (Gemini's weekly reset, else Claude's), from the newest reading.
+  let weeklyResetAt = null;
+  if (period === 'cycle') {
+    try {
+      const row = await db.get(
+        `SELECT COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) AS reset_at FROM subscription_quotas
+         WHERE COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) IS NOT NULL ORDER BY observed_at DESC LIMIT 1`,
+      );
+      weeklyResetAt = Number(row?.reset_at) || null;
+    } catch {
+      weeklyResetAt = null;
+    }
+  }
   const win = getPeriodWindow(period, {
     now,
     timezoneOffsetMin: settings.timezoneOffsetMin,
     cycleResetDay: settings.cycleResetDay,
     from,
     to,
+    weeklyResetAt,
   });
   const cycleInfo = computeCycleInfo({
     now,

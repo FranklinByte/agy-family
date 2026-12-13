@@ -69,7 +69,7 @@ function formatLocalDateKey(utcMs, offsetMs) {
 
 export function getPeriodWindow(
   period,
-  { now = Date.now(), timezoneOffsetMin = 480, cycleResetDay = 1, from = '', to = '' } = {},
+  { now = Date.now(), timezoneOffsetMin = 480, cycleResetDay = 1, from = '', to = '', weeklyResetAt = null } = {},
 ) {
   const offsetMs = (Number(timezoneOffsetMin) || 0) * 60 * 1000;
   const localNow = new Date(now + offsetMs);
@@ -158,6 +158,30 @@ export function getPeriodWindow(
       days: 30,
       dateKey,
       windowKey: `30d:${dateKey}`,
+    };
+  }
+
+  // The board's 本周期 follows the plan's own weekly quota window when it is known (Google resets it every 7 days
+  // at a fixed time): from the last reset until now. Without it, the monthly billing cycle below.
+  if (period === 'cycle' && Number(weeklyResetAt) > 0) {
+    const WEEK_MS = 7 * DAY_MS;
+    let resetAt = Number(weeklyResetAt);
+    // A reset time already passed (no fresh reading since): the next window began then, a week later, and so on.
+    while (resetAt <= now) resetAt += WEEK_MS;
+    while (resetAt - WEEK_MS > now) resetAt -= WEEK_MS;
+    const startMs = resetAt - WEEK_MS;
+    const fromKey = formatLocalDateKey(startMs, offsetMs);
+    return {
+      period: 'cycle',
+      basis: 'weekly-quota',
+      startMs,
+      endMs: now,
+      resetAt,
+      fromDate: fromKey,
+      toDate: dateKey,
+      days: Math.max(1, Math.ceil((now - startMs) / DAY_MS)),
+      dateKey,
+      windowKey: `cycle:weekly:${startMs}`,
     };
   }
 

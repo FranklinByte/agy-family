@@ -255,3 +255,17 @@ test('end to end: a verified member\'s synced reading lands in the archive at fu
   const out = await call('/api/admin/quota-readings?days=1', { headers: { 'X-Admin-Key': 'k' } });
   assert.deepEqual(out.readings.map((r) => [r.pool, r.remainingPct, r.member, r.device]), [['gemini-weekly', 87.26823, 'Ann', '#0001']]);
 });
+
+test('本周期 on the board follows the plan\'s weekly quota window', async () => {
+  const { getPeriodWindow } = await import('../packages/server-core/src/stats/caps-lock.mjs');
+  const reset = Date.UTC(2026, 11, 19, 6, 59, 3); // Google's next weekly reset
+  const now = Date.UTC(2026, 11, 13, 16, 30); // 12-14 00:30 Beijing
+  const w = getPeriodWindow('cycle', { now, weeklyResetAt: reset });
+  assert.deepEqual([w.basis, w.startMs, w.endMs, w.resetAt], ['weekly-quota', reset - 7 * 24 * H, now, reset]);
+  assert.equal(w.fromDate, '2026-12-12');
+  // No fresh reading since the reset passed: the next week has begun.
+  const later = getPeriodWindow('cycle', { now: reset + 3 * H, weeklyResetAt: reset });
+  assert.equal(later.startMs, reset);
+  // Without a known reset: the monthly cycle, as before (caps and alerts keep using it).
+  assert.equal(getPeriodWindow('cycle', { now }).basis, undefined);
+});

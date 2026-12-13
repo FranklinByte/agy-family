@@ -45,10 +45,10 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
       <div class="range-popover" id="rangePopover" role="dialog" aria-label="Date range">
         <div class="range-presets" id="periodPresets">
           <div class="range-presets-title" id="rangePresetsTitle">快捷范围</div>
-          <button type="button" data-p="today" class="active" data-i18n="today">今日</button>
+          <button type="button" data-p="today" data-i18n="today">今日</button>
           <button type="button" data-p="yesterday" id="presetYesterdayBtn">昨日</button>
           <button type="button" data-p="7d" data-i18n="week">近 7 天</button>
-          <button type="button" data-p="cycle" data-i18n="cycle">本周期</button>
+          <button type="button" data-p="cycle" class="active" data-i18n="cycle" title="从本周额度重置时算起，和周额度对齐">本周期</button>
           <button type="button" data-p="30d" data-i18n="days30">30 天</button>
         </div>
         <div class="range-cal">

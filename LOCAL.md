@@ -51,6 +51,10 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **No unverified-peer safeguard** (removed 2026-12-13, owner's decision): a member seen on a non-family account no
   longer raises anyone else's lock threshold; everyone is locked at their own share. Unexplained consumption is
   surfaced as evidence instead (next item).
+- **本周期 = the weekly quota window** (`getPeriodWindow(..., { weeklyResetAt })`, `stats/board.mjs`): the board's
+  default range since 2026-12-14 (owner's request — the page used to open on 今日, which looked like a reset at
+  midnight). It runs from Google's last weekly reset to now; without a known reset it falls back to the monthly
+  cycle, which caps and alerts still use.
 - **Quota precision and archive**: Google reports the remaining share with 7–8 significant digits (0.8726823). Since
   1.0.8 the client keeps it (it used to round to 0.0001 of the fraction) and the board keeps 0.00001% (it used to
   round to 0.1%; the page still rounds for display). Every family-account reading a device sends — all four pools —

@@ -168,7 +168,8 @@ const I18N = {
 
 let lang = localStorage.getItem('agf_lang') || (navigator.language?.startsWith('zh') ? 'zh' : 'en');
 let theme = localStorage.getItem('agf_theme') || 'light';
-let period = 'today';
+// Default: the plan's current weekly quota window, so the figures line up with the weekly quota.
+let period = 'cycle';
 let customFrom = '';
 let customTo = '';
 let boardTzOffsetMin = 480;
