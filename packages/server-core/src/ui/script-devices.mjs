@@ -45,7 +45,8 @@ function renderClientStateTag(m, d) {
   let text = '';
   if (old.length) {
     cls = 'ntag ntag-over';
-    text = many
+    // A device count only when some devices are fine and some are not.
+    text = many && old.length < pool.length
       ? (lang === 'zh' ? old.length + '/' + pool.length + ' 台是原版 · 需换新版' : old.length + '/' + pool.length + ' on upstream · switch needed')
       : (lang === 'zh' ? '原版 · 需换新版' : 'upstream · switch needed');
   } else if (!active.length) {
@@ -56,11 +57,11 @@ function renderClientStateTag(m, d) {
     // The old version is shown (the oldest one when the devices differ), the reason is not.
     const vers = behind.map((r) => String(r.dev.clientVersion || '?'));
     const oldest = vers.slice().sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))[0];
-    text = 'v' + oldest + ' · ' + (many
+    text = 'v' + oldest + ' · ' + (many && behind.length < pool.length
       ? (lang === 'zh' ? behind.length + '/' + pool.length + ' 台未更新' : behind.length + '/' + pool.length + ' not updated')
       : (lang === 'zh' ? '未更新' : 'not updated'));
   } else {
-    text = 'v' + (pool[0].dev.clientVersion || '?') + (many ? (lang === 'zh' ? ' · ' + pool.length + ' 台' : ' · ' + pool.length + ' devices') : '');
+    text = 'v' + (pool[0].dev.clientVersion || '?');
   }
   return '<span class="' + cls + ' mono" title="' + esc(tip) + '">' + esc(text) + '</span>';
 }

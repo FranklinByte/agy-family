@@ -1906,12 +1906,6 @@ export const STYLES_BASE = `  :root {
     line-height: 1.5;
     white-space: nowrap;
   }
-  .dev-cnt-chip.is-multi {
-    background: var(--warn-bg);
-    border-color: transparent;
-    color: var(--warn);
-    font-weight: 600;
-  }
   .member-dev-plat { color: var(--body); font-weight: 500; white-space: nowrap; }
   .member-dev-net { opacity: 0.9; white-space: nowrap; }
   .member-email-item {
@@ -1928,6 +1922,8 @@ export const STYLES_BASE = `  :root {
     display: inline-flex;
     align-items: center;
   }
+  .acct-check-ico.is-bad { color: var(--danger); }
+  .acct-check-ico.is-pending { color: var(--muted-soft); }
   .meta-sep { color: var(--muted-soft); user-select: none; }
   .meta-chunk { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
   .nw { white-space: nowrap; }

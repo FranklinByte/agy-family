@@ -1065,12 +1065,7 @@ function renderMemberRows(d) {
       ? '<span class="ntag ntag-over" title="' + esc(lang === 'zh' ? '近 7 天检测到 ' + m.integrityFlags7d + ' 条异常风险记录，点击该行展开查看具体说明' : m.integrityFlags7d + ' risk event(s) detected in the past 7 days — click row for details') + '">' + (lang === 'zh' ? '风险 ' : 'Risk ') + m.integrityFlags7d + '</span>'
       : '';
     const lockTag = renderMemberLockTag(m.lock);
-    // Only surface non-normal account states as loud pills on Row 1; verified accounts show a clean green check beside email on Row 2.
-    const acctAlertTag = m.accountStatus === 'mismatch'
-      ? '<span class="ntag ntag-warn" title="' + esc(lang === 'zh' ? '当前已切换到其他 Google 账号，期间用量自动免计' : 'Switched to a non-family Google account; usage excluded') + '">' + esc(t('acctMismatch')) + '</span>'
-      : m.accountStatus === 'unknown'
-        ? '<span class="ntag ntag-gray" title="' + esc(lang === 'zh' ? '已绑定邮箱指纹，等待客户端下次同步核验' : 'Email bound; awaiting next client sync') + '">' + esc(t('acctPending')) + '</span>'
-        : '';
+    // Account state is a small icon beside the email on Row 2 (✓ family / ✗ other account / dashed ○ pending), not a pill on Row 1.
 
     const quotaSuffix = isZeroQuota
       ? (lang === 'zh' ? ' (不分配)' : ' (none)')
@@ -1196,14 +1191,22 @@ function renderMemberRows(d) {
 
     const verifiedCheckSvg = '<span class="acct-check-ico" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.2 8.2L7.1 10.1L11 6.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
     const verifiedTip = lang === 'zh' ? 'SHA-256 指纹已核验为家庭组绑定邮箱' : 'Verified Google Family email SHA-256';
+    const mismatchSvg = '<span class="acct-check-ico is-bad" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.8 5.8L10.2 10.2M10.2 5.8L5.8 10.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>';
+    const mismatchTip = lang === 'zh' ? '当前登录的不是家庭组号，这段时间的用量不计入额度' : 'Signed in to a non-family Google account; usage not counted';
+    const pendingSvg = '<span class="acct-check-ico is-pending" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.4 2"/></svg></span>';
+    const pendingTip = lang === 'zh' ? '已绑定邮箱指纹，等待客户端下次同步核验' : 'Email bound; awaiting next client sync';
+    const acctIco = m.accountStatus === 'verified' ? verifiedCheckSvg : m.accountStatus === 'mismatch' ? mismatchSvg : m.accountStatus === 'unknown' ? pendingSvg : '';
+    const acctTip = m.accountStatus === 'verified' ? verifiedTip : m.accountStatus === 'mismatch' ? mismatchTip : m.accountStatus === 'unknown' ? pendingTip : '';
     const emailRowItem = m.emailHint
-      ? '<span class="member-email-item mono"' + (m.accountStatus === 'verified' ? ' title="' + esc(verifiedTip) + '"' : '') + '>' +
-          (m.accountStatus === 'verified' ? verifiedCheckSvg : '') +
+      ? '<span class="member-email-item mono"' + (acctTip ? ' title="' + esc(acctTip) + '"' : '') + '>' +
+          acctIco +
           '<span>' + esc(m.emailHint) + '</span>' +
         '</span>'
-      : (m.accountStatus === 'verified'
-          ? '<span class="member-email-item" style="color:var(--good)" title="' + esc(verifiedTip) + '">' + verifiedCheckSvg + '<span>' + esc(lang === 'zh' ? '家庭组号已核验' : 'Family acct verified') + '</span></span>'
-          : '');
+      : m.accountStatus === 'verified'
+        ? '<span class="member-email-item" style="color:var(--good)" title="' + esc(verifiedTip) + '">' + verifiedCheckSvg + '<span>' + esc(lang === 'zh' ? '家庭组号已核验' : 'Family acct verified') + '</span></span>'
+        : acctIco
+          ? '<span class="member-email-item" style="color:var(--muted)" title="' + esc(acctTip) + '">' + acctIco + '<span>' + esc(m.accountStatus === 'mismatch' ? t('acctMismatch') : t('acctPending')) + '</span></span>'
+          : '';
     const curServerVer = d.serverVersion || boardServerVersion || adminServerVersion || '';
     // Family branch: say whether this member's devices are on the family build; fall back to the plain version tag.
     let clientVerTag = '';
@@ -1255,9 +1258,8 @@ function renderMemberRows(d) {
       devRowParts.push('<span class="member-dev-net mono">' + esc(geoLabel) + '</span>');
     }
     if ((m.deviceCount || 0) >= 1) {
-      const isMultiDev = (m.deviceCount || 0) >= 2;
       devRowParts.push(
-        '<span class="dev-cnt-chip' + (isMultiDev ? ' is-multi' : '') + ' mono" title="' + esc(devRowTip) + '">' +
+        '<span class="dev-cnt-chip mono" title="' + esc(devRowTip) + '">' +
           esc(m.deviceCount + (lang === 'zh' ? ' 台' : ' dev')) +
         '</span>',
       );
@@ -1293,7 +1295,7 @@ function renderMemberRows(d) {
       '<td><div class="member-cell">' +
         '<span class="toggle-tri' + (isExpanded ? ' open' : '') + '">' + triSvg + '</span>' +
         '<div class="member-info">' +
-          '<div class="member-name-row"><span class="dot" style="background:' + esc(m.color) + '"></span><span class="member-name">' + esc(m.name) + '</span>' + roleTag + meTag + clientVerTag + lockTag + statusTag + acctAlertTag + integrityTag + '</div>' +
+          '<div class="member-name-row"><span class="dot" style="background:' + esc(m.color) + '"></span><span class="member-name">' + esc(m.name) + '</span>' + roleTag + meTag + clientVerTag + lockTag + statusTag + integrityTag + '</div>' +
           '<div class="member-sub">' + statusSubChunk + emailRowItem + '</div>' +
           (m.updateDeviceCount ? '<span class="ntag ntag-warn">' + m.updateDeviceCount + (lang === 'zh' ? ' 台设备需要更新' : (m.updateDeviceCount === 1 ? ' device needs updating' : ' devices need updating')) + '</span>' : '') +
           devRowHtml +
