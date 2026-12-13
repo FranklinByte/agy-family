@@ -53,9 +53,12 @@ function renderClientStateTag(m, d) {
     text = 'v' + (pool[0].dev.clientVersion || '?') + (lang === 'zh' ? ' · 久未联络' : ' · idle');
   } else if (behind.length) {
     cls = 'ntag ntag-warn';
-    text = many
+    // The old version is shown (the oldest one when the devices differ), the reason is not.
+    const vers = behind.map((r) => String(r.dev.clientVersion || '?'));
+    const oldest = vers.slice().sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))[0];
+    text = 'v' + oldest + ' · ' + (many
       ? (lang === 'zh' ? behind.length + '/' + pool.length + ' 台未更新' : behind.length + '/' + pool.length + ' not updated')
-      : (lang === 'zh' ? '未更新' : 'not updated');
+      : (lang === 'zh' ? '未更新' : 'not updated'));
   } else {
     text = 'v' + (pool[0].dev.clientVersion || '?') + (many ? (lang === 'zh' ? ' · ' + pool.length + ' 台' : ' · ' + pool.length + ' devices') : '');
   }
