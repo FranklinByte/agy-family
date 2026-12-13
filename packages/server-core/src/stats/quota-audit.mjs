@@ -125,7 +125,8 @@ export async function loadQuotaReadingLog(db, { since = 0 } = {}) {
     remainingPct: Number(r.remaining_pct),
     resetAt: Number(r.reset_at) || null,
     member: r.name || r.member_id,
-    device: '#' + String(r.device_id || '').slice(-4),
+    // Readings the owner's client reports as the plan's master quota are not tied to one device id.
+    device: r.device_id === 'owner-console' ? '主号上报' : '#' + String(r.device_id || '').slice(-4),
   }));
 }
 

@@ -209,7 +209,7 @@ test('the reading archive keeps every device\'s full-precision readings, all fou
 
   // The nested shape of the reconciled master quota is read too.
   await archiveQuotaReading(db, { observedAt: T0 + 240_000, gemini: { weeklyPct: 87.2401, weeklyResetAt: RESET } }, { memberId: 'mA', deviceId: 'owner-console', now: T0 + 240_000 });
-  assert.ok((await loadQuotaReadingLog(db, { since: 0 })).some((r) => r.remainingPct === 87.2401 && r.device === '#sole'));
+  assert.ok((await loadQuotaReadingLog(db, { since: 0 })).some((r) => r.remainingPct === 87.2401 && r.device === '主号上报'));
 });
 
 test('full-precision readings make much smaller unclaimed drops visible', async () => {
