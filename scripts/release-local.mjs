@@ -7,7 +7,7 @@
 //
 // Output (dist/):
 //   agy-family-<X.Y.Z>.tgz             immutable tarball named in the manifest (what auto-update downloads)
-//   agy-family.tgz                     same bytes under a stable name (what `npm i -g <board>/dl/agy-family.tgz` fetches)
+//   agy-family.tgz                     same bytes under a stable name (what `npm i -g --allow-remote=all <board>/dl/agy-family.tgz` fetches)
 //   manifest.json                      { name, version, file, size, sha256, publishedAt }
 //
 // The Antigravity installed-app OAuth client is bundled into the tarball as packages/core/src/oauth-client.json.

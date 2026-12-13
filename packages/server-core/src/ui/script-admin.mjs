@@ -17,7 +17,7 @@ async function adminReq(path, opts = {}) {
 
 function showInvite(uri, name) {
   latestInviteUri = uri;
-  const cliOneLiner = 'npm i -g ' + location.origin + '/dl/agy-family.tgz && agy-family join "' + uri + '"';
+  const cliOneLiner = 'npm i -g --allow-remote=all ' + location.origin + '/dl/agy-family.tgz && agy-family join "' + uri + '"';
   const box = document.getElementById('newInviteOut');
   box.style.display = 'block';
   box.innerHTML =

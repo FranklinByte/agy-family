@@ -192,9 +192,9 @@ test('createMemberInvite hits /api/admin/members and generates ready-to-paste jo
     assert.equal(res.member.name, 'Bob');
     assert.equal(res.member.emailHint, 'bo***@gmail.com');
     // Family branch: members install the client build relayed by the board itself, not the npm registry package.
-    assert.equal(res.installCommand, 'npm i -g https://fam.example.com/dl/agy-family.tgz');
+    assert.equal(res.installCommand, 'npm i -g --allow-remote=all https://fam.example.com/dl/agy-family.tgz');
     assert.ok(res.joinOnlyCommand.startsWith('agy-family join "agyfam://join?d='));
-    assert.ok(res.joinCommand.startsWith('npm i -g https://fam.example.com/dl/agy-family.tgz && agy-family join "agyfam://join?d='));
+    assert.ok(res.joinCommand.startsWith('npm i -g --allow-remote=all https://fam.example.com/dl/agy-family.tgz && agy-family join "agyfam://join?d='));
     assert.ok(res.joinCommand.endsWith('"'));
     assert.ok(!res.joinCommand.includes('--daemon'));
     const decoded = decodeInviteInput(res.inviteUri);

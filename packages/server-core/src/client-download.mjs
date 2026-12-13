@@ -1,7 +1,7 @@
 // Relays this family's own client build (npm tarball + manifest) from the board origin.
 //
 // Members already reach the board for syncing, so installing and upgrading from the same host
-// (`npm i -g <board>/dl/agy-family.tgz`) works wherever the board works — no npm registry or direct
+// (`npm i -g --allow-remote=all <board>/dl/agy-family.tgz`) works wherever the board works — no npm registry or direct
 // GitHub access needed. The files themselves are plain GitHub Release assets of `clientReleaseRepo`;
 // only a fixed set of names is relayed, so this is never an open proxy.
 

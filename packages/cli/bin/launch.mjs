@@ -2,7 +2,7 @@
 // Stable entry point for this family's own branch of agy-family.
 //
 // It exists in two places and behaves the same in both:
-//   - as the npm package's `bin` (bootstrap after `npm i -g <board>/dl/agy-family.tgz`), and
+//   - as the npm package's `bin` (bootstrap after `npm i -g --allow-remote=all <board>/dl/agy-family.tgz`), and
 //   - copied to ~/.config/agy-family/app/launcher.mjs, where Antigravity hooks point.
 //
 // The real CLI lives in self-managed build directories (~/.config/agy-family/app/builds/<dir>) that the client

@@ -1618,7 +1618,7 @@ async function main() {
       process.exit(1);
     }
     if (upd.status === 'failed') {
-      console.error(`✗ Update failed: ${upd.error}\n  The current build keeps running. To reinstall from scratch:\n  npm i -g ${updateSource}/dl/agy-family.tgz`);
+      console.error(`✗ Update failed: ${upd.error}\n  The current build keeps running. To reinstall from scratch:\n  npm i -g --allow-remote=all ${updateSource}/dl/agy-family.tgz`);
       process.exit(1);
     }
     if (upd.status === 'up-to-date') {

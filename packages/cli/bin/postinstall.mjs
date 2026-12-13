@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs once after `npm i -g <board>/dl/agy-family.tgz`, so that one command is the whole switch-over for a
+// Runs once after `npm i -g --allow-remote=all <board>/dl/agy-family.tgz`, so that one command is the whole switch-over for a
 // member who already joined with an older client: this build moves itself into the self-managed install,
 // re-points the Antigravity hooks at it, and reports in to the board — without waiting for their next turn.
 //

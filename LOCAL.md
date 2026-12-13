@@ -72,7 +72,7 @@ else's usage is missing; (2) after the first install, fixing things must not req
   minutes, between two turns. The check also runs after every background sync (a busy member keeps the
   worker alive for as long as turns keep coming), and an upgraded worker hands its queue to one running the
   new build (`shouldExit` in `drainPendingSync`).
-- **One-command switch-over** (`packages/cli/bin/postinstall.mjs`): after `npm i -g <board>/dl/agy-family.tgz`
+- **One-command switch-over** (`packages/cli/bin/postinstall.mjs`): after `npm i -g --allow-remote=all <board>/dl/agy-family.tgz`
   the package's postinstall runs one sync through the launcher, which moves the build into the self-managed
   install, re-points the Antigravity hooks and reports in. Skipped under root/sudo (files would be root-owned);
   then the same happens on the member's next turn. Failures never fail the install.
@@ -117,11 +117,15 @@ Cloudflare Workers because the Worker kept answering "Worker threw exception". T
 ## Install command for members
 
 ```sh
-npm i -g https://<board>/dl/agy-family.tgz
+npm i -g --allow-remote=all https://<board>/dl/agy-family.tgz
 agy-family join "agyfam://join?d=..."     # only for members who have not joined yet
 ```
 
 Existing members only need the first line; their next Antigravity turn migrates them.
+
+`--allow-remote=all` is required on npm 12 and later, which refuse to install from a URL by default
+(`EALLOWREMOTE`); npm 10 and 11 accept the flag (older 11.x print an "unknown config" warning). Self-updates
+do not go through npm, so only this first install needs it.
 
 ## Releasing a client build
 

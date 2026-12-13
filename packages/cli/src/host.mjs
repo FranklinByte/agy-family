@@ -504,7 +504,7 @@ export async function createMemberInvite({
     throw new Error('Server returned an invalid invite URI format.');
   }
   // Members install this family's own client build straight from the board they will sync with.
-  const installCommand = `npm i -g ${normalizeBaseUrl(url)}/dl/agy-family.tgz`;
+  const installCommand = `npm i -g --allow-remote=all ${normalizeBaseUrl(url)}/dl/agy-family.tgz`;
   const joinOnlyCommand = inviteUri ? `agy-family join "${inviteUri}"` : '';
   const joinCommand = inviteUri ? `${installCommand} && ${joinOnlyCommand}` : '';
   return { ...res, inviteUri, joinCommand, installCommand, joinOnlyCommand };

@@ -182,7 +182,7 @@ function renderAdminDeviceHealth(data) {
     rows.push(head + lines.join(''));
   }
 
-  const installCmd = 'npm i -g ' + location.origin + '/dl/agy-family.tgz';
+  const installCmd = 'npm i -g --allow-remote=all ' + location.origin + '/dl/agy-family.tgz';
   const textParts = [];
   if (oldByMember.length) {
     textParts.push(
