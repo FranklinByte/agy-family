@@ -839,10 +839,23 @@ async function loadMemberDetail(memberId, opts) {
   }
 }
 
+// The owner (family master account) holds no share and only uses it for testing: always listed last.
+function isOwnerRow(m) {
+  return Boolean(m && (m.quotaImmune || m.role === 'manager'));
+}
+
+function ownerLast(members) {
+  const list = members || [];
+  return list.filter((m) => !isOwnerRow(m)).concat(list.filter((m) => isOwnerRow(m)));
+}
+
 function getSortedMembers(members) {
   const arr = (members || []).slice();
   const dir = sortDir === 'asc' ? 1 : -1;
   arr.sort((a, b) => {
+    const ownerA = isOwnerRow(a);
+    const ownerB = isOwnerRow(b);
+    if (ownerA !== ownerB) return ownerA ? 1 : -1;
     let va = 0;
     let vb = 0;
     if (sortKey === 'cap') {
@@ -1906,7 +1919,7 @@ function renderBoard(d) {
   // Proportional Share Ribbon
   const ribbon = document.getElementById('shareRibbon');
   const legend = document.getElementById('shareLegend');
-  const activeSpenders = (d.members || []).filter((m) => m.usedUsd > 0);
+  const activeSpenders = ownerLast((d.members || []).filter((m) => m.usedUsd > 0));
   if (!activeSpenders.length) {
     ribbon.innerHTML = '';
     const jumpBtns = d.period === 'today'

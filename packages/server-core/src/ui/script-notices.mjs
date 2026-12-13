@@ -132,7 +132,10 @@ document.addEventListener('visibilitychange', () => {
 // On a board anyone can open, the only way to know who read a notice is to ask. Asked once per browser, when the
 // visitor closes the notices; "not on the list" is remembered for this browser session.
 function noticeWhoCandidates() {
-  return (lastBoardData && Array.isArray(lastBoardData.members)) ? lastBoardData.members : [];
+  const list = (lastBoardData && Array.isArray(lastBoardData.members)) ? lastBoardData.members : [];
+  // The owner goes last, as on the board.
+  const isOwner = (m) => Boolean(m && (m.quotaImmune || m.role === 'manager'));
+  return list.filter((m) => !isOwner(m)).concat(list.filter(isOwner));
 }
 function shouldAskNoticeWho() {
   if (noticeWhoDone || viewerIsAdmin() || noticeIdentity()) return false;
