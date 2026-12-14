@@ -1823,6 +1823,14 @@ export const STYLES_BASE = `  :root {
   th.col-share { width: 112px; white-space: normal; }
   th.col-tok { width: 140px; }
   th.col-model { width: 176px; }
+  /* Wide screens: share the spare width instead of giving it all to the member column. */
+  @media (min-width: 1280px) {
+    th.col-member { width: 29%; }
+    th.col-cap { width: 25%; }
+    th.col-share { width: 13%; }
+    th.col-tok { width: 14%; }
+    th.col-model { width: 19%; }
+  }
   td {
     padding: 11px 10px;
     border-bottom: 1px solid var(--hairline-soft);

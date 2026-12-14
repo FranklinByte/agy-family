@@ -172,7 +172,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         <table>
           <thead>
             <tr id="memberTableHead">
-              <th class="sortable" data-sort="active"><span data-i18n="colMember">家庭成员</span><span class="sort-ind"></span></th>
+              <th class="col-member sortable" data-sort="active"><span data-i18n="colMember">家庭成员</span><span class="sort-ind"></span></th>
               <th class="col-cap sortable" data-sort="cap"><span data-i18n="colCap">分配份额与进度</span><span class="sort-ind"></span></th>
               <th class="col-share c sortable active-sort" data-sort="usd"><span data-i18n="colUsd">已上报用量占比</span><span class="sort-ind">↓</span></th>
               <th class="col-tok c sortable" data-sort="tokens"><span data-i18n="colTokens">Tokens / 轮次</span><span class="sort-ind"></span></th>

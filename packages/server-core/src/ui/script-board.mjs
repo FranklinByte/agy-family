@@ -425,7 +425,7 @@ async function loadMemberDetail(memberId, opts) {
           '<div class="meter-track"><div class="meter-fill plain" style="width:' + Math.min(100, usedPool) + '%"></div></div>' +
           '<div class="detail-pool-meta mono">' +
             '<span>' + esc(ownerShareLabel(quotaPct)) + '</span>' +
-            (cdOwner ? '<span class="detail-pool-reset">' + esc(lang === 'zh' ? cdOwner + ' 后重置' : 'resets ' + cdOwner) + '</span>' : '') +
+            (cdOwner && !subQ ? '<span class="detail-pool-reset">' + esc(lang === 'zh' ? cdOwner + ' 后重置' : 'resets ' + cdOwner) + '</span>' : '') +
           '</div>' +
         '</div>';
       }
@@ -518,6 +518,71 @@ async function loadMemberDetail(memberId, opts) {
           '<span class="mono">' + rightTxt + '</span>' +
         '</div>' +
         '<div class="meter-track"><div class="meter-fill ' + esc(st) + '" style="width:' + barPct + '%"></div></div>' +
+      '</div>';
+    };
+
+    // ---- Subscription mode: what a member needs at a glance ----
+    const subQ = isSubMode && q.subscription ? q.subscription : null;
+    const memberLock = d.lock || null;
+    const poolLockedFor = (poolKey) => Boolean(memberLock?.locked &&
+      (!Array.isArray(memberLock.lockedPools) || memberLock.lockedPools.length === 0 || (poolKey && memberLock.lockedPools.includes(poolKey))));
+    const memberPoolCard = (fam, poolObj) => {
+      if (!poolObj || !poolObj.available) return '';
+      if (q.immune || poolObj.status === 'pending') return subPoolItem(fam, poolObj);
+      const st = poolObj.status || 'ok';
+      const used = Number(poolObj.memberPoolPct) || 0;
+      const rel = Number(poolObj.quotaUsedPct) || 0;
+      const isZeroQ = quotaPct === 0 && !q.isAutoQuota;
+      const locked = poolLockedFor(poolObj.poolKey || '');
+      const resetTm = fmtResetTimeShort(poolObj.resetAt, true);
+      let badge = '';
+      if (locked) badge = '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '已锁' : 'Locked') + '</span>';
+      else if (st === 'over') badge = '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '超额' : 'Over') + '</span>';
+      else if (rel >= 100) badge = '<span class="ntag ntag-warn">' + esc(lang === 'zh' ? '已用满' : 'Full') + '</span>';
+      else if (st === 'warn') badge = '<span class="ntag ntag-warn">' + esc(lang === 'zh' ? '接近上限' : 'Near limit') + '</span>';
+      const leftPct = Math.round((quotaPct - used) * 10) / 10;
+      const leftTxt = isZeroQ
+        ? (lang === 'zh' ? '未分配额度' : 'No share')
+        : leftPct > 0
+          ? (lang === 'zh' ? '还剩 ' + leftPct + '%' : leftPct + '% left')
+          : leftPct < 0
+            ? (lang === 'zh' ? '超出 ' + (-leftPct) + '%' : (-leftPct) + '% over')
+            : (lang === 'zh' ? '已用完' : 'Used up');
+      // Pace: where the week ends if the member keeps this speed (only after half a day of data).
+      let foot = '';
+      let footCls = '';
+      if (locked) {
+        foot = memberLock.source === 'manual'
+          ? (lang === 'zh' ? '管理员已暂停这个模型' : 'Paused by the admin')
+          : (lang === 'zh' ? '已用超，暂停使用；' + (resetTm ? resetTm + ' ' : '') + '重置后自动恢复' : 'Over the share; resumes after the reset' + (resetTm ? ' (' + resetTm + ')' : ''));
+        footCls = ' is-over';
+      } else if (!isZeroQ) {
+        const start = Number(poolObj.cycleStartMs) || 0;
+        const resetIn = Number(poolObj.resetInMs);
+        const elapsed = start ? Date.now() - start : 0;
+        if (used > 0 && elapsed >= 12 * 3_600_000 && Number.isFinite(resetIn) && resetIn > 0) {
+          const projected = Math.round((used * (elapsed + resetIn) / elapsed) * 10) / 10;
+          if (projected > quotaPct) {
+            foot = lang === 'zh' ? '照现在的速度，重置前会用到约 ' + projected + '%，超出份额' : 'At this pace: about ' + projected + '% by the reset, over the share';
+            footCls = ' is-warn';
+          } else {
+            foot = lang === 'zh' ? '照现在的速度，重置前约用到 ' + projected + '%，在份额内' : 'At this pace: about ' + projected + '% by the reset, within the share';
+          }
+        } else if (used <= 0) {
+          foot = lang === 'zh' ? '本周还没用' : 'Not used this week';
+        }
+      }
+      const fillSt = locked ? 'over' : st;
+      const barPct = isZeroQ ? (used > 0 ? 100 : 0) : Math.min(100, rel);
+      const cardCls = locked || st === 'over' ? ' is-over' : (st === 'warn' || rel >= 100 ? ' is-warn' : '');
+      return '<div class="detail-pool-card mp-card' + cardCls + '">' +
+        '<div class="detail-pool-head">' +
+          '<span class="detail-pool-title-grp"><span class="detail-pool-title">' + famLabelHtml(fam) + '</span>' + badge + '</span>' +
+          '<span class="mp-left">' + esc(leftTxt) + '</span>' +
+        '</div>' +
+        '<div class="mp-nums mono"><strong class="mp-used ' + esc(fillSt) + '">' + used + '%</strong><span class="mp-cap">/ ' + quotaPct + '%</span></div>' +
+        '<div class="meter-track"><div class="meter-fill ' + esc(fillSt) + '" style="width:' + barPct + '%"></div></div>' +
+        (foot ? '<div class="mp-foot' + footCls + '">' + esc(foot) + '</div>' : '') +
       '</div>';
     };
 
@@ -692,6 +757,56 @@ async function loadMemberDetail(memberId, opts) {
         '</div>' +
       '</div>';
 
+    const rateG = Number(subQ?.gemini?.ratePctPerUsd) || 0;
+    const rateC = Number(subQ?.thirdParty?.ratePctPerUsd) || 0;
+    const toPoolPct = (usd, rate) => Math.round((Number(usd) || 0) * rate * 100) / 100;
+    const dayPools = d7List.map((x) => ({ g: toPoolPct(x.geminiUsd, rateG), c: toPoolPct(x.thirdPartyUsd, rateC) }));
+    const fmtDayPct = (v) => (v <= 0 ? '0%' : v < 0.1 ? '<0.1%' : (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + '%');
+    // A share is weekly per pool, so a day's fair use is a seventh of it.
+    const dailyAllow = !q.immune && quotaPct > 0 ? Math.round((quotaPct / 7) * 10) / 10 : 0;
+    const maxPoolDay = Math.max(dailyAllow * 1.25, 0.1, ...dayPools.map((p) => Math.max(p.g, p.c)));
+    const poolBarH = (v) => (v > 0 ? Math.max(6, Math.round((v / maxPoolDay) * 100)) + '%' : '2px');
+    const poolBars7d = d7List.map((x, idx) => {
+      const p = dayPools[idx];
+      const cls = 'mini-col is-dual' + (idx === activeD7Idx ? ' is-active' : '') + (idx === cycleStartIdx && idx > 0 ? ' is-cycle-start' : '');
+      return '<div class="' + cls + '" data-d7-idx="' + idx + '" tabindex="0"><div class="mini-pair">' +
+        '<div class="mini-bar is-g' + (p.g > 0 ? '' : ' is-zero') + '" style="height:' + poolBarH(p.g) + '"></div>' +
+        '<div class="mini-bar is-c' + (p.c > 0 ? '' : ' is-zero') + '" style="height:' + poolBarH(p.c) + '"></div>' +
+      '</div></div>';
+    }).join('');
+    const allowLinePct = dailyAllow > 0 ? Math.max(4, Math.min(96, Math.round((dailyAllow / maxPoolDay) * 100))) : 0;
+    const allowLayerHtml = allowLinePct > 0
+      ? '<div class="d7-avg-layer">' +
+          '<div class="d7-avg-line" style="bottom:' + allowLinePct + '%"></div>' +
+          '<span class="d7-avg-lbl mono" style="bottom:calc(' + allowLinePct + '% + 2px)">' + esc((lang === 'zh' ? '每天可用 ' : 'daily fair use ') + dailyAllow + '%') + '</span>' +
+        '</div>'
+      : '';
+    const pairTxt = (g, c) => FAM_ICON_SVG.gemini + '<span>' + esc(fmtDayPct(g)) + '</span>' + FAM_ICON_SVG.claude + '<span>' + esc(fmtDayPct(c)) + '</span>';
+    const todayPools = todayIdx >= 0 ? dayPools[todayIdx] : { g: 0, c: 0 };
+    const weekPools = dayPools.reduce((acc, p) => ({ g: acc.g + p.g, c: acc.c + p.c }), { g: 0, c: 0 });
+    const poolSummaryHtml =
+      '<div class="d7-summary">' +
+        '<div class="d7-stat"><div class="d7-stat-lbl">' + (lang === 'zh' ? '今天' : 'Today') + '</div><div class="d7-stat-val mono mp-pair">' + pairTxt(todayPools.g, todayPools.c) + '</div></div>' +
+        '<div class="d7-stat"><div class="d7-stat-lbl">' + (lang === 'zh' ? '近 7 天' : '7 days') + '</div><div class="d7-stat-val mono mp-pair">' + pairTxt(weekPools.g, weekPools.c) + '</div></div>' +
+        '<div class="d7-stat"><div class="d7-stat-lbl">' + (lang === 'zh' ? '每天可用' : 'Daily fair use') + '</div><div class="d7-stat-val mono">' +
+          (dailyAllow > 0 ? esc(dailyAllow + '%') : '—') + '</div><div class="d7-stat-sub mono">' +
+          esc(dailyAllow > 0 ? (lang === 'zh' ? quotaPct + '% ÷ 7 天' : quotaPct + '% ÷ 7 days') : (q.immune ? (lang === 'zh' ? '主号不设份额' : 'Owner, no share') : '')) + '</div></div>' +
+      '</div>';
+    const renderPoolReadoutHtml = (idx) => {
+      const x = d7List[idx];
+      if (!x) return '<span class="d7-readout-right">' + esc(lang === 'zh' ? '暂无 7 天数据' : 'No 7d data') + '</span>';
+      const p = dayPools[idx];
+      const badges =
+        (idx === todayIdx ? '<span class="d7-readout-badge">' + (lang === 'zh' ? '今' : 'Today') + '</span>' : '') +
+        (idx === cycleStartIdx ? '<span class="d7-readout-badge is-cycle">' + (lang === 'zh' ? '本轮起' : 'Cycle') + '</span>' : '');
+      const steps = Number(x.steps) || 0;
+      return '<span class="d7-readout-left mono"><span>' + esc(x.label) + '</span>' + badges + '</span>' +
+        '<span class="d7-readout-right mono mp-pair">' + (p.g > 0 || p.c > 0 || steps > 0
+          ? pairTxt(p.g, p.c) + '<span class="mp-steps">' + esc(steps + (lang === 'zh' ? ' 轮' : ' steps')) + '</span>'
+          : esc(lang === 'zh' ? '当天没用' : 'No usage')) + '</span>';
+    };
+    const readoutFor = (idx) => (subQ ? renderPoolReadoutHtml(idx) : renderD7ReadoutHtml(idx));
+
     const devRows = (d.devices || []).length
       ? '<div class="dev-list">' + d.devices.map((dev) => {
           const shortId = dev.deviceTag || ('#' + String(dev.deviceId || '').replace(/^#/, '').slice(-4));
@@ -699,13 +814,10 @@ async function loadMemberDetail(memberId, opts) {
           const devKind = dev.clientKind || d.lastClientKind || '';
           const devVer = dev.clientVersion || d.lastClientVersion || '';
           const devVerBadge = renderClientVersionTag(devKind, devVer, curServerVer);
-          const geoTxt = dev.country ? (dev.city ? dev.country + ' · ' + dev.city : dev.country) : '';
-          const netTxt = dev.maskedIp
-            ? dev.maskedIp + (geoTxt ? ' (' + geoTxt + ')' : '')
-            : (geoTxt || (lang === 'zh' ? '本地网络' : 'Local network'));
+          const netTxt = regionName(dev.country) || (lang === 'zh' ? '地区未知' : 'Region unknown');
           const usageTxt = (dev.tokens || 0) > 0
-            ? fmtPct(dev.sharePct || 0, dev.totalUsd) + ' · ' + fmtTok(dev.tokens || 0)
-            : (lang === 'zh' ? '本窗口无消耗' : 'No usage');
+            ? (lang === 'zh' ? '用量占 ' : 'share ') + fmtPct(dev.sharePct || 0, dev.totalUsd)
+            : (lang === 'zh' ? '这段时间没用' : 'No usage');
           return '<div class="dev-item">' +
             '<div class="dev-top">' +
               '<div class="dev-id-grp mono"><span class="dev-id-tag">' + esc(shortId) + '</span>' + (plat ? '<span>' + esc(plat) + '</span>' : '') + devVerBadge + '</div>' +
@@ -715,9 +827,9 @@ async function loadMemberDetail(memberId, opts) {
               '<span class="dev-net mono" title="' + esc(netTxt) + '">' + esc(netTxt) + '</span>' +
               '<span class="dev-usage mono">' + esc(usageTxt) + '</span>' +
             '</div>' +
-            '<div class="dev-sync-line mono">' + esc(dev.usageThroughAt
+            (hasAdminAuth() ? '<div class="dev-sync-line mono">' + esc(dev.usageThroughAt
               ? (lang === 'zh' ? '用量已同步至 ' : 'Synced through ') + new Date(dev.usageThroughAt).toLocaleString()
-              : (lang === 'zh' ? '用量同步进度未知' : 'Usage coverage unknown')) + '</div>' +
+              : (lang === 'zh' ? '用量同步进度未知' : 'Usage coverage unknown')) + '</div>' : '') +
           '</div>';
         }).join('') + '</div>'
       : d.versionReports?.length ? '' : '<div class="detail-empty-slot">' + esc(lang === 'zh' ? '暂无已上报设备' : 'No devices reported') + '</div>';
@@ -736,8 +848,8 @@ async function loadMemberDetail(memberId, opts) {
           const w = Math.max(3, Math.min(100, Number(m.sharePct) || 0));
           return '<div class="detail-model-item" title="' + esc(rTip) + '">' +
             '<div class="detail-model-head">' +
-              '<span class="model-name"><span class="dot" style="width:6px;height:6px;background:' + c + '"></span><span class="model-name-text">' + esc(m.model) + (m.isEstimated ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + '</span></span>' +
-              '<span class="mono" style="white-space:nowrap;flex-shrink:0"><strong style="color:var(--ink)">' + fmtPct(m.sharePct, m.usd) + '</strong> <span style="color:var(--muted)">(' + fmtUsd(m.usd) + ')</span></span>' +
+              '<span class="model-name">' + (famIcon(classifyModelFam(m.model)) || '<span class="dot" style="width:6px;height:6px;background:' + c + '"></span>') + '<span class="model-name-text">' + esc(m.model) + (m.isEstimated && hasAdminAuth() ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + '</span></span>' +
+              '<span class="mono" style="white-space:nowrap;flex-shrink:0"><strong style="color:var(--ink)">' + fmtPct(m.sharePct, m.usd) + '</strong>' + (hasAdminAuth() ? ' <span style="color:var(--muted)">(' + fmtUsd(m.usd) + ')</span>' : '') + '</span>' +
             '</div>' +
             '<div class="detail-model-track"><div class="detail-model-fill" style="width:' + w + '%;background:' + c + '"></div></div>' +
           '</div>';
@@ -767,16 +879,16 @@ async function loadMemberDetail(memberId, opts) {
         '</div>'
       : '';
     const card3Foot = '<div class="detail-foot-meta mono"><span>' + esc(lang === 'zh' ? '本窗口累计' : 'Window total') + '</span><span>' + (d.periodSteps || 0) + (lang === 'zh' ? ' 轮 · ' : ' steps · ') + fmtTok(d.periodTokens || 0) + '</span></div>';
-    const card3Bottom = card3Audit + card3Foot;
+    const card3Bottom = card3Audit + (subQ ? '' : card3Foot);
 
-    const detailWinHtml = isSubMode && q.subscription
-      ? subPoolItem(lang === 'zh' ? 'Gemini 周限额' : 'Gemini weekly', q.subscription.gemini) +
-        subPoolItem(lang === 'zh' ? 'Claude 周限额' : 'Claude weekly', q.subscription.thirdParty) +
-        '<div class="detail-hist-box">' +
-          '<div class="detail-hist-head">' + esc(lang === 'zh' ? '历史用量占比' : 'Historical usage share') + '</div>' +
-          shareWinItem(lang === 'zh' ? '今日' : 'Today', q.today, caps.dailyUsedUsd) +
-          shareWinItem(lang === 'zh' ? '近 7 天' : '7 days', q.weekly, caps.weeklyUsedUsd) +
-        '</div>'
+    const subResetCd = subQ ? fmtResetCountdown(subQ.resetInMs) : '';
+    const subResetTm = subQ ? fmtResetTimeShort(subQ.resetAt, true) : '';
+    const subResetMeta = subResetCd
+      ? '<span class="detail-col-meta mono">' + esc(lang === 'zh' ? subResetCd + ' 后重置' + (subResetTm ? '（' + subResetTm + '）' : '') : 'resets in ' + subResetCd + (subResetTm ? ' (' + subResetTm + ')' : '')) + '</span>'
+      : '';
+    // Subscription mode keeps only the two pools: how much of the share is used, what is left, the pace.
+    const detailWinHtml = subQ
+      ? memberPoolCard('Gemini', subQ.gemini) + memberPoolCard('Claude', subQ.thirdParty)
       : '<div class="detail-hist-box">' +
           shareWinItem(lang === 'zh' ? '今日' : 'Daily', q.today, caps.dailyUsedUsd) +
           shareWinItem(lang === 'zh' ? '近 7 天' : '7 days', q.weekly, caps.weeklyUsedUsd) +
@@ -786,23 +898,23 @@ async function loadMemberDetail(memberId, opts) {
     box.innerHTML =
       '<div class="detail-grid' + (silent ? '' : ' agf-reveal') + '">' +
         '<div class="detail-col">' +
-          '<div class="detail-col-head"><h4>' + (isSubMode ? (lang === 'zh' ? '本轮限额与历史用量' : 'Quota limits & history') : (lang === 'zh' ? '多窗口占比与费用' : 'Window shares & cost')) + '</h4>' + card1Meta + '</div>' +
+          '<div class="detail-col-head"><h4>' + (subQ ? (lang === 'zh' ? '本周额度' : 'This week') : isSubMode ? (lang === 'zh' ? '本轮限额与历史用量' : 'Quota limits & history') : (lang === 'zh' ? '多窗口占比与费用' : 'Window shares & cost')) + '</h4>' + (subQ ? subResetMeta : card1Meta) + '</div>' +
           '<div class="detail-win-list">' +
             detailWinHtml +
           '</div>' +
-          cacheGrid +
+          (subQ ? '' : cacheGrid) +
         '</div>' +
         '<div class="detail-col">' +
-          '<div class="detail-col-head"><h4>' + (lang === 'zh' ? '近 7 天走势' : '7-day trend') + '</h4>' + card2Meta + '</div>' +
-          d7SummaryHtml +
-          '<div class="d7-chart" data-d7-member="' + esc(memberId) + '">' +
-            '<div class="d7-plot">' + avgLayerHtml + bars7d + '</div>' +
+          '<div class="detail-col-head"><h4>' + (subQ ? (lang === 'zh' ? '每天用掉的额度' : 'Share used per day') : (lang === 'zh' ? '近 7 天走势' : '7-day trend')) + '</h4>' + (subQ ? '<span class="detail-col-meta mono">' + esc(lang === 'zh' ? '近 7 天 · 估算' : 'last 7 days · est.') + '</span>' : card2Meta) + '</div>' +
+          (subQ ? poolSummaryHtml : d7SummaryHtml) +
+          '<div class="d7-chart' + (subQ ? ' is-pools' : '') + '" data-d7-member="' + esc(memberId) + '">' +
+            '<div class="d7-plot">' + (subQ ? allowLayerHtml + poolBars7d : avgLayerHtml + bars7d) + '</div>' +
             '<div class="d7-axis">' + axis7d + '</div>' +
           '</div>' +
-          '<div class="d7-readout" id="d7Readout_' + esc(memberId) + '">' + renderD7ReadoutHtml(activeD7Idx) + '</div>' +
+          '<div class="d7-readout" id="d7Readout_' + esc(memberId) + '">' + readoutFor(activeD7Idx) + '</div>' +
         '</div>' +
         '<div class="detail-col">' +
-          '<div class="detail-col-head"><h4>' + (lang === 'zh' ? '模型占比与设备' : 'Models & devices') + '</h4>' + card3Meta + '</div>' +
+          '<div class="detail-col-head"><h4>' + (subQ ? (lang === 'zh' ? '常用模型与设备' : 'Models & devices') : (lang === 'zh' ? '模型占比与设备' : 'Models & devices')) + '</h4>' + card3Meta + '</div>' +
           modRows +
           '<div class="detail-dev-dock">' +
             renderVersionReports((d.versionReports || []).filter((r) => r.status === 'blocked' || r.status === 'update'), false) + devRows +
@@ -820,7 +932,7 @@ async function loadMemberDetail(memberId, opts) {
         d7ChartEl.querySelectorAll('[data-d7-idx]').forEach((el) => {
           el.classList.toggle('is-active', Number(el.getAttribute('data-d7-idx')) === idx);
         });
-        d7ReadoutEl.innerHTML = renderD7ReadoutHtml(idx);
+        d7ReadoutEl.innerHTML = readoutFor(idx);
       };
       d7ChartEl.querySelectorAll('[data-d7-idx]').forEach((el) => {
         const idx = Number(el.getAttribute('data-d7-idx'));
@@ -1230,15 +1342,9 @@ function renderMemberRows(d) {
         '">' + (lang === 'zh' ? '新设备' : 'New dev') + '</span>',
       );
     }
-    const geoParts = [];
-    if (m.lastCountry) geoParts.push(m.lastCountry);
-    if (m.lastCity) geoParts.push(m.lastCity);
-    const geoLabel = geoParts.join(' · ');
-    if (m.lastMaskedIp && m.lastMaskedIp !== 'local') {
-      devRowParts.push('<span class="member-dev-net mono">' + esc(m.lastMaskedIp + (geoLabel ? ' (' + geoLabel + ')' : '')) + '</span>');
-    } else if (geoLabel) {
-      devRowParts.push('<span class="member-dev-net mono">' + esc(geoLabel) + '</span>');
-    }
+    // Country or region only; the board shows no IP addresses.
+    const geoLabel = regionName(m.lastCountry);
+    if (geoLabel) devRowParts.push('<span class="member-dev-net">' + esc(geoLabel) + '</span>');
     if ((m.deviceCount || 0) >= 1) {
       devRowParts.push(
         '<span class="dev-cnt-chip mono" title="' + esc(devRowTip) + '">' +

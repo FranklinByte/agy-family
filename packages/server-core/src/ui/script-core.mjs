@@ -366,6 +366,23 @@ const famIcon = (fam) => {
   if (k === 'claude' || k === 'thirdparty') return FAM_ICON_SVG.claude;
   return '';
 };
+// Country or region from a two-letter code ("US" -> 美国 / United States); the code itself if unknown.
+const regionName = (code) => {
+  const c = String(code || '').trim();
+  if (!c) return '';
+  try {
+    return new Intl.DisplayNames([lang === 'zh' ? 'zh-CN' : 'en'], { type: 'region' }).of(c.toUpperCase()) || c;
+  } catch {
+    return c;
+  }
+};
+// Which pool mark a model name gets ('' for models of neither family).
+const classifyModelFam = (model) => {
+  const s = String(model || '').toLowerCase();
+  if (/claude|opus|sonnet|haiku|fable/.test(s)) return 'Claude';
+  if (s.indexOf('gemini') !== -1) return 'Gemini';
+  return '';
+};
 // Pool name with its mark, already escaped.
 const famLabelHtml = (fam) => famIcon(fam) + esc(fam);
 const fmtUsd = (n) => '$' + (Number(n) || 0).toFixed(2);

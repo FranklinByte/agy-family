@@ -56,6 +56,27 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
     gap: 5px;
     min-width: 0;
   }
+  /* Member panel: pool cards (used / share / left / pace) and the per-pool daily chart. */
+  .mp-card .detail-pool-title { display: inline-flex; align-items: center; }
+  .mp-left { font-size: 11px; color: var(--body); font-weight: 500; }
+  .mp-nums { display: flex; align-items: baseline; gap: 5px; line-height: 1.1; }
+  .mp-used { font-size: 18px; font-weight: 700; color: var(--ink); }
+  .mp-used.warn { color: var(--warn); }
+  .mp-used.over { color: var(--danger); }
+  .mp-cap { font-size: 11px; color: var(--muted); }
+  .mp-foot { font-size: 10.5px; line-height: 1.4; color: var(--muted); }
+  .mp-foot.is-warn { color: var(--warn); }
+  .mp-foot.is-over { color: var(--danger); }
+  .mp-pair { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+  .mp-pair .fam-ico { width: 10px; height: 10px; margin-right: 0; }
+  .mp-pair .fam-ico + span { margin-right: 6px; }
+  .mp-steps { color: var(--muted); }
+  .mini-col.is-dual { padding: 0 1px; }
+  .mini-pair { display: flex; align-items: flex-end; justify-content: center; gap: 2px; width: 100%; height: 100%; }
+  .mini-pair .mini-bar { flex: 1; max-width: 11px; }
+  .mini-bar.is-g { background: #4b8df8; }
+  .mini-bar.is-c { background: #d97757; }
+  .mini-bar.is-zero { background: var(--surface-strong); }
   .detail-pool-card.is-over {
     border-color: color-mix(in srgb, var(--danger) 28%, var(--hairline-soft));
   }
