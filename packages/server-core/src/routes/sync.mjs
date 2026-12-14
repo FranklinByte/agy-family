@@ -67,7 +67,7 @@ import {
   roundUsd,
 } from '../stats.mjs';
 import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
-import { hourCoveredByOverride, loadAccountOverrides, overrideActiveAt } from '../account-overrides.mjs';
+import { endDeviceOverrides, hourCoveredByOverride, loadAccountOverrides, overrideActiveAt, reportsLiveAccount } from '../account-overrides.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 
 // What the member may still use of each weekly pool (reference dollars, plus the cost of one step), so the client
@@ -264,7 +264,11 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       ? String(member.expected_email_hash).trim().toLowerCase()
       : null;
     // An owner override ("this device is not on the family account since ...") wins over what the client reports.
-    const accountOverrides = expectedEmailHash ? await loadAccountOverrides(db, member.id, deviceId) : [];
+    let accountOverrides = expectedEmailHash ? await loadAccountOverrides(db, member.id, deviceId) : [];
+    if (accountOverrides.some((o) => o.device_id === deviceId && o.until_at == null) && reportsLiveAccount(body, compareSemverStr)) {
+      const ended = await endDeviceOverrides(db, member.id, deviceId, now, `(client ${String(body.client?.version || '').slice(0, 24)} reports the live account; ended automatically)`);
+      if (ended) accountOverrides = await loadAccountOverrides(db, member.id, deviceId);
+    }
     const accountStatus = !expectedEmailHash
       ? 'unbound'
       : overrideActiveAt(accountOverrides, now)
