@@ -195,6 +195,11 @@ export function createApp({
             ...m, updateDeviceCount: reports.get(m.id).filter(d => ['blocked', 'update'].includes(d.status)).length,
           } : m);
         }
+        // Risk flags are for the owner to look into, not something every visitor of the board sees.
+        if (!access.viewer?.isAdmin) {
+          payload.members = payload.members.map((m) => ({ ...m, integrityFlags7d: 0 }));
+          if (payload.summary) payload.summary = { ...payload.summary, integrityFlags7d: 0 };
+        }
         return jsonRes(payload, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
       }
 
@@ -283,6 +288,7 @@ export function createApp({
         } else {
           detail.recentIntegrityEvents = detail.recentIntegrityEvents.filter((e) => e.kind !== 'version.blocked');
         }
+        if (!access.viewer?.isAdmin) detail.recentIntegrityEvents = [];
         return jsonRes({ ...detail, serverVersion: SERVER_VERSION }, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
       }
 

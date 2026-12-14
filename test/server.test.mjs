@@ -364,12 +364,17 @@ test('anti-tamper guardrails: high-water lock blocks rollbacks, odometer detects
   assert.equal(s2.member.dailyUsedUsd, 4.5);
   assert.equal(s2.integrityBlocked, 1);
 
-  // Board surfaces integrity flag count without leaking device_id
-  const board = await (await req('/api/board?period=today')).json();
+  // Board surfaces integrity flag count to the admin only, without leaking device_id
+  const board = await (await req('/api/board?period=today', { headers: adminHeaders })).json();
   const aliceBoard = board.members.find((m) => m.name === 'Alice');
   assert.equal(aliceBoard.usedUsd, 4.5);
   assert.equal(aliceBoard.integrityFlags7d, 2); // bucket.rollback + odometer.shrink
   assert.equal(JSON.stringify(board).includes('dev_alice_1'), false);
+  const publicBoard = await (await req('/api/board?period=today')).json();
+  assert.equal(publicBoard.members.find((m) => m.name === 'Alice').integrityFlags7d, 0, 'risk flags are hidden from non-admin visitors');
+  assert.equal(publicBoard.summary.integrityFlags7d, 0);
+  const publicDetail = await (await req('/api/board/member/' + aliceBoard.id + '?period=today')).json();
+  assert.deepEqual(publicDetail.recentIntegrityEvents, [], 'risk events are hidden from non-admin visitors');
 
   // Admin overview exposes both integrity events
   const overview = await (await req('/api/admin/overview', { headers: adminHeaders })).json();
@@ -5353,12 +5358,12 @@ test('admin member quota cap: rejects total pinned quota > 100% on create/edit/r
   const boardClean = await (await req('/api/board?period=today')).json();
   assert.equal(boardClean.summary.integrityFlags7d, 0, 'board summary integrityFlags7d excludes info severity');
   assert.equal(boardClean.members.find((m) => m.id === lkj.member.id).integrityFlags7d, 0, 'info-severity events must not trigger red Risk badge');
-  const detailBeforeDismiss = await (await req(`/api/board/member/${lkj.member.id}?period=today`)).json();
+  const detailBeforeDismiss = await (await req(`/api/board/member/${lkj.member.id}?period=today`, { headers: ah })).json();
   assert.equal(detailBeforeDismiss.recentIntegrityEvents.length, 1);
   assert.equal(detailBeforeDismiss.recentIntegrityEvents[0].severity, 'info');
   const dismissRes = await req(`/api/admin/integrity/${cleanSessEv.id}`, { method: 'DELETE', headers: ah });
   assert.equal(dismissRes.status, 200);
-  const detailAfterDismiss = await (await req(`/api/board/member/${lkj.member.id}?period=today`)).json();
+  const detailAfterDismiss = await (await req(`/api/board/member/${lkj.member.id}?period=today`, { headers: ah })).json();
   assert.equal(detailAfterDismiss.recentIntegrityEvents.length, 0);
 
   // 10. Dashboard HTML includes live quota budget bar, batch editor, manual-lock checkbox, personal banner, inline dismiss & valid JS
