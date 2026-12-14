@@ -10,6 +10,14 @@ else's usage is missing; (2) after the first install, fixing things must not req
 
 - **Account detection** (`packages/core/src/account.mjs`): reads the standalone Antigravity IDE (2.x) sign-in
   record; when the Desktop App and the IDE disagree, the one on the bound account wins.
+- **The Desktop App's live account** (client 1.0.10, `readEmailFromDesktopHub`): `agy.onboarding.lastLoginUsername`
+  in `app_storage.json` does not change when the account is switched in the app's settings (a member switched on
+  2026-12-14 and kept being reported on the family account). While the app is open its language server writes
+  `~/.gemini/antigravity/daemon/hub_<port>.json` (port, CSRF token) and answers `GetUserStatus` on 127.0.0.1 with
+  the signed-in user; that answer decides the desktop surface and wins over both stored records. The hash of the
+  last answer is kept 10 minutes (`desktop-hub.json`) for a slow answer while the app is open. On another account a
+  device sends the family quota slot only if it was read in the last 3 minutes. Server side, the owner can take a
+  device off the family account from a given time (`account_overrides`, commit c606820).
 - **Self-managed install** (`packages/cli/src/managed-install.mjs`, `packages/cli/bin/launch.mjs`): the npm
   package is only a bootstrap. On first run the client copies itself to `~/.config/agy-family/app/builds/<dir>`
   and points Antigravity hooks at the stable `app/launcher.mjs`. Upgrades unpack a new build next to the running
