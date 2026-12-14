@@ -75,6 +75,18 @@ else's usage is missing; (2) after the first install, fixing things must not req
   client can stop: hooks switched off, or the family account used where the client is not installed — those show
   up in 额度核对 instead. The hook contract is documented inside Antigravity's `language_server` binary (Hooks
   Guide: SessionStart, PreToolUse, PostToolUse, PreInvocation, PostInvocation, Stop).
+- **What the guard did, and whether the client is the released one** (1.0.12–1.0.13): stopped calls are kept on the
+  device (`guard-log.jsonl`: why, where, pool, steps, dollars per step, dollars left) and each check's duration
+  (`hook-times.log`; over 4 s also a `HOOK_SLOW` error). The self-check carries the 7-day stop count and latest stop,
+  whether the running Desktop App answered (`acct.hub`), a withheld pre-switch quota slot (`acct.qw`), the installed
+  code fingerprint (`code`, from `core/code-fingerprint.mjs`: packages/cli + packages/core script/JSON files), whether
+  the launcher is the build's own and where the hooks point. The release script writes the fingerprint into the
+  manifest (`codeFp`); the board keeps every release's (`client_build_fps`), sets `codeOk` itself and records a
+  mismatch, a replaced launcher, a disabled hook or one pointing elsewhere as `client.modified` / `hook.off`
+  evidence (once a day per device). The owner's detailed report adds the stop list, figures, timing and the
+  Desktop App hub facts. Someone who edits the client can also fake its report; the backstop stays Google's pool
+  figures (额度核对, which now also sums unclaimed drops by member: on another account / out of touch / reported /
+  synced with no family use).
 - **本周期 = the weekly quota window** (`getPeriodWindow(..., { weeklyResetAt })`, `stats/board.mjs`): the board's
   default range since 2026-12-14 (owner's request — the page used to open on 今日, which looked like a reset at
   midnight). It runs from Google's last weekly reset to now; without a known reset it falls back to the monthly
