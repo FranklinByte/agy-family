@@ -1867,31 +1867,8 @@ function renderBoard(d) {
         ? '上限 ' + maxSeats + ' 人 · 限额随主号周额度自动重置（历史用量保留）· 点击表头排序 / 点击成员展开'
         : 'Max ' + maxSeats + ' · limits reset with master quota (history kept) · click row to expand');
 
-  // Master Low-Quota Callout Strip
-  const banner = document.getElementById('reconcileBanner');
-  const warnSvg = '<svg class="callout-icon" viewBox="0 0 16 16" fill="none"><path d="M8 2.2L14.2 13.2H1.8L8 2.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4V9.5M8 11.4V11.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
-  if (mq && mq.configured && (mq.status === 'limited' || mq.status === 'low')) {
-    const isLim = mq.status === 'limited';
-    banner.className = isLim ? 'callout show warn-box' : 'callout show amber-box';
-    const g = mq.gemini || {};
-    const tp = mq.thirdParty || {};
-    const parts = [];
-    if (g.weeklyPct !== null && g.weeklyPct !== undefined) {
-      parts.push('Gemini ' + (lang === 'zh' ? '周 ' : 'wk ') + (Math.round(Number(g.weeklyPct) * 10) / 10) + '%' + (g.weeklyResetInMs ? ' (' + fmtResetCountdown(g.weeklyResetInMs) + ')' : '') + (g.fiveHourPct !== null ? ' · 5h ' + g.fiveHourPct + '%' : ''));
-    }
-    if (tp.weeklyPct !== null && tp.weeklyPct !== undefined && (tp.weeklyPct <= 20 || (tp.fiveHourPct !== null && tp.fiveHourPct <= 20))) {
-      parts.push('Claude ' + (lang === 'zh' ? '周 ' : 'wk ') + (Math.round(Number(tp.weeklyPct) * 10) / 10) + '%' + (tp.fiveHourPct !== null ? ' · 5h ' + (Math.round(Number(tp.fiveHourPct) * 10) / 10) + '%' : ''));
-    }
-    banner.innerHTML = warnSvg +
-      '<div><span class="callout-strong">' +
-      (isLim
-        ? (lang === 'zh' ? '主号订阅额度已达上限：' : 'Master subscription limit reached: ')
-        : (lang === 'zh' ? '主号订阅额度偏低：' : 'Master subscription quota low: ')) +
-      '</span>' + esc(parts.join(' | ')) + '</div>';
-  } else {
-    banner.className = 'callout';
-    banner.innerHTML = '';
-  }
+  // (No low-quota strip above the board: the 主号订阅额度 card already shows every pool, and the owner found the
+  // strip redundant.)
 
   // Proportional Share Ribbon
   const ribbon = document.getElementById('shareRibbon');
