@@ -928,14 +928,10 @@ function renderMemberRows(d) {
     ? (document.getElementById('detail-cell-' + expandedMemberId)?.innerHTML || '')
     : '';
 
-  const poolStateOf = (p) => {
-    if (!p || !p.available || p.status === 'pending') return '';
-    if (p.status === 'over') return 'over';
-    if (Number(p.quotaUsedPct) >= 100) return 'full';
-    if (p.status === 'warn') return 'warn';
-    return 'ok';
-  };
-  const renderSubPoolBar = (famLabel, poolObj, immune) => {
+  const poolLockSvg = '<svg class="meter-lock-ico" width="9" height="9" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+  // lockTip: this pool is auto-locked for the member; the bar then says "已锁" (with the lock's explanation on hover)
+  // instead of a separate red tag beside the name.
+  const renderSubPoolBar = (famLabel, poolObj, immune, lockTip = '') => {
     if (!poolObj || !poolObj.available) return '';
     if (immune) {
       // The owner: the amount only, no colour and no verdict.
@@ -957,7 +953,9 @@ function renderMemberRows(d) {
     const valCls = val <= 0 ? 'zero' : pSt;
     const fillW = val <= 0 ? 0 : Math.min(100, rel);
     let valTag = '';
-    if (pSt === 'over') {
+    if (lockTip) {
+      valTag = '<span class="meter-val-tag over" title="' + esc(lockTip) + '">' + poolLockSvg + esc(lang === 'zh' ? '已锁' : 'locked') + '</span>';
+    } else if (pSt === 'over') {
       valTag = '<span class="meter-val-tag over">' + esc(lang === 'zh' ? '超额' : 'over') + '</span>';
     } else if (rel >= 100) {
       valTag = '<span class="meter-val-tag warn">' + esc(lang === 'zh' ? '已满额' : 'full') + '</span>';
@@ -1017,43 +1015,7 @@ function renderMemberRows(d) {
     if (immune) {
       statusTag = '';
     } else if (hasDualPools) {
-      const gSt = poolStateOf(gPool);
-      const cSt = poolStateOf(tpPool);
-      const overFams = [];
-      const fullFams = [];
-      const warnFams = [];
-      if (gSt === 'over') overFams.push('Gemini');
-      else if (gSt === 'full') fullFams.push('Gemini');
-      else if (gSt === 'warn') warnFams.push('Gemini');
-      if (cSt === 'over') overFams.push('Claude');
-      else if (cSt === 'full') fullFams.push('Claude');
-      else if (cSt === 'warn') warnFams.push('Claude');
-      if (overFams.length === 2) {
-        statusTag = '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '双池超额' : 'Both over') + '</span>';
-      } else if (overFams.length === 1) {
-        const fam = overFams[0];
-        const pObj = fam === 'Gemini' ? gPool : tpPool;
-        const pVal = Number(pObj.memberPoolPct) || 0;
-        const pDiff = Math.round(Math.max(0, pVal - qPct) * 10) / 10;
-        const pMult = qPct > 0 ? Math.round((pVal / qPct) * 10) / 10 : 0;
-        const lbl = pMult >= 1.5
-          ? (lang === 'zh' ? fam + ' 超出 ' + pMult + '×' : fam + ' over ' + pMult + '×')
-          : (lang === 'zh' ? fam + ' 超额' : fam + ' over');
-        const tip = pDiff > 0
-          ? (lang === 'zh' ? fam + ' 已消耗总池 ' + pVal + '%，超出个人限额 ' + qPct + '%（+' + pDiff + '%）' : fam + ' used ' + pVal + '% vs ' + qPct + '% limit (+' + pDiff + '%)')
-          : '';
-        statusTag = '<span class="ntag ntag-over"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + esc(lbl) + '</span>';
-      } else if (fullFams.length === 2) {
-        statusTag = '<span class="ntag ntag-warn">' + esc(lang === 'zh' ? '双池已满额' : 'Both full') + '</span>';
-      } else if (fullFams.length === 1) {
-        const fam = fullFams[0];
-        statusTag = '<span class="ntag ntag-warn" title="' + esc(lang === 'zh' ? '已用满个人限额 (100%)' : 'Personal limit reached (100%)') + '">' + esc(lang === 'zh' ? fam + ' 已满额' : fam + ' full') + '</span>';
-      } else if (warnFams.length === 2) {
-        statusTag = '<span class="ntag ntag-warn">' + esc(lang === 'zh' ? '双池接近上限' : 'Both near limit') + '</span>';
-      } else if (warnFams.length === 1) {
-        const fam = warnFams[0];
-        statusTag = '<span class="ntag ntag-warn">' + esc(lang === 'zh' ? fam + ' 接近上限' : fam + ' near limit') + '</span>';
-      }
+      // The pool bars already say 接近 / 已满额 / 超额 per pool, so the name row carries no pill for it.
     } else {
       statusTag = qStatus === 'over'
         ? '<span class="ntag ntag-over"' + (overTagTip ? ' title="' + esc(overTagTip) + '"' : '') + '>' + esc(overTagLabel) + '</span>'
@@ -1064,7 +1026,13 @@ function renderMemberRows(d) {
     const integrityTag = m.integrityFlags7d > 0
       ? '<span class="ntag ntag-over" title="' + esc(lang === 'zh' ? '近 7 天检测到 ' + m.integrityFlags7d + ' 条异常风险记录，点击该行展开查看具体说明' : m.integrityFlags7d + ' risk event(s) detected in the past 7 days — click row for details') + '">' + (lang === 'zh' ? '风险 ' : 'Risk ') + m.integrityFlags7d + '</span>'
       : '';
-    const lockTag = renderMemberLockTag(m.lock);
+    const lockedPoolKeys = hasDualPools && m.lock?.locked && m.lock.source !== 'manual' && Array.isArray(m.lock.lockedPools)
+      ? m.lock.lockedPools.filter((k) => (k === 'gemini' && gPool) || (k === 'thirdParty' && tpPool))
+      : [];
+    const poolLockTip = (fam) => lang === 'zh'
+      ? fam + ' 超出个人份额，已自动锁定，周额度重置后自动解除（另一个池不受影响）'
+      : fam + ' is over the personal share and auto-locked until the weekly reset (the other pool is unaffected)';
+    const lockTag = lockedPoolKeys.length ? '' : renderMemberLockTag(m.lock);
     // Account state is a small icon beside the email on Row 2 (✓ family / ✗ other account / dashed ○ pending), not a pill on Row 1.
 
     const quotaSuffix = isZeroQuota
@@ -1270,7 +1238,7 @@ function renderMemberRows(d) {
 
     const meterBoxInner = hasDualPools
       ? '<div class="meter-pool-head"><span>' + esc(lang === 'zh' ? '周池' : 'Weekly') + '</span><span class="mono">' + esc(immune ? immuneCapTxt : (lang === 'zh' ? '限额 ' : 'Limit ') + qPct + '%' + quotaSuffix) + '</span></div>' +
-        '<div class="meter-pools">' + renderSubPoolBar('Gemini', gPool, immune) + renderSubPoolBar('Claude', tpPool, immune) + '</div>'
+        '<div class="meter-pools">' + renderSubPoolBar('Gemini', gPool, immune, lockedPoolKeys.includes('gemini') ? poolLockTip('Gemini') : '') + renderSubPoolBar('Claude', tpPool, immune, lockedPoolKeys.includes('thirdParty') ? poolLockTip('Claude') : '') + '</div>'
       : '<div class="meter-top">' + meterLeft + meterRight + '</div>' +
         (qStatus === 'pending' ? '' : '<div class="meter-track"><div class="meter-fill ' + esc(immune ? 'plain' : qStatus) + '" style="width:' + barW + '%"></div></div>');
 

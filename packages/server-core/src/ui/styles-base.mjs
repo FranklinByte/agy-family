@@ -2018,6 +2018,7 @@ export const STYLES_BASE = `  :root {
   }
   .meter-val-tag.warn { color: var(--warn); }
   .meter-val-tag.over { color: var(--danger); }
+  .meter-lock-ico { vertical-align: -1px; margin-right: 2px; }
   .meter-track.is-compact { height: 4px; }
 
   .spend-cell { font-size: 14px; font-weight: 600; color: var(--ink); white-space: nowrap; }
