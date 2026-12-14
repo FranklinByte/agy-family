@@ -89,7 +89,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
       <span data-i18n="openSourceBtn">开源</span>
     </a>
     <button class="btn" id="guideBtn" data-i18n="guideBtn">加入指南</button>
-    <button class="btn" id="exportCsvBtn">
+    <button class="btn" id="exportCsvBtn" style="display:none">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <path d="M8 2.5V10M8 10L5 7.2M8 10L11 7.2M2.5 11.5V12.8C2.5 13.2 2.8 13.5 3.2 13.5H12.8C13.2 13.5 13.5 13.2 13.5 12.8V11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>

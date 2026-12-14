@@ -74,6 +74,7 @@ function setAdminUnlockedState(unlocked) {
   if (authBox) authBox.style.display = unlocked ? 'none' : 'block';
   if (contentBox) contentBox.style.display = unlocked ? 'block' : 'none';
   if (lockBtn) lockBtn.style.display = unlocked ? 'inline-flex' : 'none';
+  if (typeof syncExportCsvBtn === 'function') syncExportCsvBtn();
 }
 
 async function loadAdmin() {

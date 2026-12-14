@@ -1466,6 +1466,7 @@ function buildQuotaTipHtml(memberId) {
 }
 
 function renderBoard(d) {
+  if (typeof syncExportCsvBtn === 'function') syncExportCsvBtn();
   if (d.serverVersion) {
     boardServerVersion = d.serverVersion;
     syncDisplayedVersion(d.serverVersion);

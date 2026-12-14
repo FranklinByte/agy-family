@@ -236,6 +236,8 @@ export function createApp({
         const settings = await loadSettings(db, envDefaults);
         const access = await auth.requireBoardAccess(request, url, settings, now);
         if (!access.ok) return access.response;
+        // The settlement export is the owner's tool; members read the board itself.
+        if (!access.viewer?.isAdmin) return jsonRes({ error: 'Only the family admin can export the board.' }, 403, {}, { allowCors: false });
         const from = (url.searchParams.get('from') || '').trim();
         const to = (url.searchParams.get('to') || '').trim();
         const rawPeriod = url.searchParams.get('period');

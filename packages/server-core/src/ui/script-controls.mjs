@@ -1127,12 +1127,18 @@ document.getElementById('memberTableHead')?.addEventListener('click', (e) => {
   }
 });
 
+// The CSV export is admin-only (the server refuses anyone else), so the button shows only once the admin is unlocked.
+function syncExportCsvBtn() {
+  const btn = document.getElementById('exportCsvBtn');
+  if (btn) btn.style.display = hasAdminAuth() ? '' : 'none';
+}
+
 document.getElementById('exportCsvBtn').addEventListener('click', async () => {
   const btn = document.getElementById('exportCsvBtn');
   await withBtnLoading(btn, async () => {
     const qs = buildBoardQueryParams(true);
     try {
-      const res = await fetch('/api/board/export.csv?' + qs.toString(), { headers: viewHeaders(), credentials: 'same-origin', redirect: 'error' });
+      const res = await fetch('/api/board/export.csv?' + qs.toString(), { headers: { ...viewHeaders(), ...(adminKey ? { 'X-Admin-Key': adminKey } : {}) }, credentials: 'same-origin', redirect: 'error' });
       if (!res.ok) return;
       const blob = await res.blob();
       const objUrl = URL.createObjectURL(blob);

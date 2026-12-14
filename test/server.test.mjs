@@ -213,7 +213,8 @@ test('end-to-end family board lifecycle: admin CRUD, idempotent multi-device syn
   assert.equal(detail.hourly.length, 24);
   assert.equal(detail.caps.capReason, 'daily');
 
-  const csvRes = await req('/api/board/export.csv?period=today&key=carpool-2026');
+  assert.equal((await req('/api/board/export.csv?period=today&key=carpool-2026')).status, 403, 'a board visitor cannot export');
+  const csvRes = await req('/api/board/export.csv?period=today&key=carpool-2026', { headers: adminHeaders });
   assert.equal(csvRes.status, 200);
   const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
   assert.deepEqual(Array.from(csvBytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
@@ -496,7 +497,7 @@ test('security hardening: CSP/Referrer headers, strict admin CORS, brute-force 4
   const formulaMember = await (
     await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: '=SUM(A1:A2)' } })
   ).json();
-  const csvRes = await req('/api/board/export.csv?period=today');
+  const csvRes = await req('/api/board/export.csv?period=today', { headers: adminHeaders });
   const csvText = await csvRes.text();
   assert.ok(csvText.includes("'=SUM(A1:A2)"), `Expected formula prefix escape in CSV: ${csvText}`);
 
@@ -667,7 +668,7 @@ test('Enhanced board insights: dailyTrend, cache efficiency, cycle pacing, credi
   assert.ok(detail.tokensBreakdown.cacheSavedUsd > 20);
 
   // CSV includes Cache Hit % and Plan Split (USD) while keeping Member,Online prefix
-  const csv = await (await req('/api/board/export.csv?period=7d')).text();
+  const csv = await (await req('/api/board/export.csv?period=7d', { headers: adminHeaders })).text();
   assert.ok(csv.includes('Member,Online,'));
   assert.ok(csv.includes('Quota Share %'));
   assert.ok(csv.includes('Cache Hit %'));
@@ -1110,7 +1111,7 @@ test('Custom date range & yesterday window: filters both lower and upper bounds 
   const detail = await (await req(`/api/board/member/${created.member.id}?period=custom&from=2026-11-27&to=2026-11-28`)).json();
   assert.equal(detail.periodUsd, 3);
 
-  const csvRes = await req('/api/board/export.csv?period=custom&from=2026-11-27&to=2026-11-29');
+  const csvRes = await req('/api/board/export.csv?period=custom&from=2026-11-27&to=2026-11-29', { headers: adminHeaders });
   assert.equal(csvRes.status, 200);
   assert.match(csvRes.headers.get('content-disposition') || '', /agy-family-2026-11-27_2026-11-29\.csv/);
 
@@ -4264,7 +4265,7 @@ test('hosted usage retains its source on the board and respects the server accou
   assert.equal(detail.sources.t3codePct, 33.3);
 
   assert.equal(detail.sources.acpPct, 33.3);
-  const csv = await (await call('/api/board/export.csv?period=7d&source=acp')).text();
+  const csv = await (await call('/api/board/export.csv?period=7d&source=acp', { headers: { 'X-Admin-Key': key } })).text();
   const [header, row] = csv.trim().split(/\r?\n/).map((line) => line.split(','));
   assert.equal(row[header.indexOf('ACP USD')], '3.0000');
   assert.equal(row[header.indexOf('Orca USD')], '0.0000');
@@ -5612,7 +5613,7 @@ test('three-state member presence separates real-time online (15m) from idle and
   assert.equal(bobDetail.presence, 'idle');
   assert.equal(bobDetail.online, false);
 
-  const csv = await (await req('/api/board/export.csv?period=today')).text();
+  const csv = await (await req('/api/board/export.csv?period=today', { headers: adminHeaders })).text();
   assert.match(csv, /Alice,online,/);
   assert.match(csv, /Bob,idle,/);
   assert.match(csv, /Carol,offline,/);
