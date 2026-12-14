@@ -11,7 +11,7 @@ import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { recordClientError } from './error-log.mjs';
 import { saveFamilyFeed } from './family-feed.mjs';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -441,8 +441,83 @@ export function doesLockApplyToModel(lock, modelName, now = Date.now()) {
   return scopedPools.includes(modelPool);
 }
 
-function formatLockBlockedMessage({ lock, statusSnapshot, cfg, now }) {
+// --- Spending what is left between syncs ---
+// The board tells each member, per weekly pool, how much of their share is left (reference dollars) and what one
+// step costs. Every model call on this device (subagents included) is one step; once the steps since that figure
+// would use it up, the pool is stopped here at once instead of when the next figure arrives. Parallel hook
+// processes append one line each, so none of them can lose another's step.
+const POOL_STEP_LOG = 'pool-steps.log';
+const POOL_STEP_LOG_MAX_BYTES = 64 * 1024;
+
+function poolStepBase(lockSnap) {
+  return String(Number(lockSnap?.checkedAt || lockSnap?.syncedAt || 0) || 0);
+}
+
+export function readPoolSteps(home, lockSnap) {
+  const out = { gemini: 0, thirdParty: 0, bytes: 0 };
+  let text = '';
+  try {
+    text = readFileSync(join(clientConfigDir(home), POOL_STEP_LOG), 'utf8');
+  } catch {
+    return out;
+  }
+  out.bytes = text.length;
+  const prefix = poolStepBase(lockSnap) + '|';
+  for (const line of text.split('\n')) {
+    if (!line.startsWith(prefix)) continue;
+    const pool = line.slice(prefix.length).split('|')[0];
+    if (pool === 'gemini' || pool === 'thirdParty') out[pool]++;
+  }
+  return out;
+}
+
+export function notePoolStep(home, lockSnap, pool, now = Date.now(), knownBytes = 0) {
+  if (pool !== 'gemini' && pool !== 'thirdParty') return;
+  const file = join(clientConfigDir(home), POOL_STEP_LOG);
+  const base = poolStepBase(lockSnap);
+  try {
+    if (knownBytes > POOL_STEP_LOG_MAX_BYTES) {
+      const keep = readFileSync(file, 'utf8').split('\n').filter((l) => l.startsWith(base + '|'));
+      writeFileSync(file, keep.length ? keep.join('\n') + '\n' : '', { mode: 0o600 });
+    }
+    appendFileSync(file, `${base}|${pool}|${now}\n`, { mode: 0o600 });
+  } catch {
+    // Counting is best effort; the next figure from the board catches up anyway.
+  }
+}
+
+/**
+ * A lock for the pools whose remaining share this device's steps since the last figure have used up.
+ * Only a positive figure can be used up here: when the board says nothing is left it also decides whether to lock
+ * (it may hold off while other members' figures are missing), and its own lock then applies.
+ */
+export function budgetLockFor(lockSnap, steps) {
+  const budget = lockSnap?.budget;
+  if (!budget || typeof budget !== 'object') return null;
+  const pools = [];
+  for (const pool of ['gemini', 'thirdParty']) {
+    const b = budget[pool];
+    if (!b) continue;
+    const left = Number(b.headroomUsd);
+    const perStep = Number(b.usdPerStep);
+    if (!(left > 0) || !(perStep > 0)) continue;
+    if ((Number(steps?.[pool]) || 0) * perStep >= left) pools.push(pool);
+  }
+  if (!pools.length) return null;
+  return { locked: true, source: 'auto-quota', mode: 'auto', reason: '', lockedPools: pools, until: Number(lockSnap?.resetAt) || null, local: true };
+}
+
+export function combineLocks(serverLock, localLock, now = Date.now()) {
+  if (!localLock) return serverLock;
+  if (!isEffectiveLockActive(serverLock, now)) return localLock;
+  const serverPools = Array.isArray(serverLock.lockedPools) ? serverLock.lockedPools.filter((x) => x === 'gemini' || x === 'thirdParty') : [];
+  if (!serverPools.length) return serverLock;
+  return { ...serverLock, lockedPools: [...new Set([...serverPools, ...localLock.lockedPools])] };
+}
+
+function formatLockBlockedMessage({ lock, statusSnapshot, cfg, now, midTurn = false }) {
   const parts = [];
+  if (midTurn) parts.push('这一轮对话（包括它派出的子代理）已被停止。');
   const src = String(lock?.source || 'manual');
   const reason = sanitizePlainInline(lock?.reason || '', 160);
   const scopedPools = Array.isArray(lock?.lockedPools)
@@ -461,7 +536,11 @@ function formatLockBlockedMessage({ lock, statusSnapshot, cfg, now }) {
       : qUsed != null && pUsed != null && qPct != null
         ? `（已用个人限额 ${numSafe(qUsed)}%，占共享池 ${numSafe(pUsed)}% / 分配份额 ${numSafe(qPct)}%）`
         : '';
-    if (singleLockedPool) {
+    if (lock?.local) {
+      // Stopped by this device's own count since the board's last figure, which may still read under 100%.
+      const names = scopedPools.map((x) => (x === 'thirdParty' ? 'Claude' : 'Gemini')).join(' 和 ');
+      parts.push(`按这台电脑刚刚的用量估算，你本周的 ${names} 份额已经用完，已自动暂停 ${names} 模型。`);
+    } else if (singleLockedPool) {
       const lockedName = singleLockedPool === 'thirdParty' ? 'Claude' : 'Gemini';
       parts.push(`本轮家庭组 ${lockedName} 共享额度已超出约定上限${detail}，已按管理员策略自动暂停 ${lockedName} 模型。`);
     } else if (isZeroQ) {
@@ -595,6 +674,7 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
       resetAt: lastRes.member.resetAt || lastRes.member.lock?.until || null,
       capStatus: lastRes.member.capStatus,
       capReason: lastRes.member.capReason,
+      budget: lastRes.member.budget ?? null,
     };
   }
 
@@ -642,6 +722,7 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
         resetAt: res.data.resetAt || res.data.lock?.until || null,
         capStatus: res.data.capStatus,
         capReason: res.data.capReason,
+        budget: res.data.budget ?? null,
       };
       writeJsonAtomic(lockStatePath, nextSnap, 0o600);
       return nextSnap;
@@ -814,6 +895,19 @@ function formatStatusText(board, cfg) {
   return lines.join('\n');
 }
 
+// The lock that applies to this model call: the board's, plus any pool whose remaining share this device has used up
+// since the board's last figure. A call that goes ahead is counted as one step of its pool.
+function effectiveLockForCall({ home, lockSnap, modelName, now }) {
+  const serverLock = lockSnap?.lock || null;
+  const steps = readPoolSteps(home, lockSnap);
+  const lock = combineLocks(serverLock, budgetLockFor(lockSnap, steps), now);
+  if (!doesLockApplyToModel(lock, modelName, now)) {
+    const pool = classifyHookModelPool(modelName);
+    if (pool && lockSnap?.budget) notePoolStep(home, lockSnap, pool, now, steps.bytes);
+  }
+  return lock;
+}
+
 export async function handlePreInvocation(
   payload,
   {
@@ -839,11 +933,24 @@ export async function handlePreInvocation(
   const reminderPath = join(clientConfigDir(home), 'last-reminder.json');
   const lockStatePath = join(clientConfigDir(home), 'lock-state.json');
 
-  // Only enforce locks & version gate at clean turn boundaries (`invocationNum === 0`).
-  // Terminating mid-turn (`invocationNum > 0`, between tool_call/tool_result and the closing
-  // assistant reply) leaves the trajectory unclosed and causes Antigravity Desktop IDE (especially
-  // Turbo mode) to auto-retry 20+ consecutive Error steps until the conversation breaks permanently.
-  if (typeof payload.invocationNum === 'number' && payload.invocationNum !== 0) {
+  // Every model call passes through here: the first of a turn (`invocationNum === 0`), each follow-up after tool
+  // results, and every call a subagent makes (its conversation has a different id from the root one). Reminders,
+  // the version gate and /family commands belong to the start of a user's turn only; a used-up share stops any call,
+  // so a running session or its subagents cannot carry on past it.
+  const isSubagent = Boolean(payload.rootConversationId && payload.conversationId && payload.rootConversationId !== payload.conversationId);
+  const midTurn = (typeof payload.invocationNum === 'number' && payload.invocationNum !== 0) || isSubagent;
+  if (midTurn) {
+    const cfg = readJsonSafe(cfgPath);
+    if (!cfg?.url) return {};
+    const lastRes = readJsonSafe(lastResPath);
+    const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: true });
+    const lock = effectiveLockForCall({ home, lockSnap, modelName: payload.modelName, now });
+    if (doesLockApplyToModel(lock, payload.modelName, now)) {
+      const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
+      if (!personal) {
+        return buildLockBlockedResponse(formatLockBlockedMessage({ lock, statusSnapshot: lockSnap, cfg, now, midTurn: true }));
+      }
+    }
     return {};
   }
 
@@ -856,10 +963,11 @@ export async function handlePreInvocation(
     if (!cfg?.url) return {};
 
     const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: true });
-    if (doesLockApplyToModel(lockSnap?.lock, payload.modelName, now)) {
+    const turnLock = effectiveLockForCall({ home, lockSnap, modelName: payload.modelName, now });
+    if (doesLockApplyToModel(turnLock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
-        return buildLockBlockedResponse(formatLockBlockedMessage({ lock: lockSnap.lock, statusSnapshot: lockSnap, cfg, now }));
+        return buildLockBlockedResponse(formatLockBlockedMessage({ lock: turnLock, statusSnapshot: lockSnap, cfg, now }));
       }
       return {};
     }

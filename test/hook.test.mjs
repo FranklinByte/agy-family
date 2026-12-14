@@ -568,13 +568,19 @@ test('PreInvocation client lock enforcement across IDE, Antigravity 2.0 App, and
       assert.match(errMsg, /3h59m 后自动恢复/, `${label} must show auto-unlock countdown`);
     }
 
-    // 3. Mid-turn follow-up calls (invocationNum > 0) pass through cleanly so active tool-call
-    //    trajectories can close without triggering Antigravity Turbo 20+ consecutive Error loops.
-    const midPass = await handlePreInvocation(
+    // 3. A used-up share stops follow-up calls inside a running turn too (invocationNum > 0), and every call a
+    //    subagent makes: otherwise a long session or its subagents carry on past the share.
+    const midStop = await handlePreInvocation(
       { invocationNum: 4, lastUserInput: 'Refactor module', userEmail: 'bob@gmail.com', transcriptPath: '/u/.gemini/antigravity-cli/brain/3/transcript.jsonl' },
       { home, fetchFn: appFetch, now: clock + 2_000 },
     );
-    assert.deepEqual(midPass, {});
+    assert.equal(midStop.terminationBehavior, 'terminate');
+    assert.match(midStop.injectSteps[0].errorMessage.userMessage, /这一轮对话（包括它派出的子代理）已被停止/);
+    const subStop = await handlePreInvocation(
+      { invocationNum: 0, conversationId: 'sub-1', rootConversationId: 'root-1', lastUserInput: 'Refactor module', userEmail: 'bob@gmail.com', transcriptPath: '/u/.gemini/antigravity-cli/brain/3/transcript.jsonl' },
+      { home, fetchFn: appFetch, now: clock + 2_500 },
+    );
+    assert.equal(subStop.terminationBehavior, 'terminate', 'a subagent starting while the share is used up is stopped');
 
     // 4. Bare /family slash command ALWAYS works even while locked!
     const slashRes = await handlePreInvocation(
@@ -1029,4 +1035,48 @@ test('lock-state cache resists local/server clock skew and syncs unlock immediat
   );
   assert.equal(statusFetched, 1, 'behind-UTC local clock must still refresh /api/member/status instead of freezing TTL');
   assert.deepEqual(passBehindClock, {});
+});
+
+test('a share left on the board is used up by this device\'s own steps between syncs: Claude stops mid-turn, Gemini goes on', async () => {
+  const { hashEmailSha256 } = await import('../packages/core/src/index.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'agf-budget-'));
+  const now = Date.UTC(2026, 11, 14, 13, 0, 0);
+  try {
+    const cfgDir = join(home, '.config', 'agy-family');
+    mkdirSync(cfgDir, { recursive: true });
+    const url = 'https://budget.example.com';
+    writeFileSync(join(cfgDir, 'client.json'), JSON.stringify({ url, token: 'agf_t', memberId: 'mem_bob', expectedEmailHash: hashEmailSha256('bob@gmail.com') }), 'utf8');
+    const snap = (checkedAt, headroomUsd) => writeFileSync(join(cfgDir, 'lock-state.json'), JSON.stringify({
+      url, memberId: 'mem_bob', role: 'member', checkedAt, syncedAt: checkedAt, serverSyncedAt: checkedAt,
+      lock: { locked: false, source: 'none', mode: 'auto' }, resetAt: now + 4 * 86_400_000,
+      budget: { thirdParty: { headroomUsd, usdPerStep: 0.08, headroomPct: 0.58, ratePctPerUsd: 2.9 }, gemini: { headroomUsd: 100, usdPerStep: 0.05 } },
+    }), 'utf8');
+    const noNetwork = async () => { throw new Error('no network in this test'); };
+    const call = (n, modelName, extra = {}) => handlePreInvocation(
+      { invocationNum: n, modelName, lastUserInput: 'Refactor', userEmail: 'bob@gmail.com', conversationId: 'c1', rootConversationId: 'c1', ...extra },
+      { home, fetchFn: noNetwork, now: now + n * 1_000 },
+    );
+
+    snap(now, 0.2); // 0.2 dollars left: two steps of 0.08 fit, the third would pass it
+    assert.deepEqual(await call(0, 'claude-opus-5-5-high'), {});
+    assert.deepEqual(await call(1, 'claude-opus-5-5-high'), {});
+    assert.deepEqual(await call(2, 'claude-opus-5-5-high'), {});
+    const stopped = await call(3, 'claude-opus-5-5-high');
+    assert.equal(stopped.terminationBehavior, 'terminate');
+    assert.match(stopped.injectSteps[0].errorMessage.userMessage, /按这台电脑刚刚的用量估算，你本周的 Claude 份额已经用完/);
+    // A subagent of the same session is stopped as well, and Gemini is untouched.
+    assert.equal((await call(0, 'Claude Opus 5.5', { conversationId: 'sub', rootConversationId: 'c1' })).terminationBehavior, 'terminate');
+    assert.deepEqual(await call(4, 'gemini-4-neon-high'), {});
+    // On a personal account nothing is counted against the family.
+    assert.deepEqual(await call(5, 'claude-opus-5-5-high', { userEmail: 'bob-personal@gmail.com' }), {});
+
+    // A new figure from the board starts the count again.
+    snap(now + 60_000, 0.2);
+    assert.deepEqual(await call(6, 'claude-opus-5-5-high'), {});
+    // When the board says nothing is left but does not lock (it may be waiting for others), it decides.
+    snap(now + 120_000, 0);
+    assert.deepEqual(await call(7, 'claude-opus-5-5-high'), {});
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

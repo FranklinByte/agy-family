@@ -70,8 +70,11 @@ import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 
 // What the member may still use of each weekly pool (reference dollars, plus the cost of one step), so the client
-// can stop mid-turn between syncs. Null for the owner and when the board has no subscription figures.
-function memberPoolBudget(boardMember) {
+// can stop mid-turn between syncs. Null for the owner, when the board has no subscription figures, and whenever the
+// board would not lock this member anyway (policy other than auto-lock, or the member is set to never lock).
+function memberPoolBudget(boardMember, { settings, member } = {}) {
+  if (normalizeOverQuotaAction(settings?.overQuotaAction) !== 'auto-lock') return null;
+  if (normalizeMemberLockMode(member?.lock_mode) === 'unlocked') return null;
   const su = boardMember?.subscriptionUsage;
   if (!su) return null;
   const pick = (p) => (p && p.available && p.budget ? p.budget : null);
@@ -150,7 +153,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         capStatus: capSnap.capStatus,
         capReason: capSnap.capReason,
         lock,
-        budget: memberPoolBudget(todayMember),
+        budget: memberPoolBudget(todayMember, { settings, member }),
         family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now, defer }),
       },
       200,
@@ -1295,7 +1298,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         limitingQuotaPool: todayMember ? todayMember.limitingQuotaPool : null,
         resetAt: syncResetAt,
         lock: effectiveMemberLock,
-        budget: memberPoolBudget(todayMember),
+        budget: memberPoolBudget(todayMember, { settings, member }),
         ...capSnap,
       },
       syncIntervalSeconds: clampSyncIntervalSeconds(settings.syncIntervalSeconds),
