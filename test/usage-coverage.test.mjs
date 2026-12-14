@@ -273,7 +273,7 @@ test('single-chat deletion / past-hour rollback preserves MAX without freezing u
   const admin = async (path, method, body) => (await fetchBoard(origin + '/api/admin/' + path, { method,
     headers: { 'X-Admin-Key': 'test', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })).json();
 
-  const lkj = await admin('members', 'POST', { name: 'lkj', quotaPct: 50 });
+  const lkj = await admin('members', 'POST', { usageFrom: 0, name: 'lkj', quotaPct: 50 });
   const cfg = { url: origin, token: lkj.token, memberId: lkj.member.id, deviceId: 'win_2b73' };
   const configDir = clientConfigDir(home);
   writeFileSync(join(configDir, 'client.json'), JSON.stringify(cfg));

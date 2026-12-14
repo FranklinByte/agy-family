@@ -189,7 +189,7 @@ test('the board page carries the notices UI and its script still parses', async 
 test('must-read notices stay on the web page: clients never receive them; confirmations are kept per member', async () => {
   const { req, clock } = makeApp();
   const newMember = async (name) =>
-    (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { name } })).json());
+    (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { usageFrom: 0, name } })).json());
   const alice = await newMember('Alice');
   const bob = await newMember('Bob');
   const as = (m) => ({ Authorization: `Bearer ${m.token}` });
@@ -308,7 +308,7 @@ test('clients learn about a new build from their regular requests', async () => 
 
   // The hint rides on the member status probe.
   const { req } = makeApp({ envDefaults: { clientReleaseRepo: REPO }, fetchFn });
-  const member = await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { name: 'Carol' } })).json();
+  const member = await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { usageFrom: 0, name: 'Carol' } })).json();
   const status = await (await req('/api/member/status', { headers: { Authorization: `Bearer ${member.token}` } })).json();
   assert.equal(status.ok, true);
   assert.deepEqual(status.family.build, { stable: '0.7.4-local.6', canary: '0.7.4-local.6' });
@@ -327,7 +327,7 @@ test('clients learn about a new build from their regular requests', async () => 
   let release;
   const hanging = (url) => (String(url).includes('github.com') ? new Promise((resolve) => { release = () => resolve(new Response('{}', { status: 200 })); }) : fetchFn(url));
   const slow = makeApp({ envDefaults: { clientReleaseRepo: REPO }, fetchFn: hanging });
-  const m2 = await (await slow.req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { name: 'Dave' } })).json();
+  const m2 = await (await slow.req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { usageFrom: 0, name: 'Dave' } })).json();
   const started = Date.now();
   const probe = await (await slow.req('/api/member/status', { headers: { Authorization: `Bearer ${m2.token}` } })).json();
   assert.equal(probe.ok, true);
@@ -376,7 +376,7 @@ test('every board instance tells clients about the newest build, even a freshly 
 
 test('the owner can tell who has seen a notice, who has not, and who chose "do not show again"', async () => {
   const { req, clock } = makeApp();
-  const newMember = async (body) => (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body })).json());
+  const newMember = async (body) => (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { usageFrom: 0, ...body } })).json());
   const owner = await newMember({ name: 'Owner', role: 'manager' });
   const alice = await newMember({ name: 'Alice' });
   const bob = await newMember({ name: 'Bob' });
@@ -433,7 +433,7 @@ test('the owner can tell who has seen a notice, who has not, and who chose "do n
 
 test('the owner is immune to quota verdicts: usage is shown, never "over"', async () => {
   const { req } = makeApp();
-  const newMember = async (body) => (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body })).json());
+  const newMember = async (body) => (await (await req('/api/admin/members', { method: 'POST', headers: ADMIN, body: { usageFrom: 0, ...body } })).json());
   const owner = await newMember({ name: 'Owner', role: 'manager', quotaPct: 0 });
   const alice = await newMember({ name: 'Alice', quotaPct: 0 });
   const bucket = (model) => ({ hourMs: Date.UTC(2026, 11, 13, 11, 0, 0), source: 'cli', model, inputTokens: 900_000, outputTokens: 200_000, cacheReadTokens: 0, steps: 4 });

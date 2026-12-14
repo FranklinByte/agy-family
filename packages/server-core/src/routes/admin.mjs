@@ -313,6 +313,8 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const weeklyCap = body.weeklyCapUsd === null || body.weeklyCapUsd === undefined ? null : Math.max(0, Number(body.weeklyCapUsd));
     const cycleCap = body.cycleCapUsd === null || body.cycleCapUsd === undefined ? null : Math.max(0, Number(body.cycleCapUsd));
 
+    // Usage counts from the join time unless the admin names an earlier start (0 = all uploaded history).
+    const usageFrom = parseUsageFrom(body.usageFrom) ?? null;
     const id = randomId('mem');
     const token = randomToken('agf');
     const tokenHash = await sha256Hex(token);
@@ -326,8 +328,8 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       });
     }
     stmts.push({
-      sql: `INSERT INTO members (id, name, role, color, token_hash, expected_email_hash, email_hint, email_address, last_account_status, quota_pct, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      sql: `INSERT INTO members (id, name, role, color, token_hash, expected_email_hash, email_hint, email_address, last_account_status, quota_pct, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at, usage_from)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       params: [
         id,
         name,
@@ -343,6 +345,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         weeklyCap,
         cycleCap,
         now,
+        usageFrom,
       ],
     });
     await runBatchedWrites(db, stmts);
@@ -619,6 +622,9 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       }
 
       const stmts = [];
+      // Only later uploads follow a changed start; hours already stored stay where they are.
+      const nextUsageFrom = parseUsageFrom(body.usageFrom);
+      if (nextUsageFrom !== undefined) stmts.push({ sql: 'UPDATE members SET usage_from = ? WHERE id = ?', params: [nextUsageFrom, id] });
       if (nextRole === 'manager') {
         stmts.push({
           sql: "UPDATE members SET role = 'member' WHERE role = 'manager' AND id != ?",
@@ -678,6 +684,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     if (request.method === 'DELETE') {
       await runBatchedWrites(db, [
         { sql: 'DELETE FROM usage_buckets WHERE member_id = ?', params: [id] },
+        { sql: 'DELETE FROM usage_buckets_prejoin WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_odometers WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_sync_coverage WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM account_overrides WHERE member_id = ?', params: [id] },
@@ -1063,4 +1070,13 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
   }
 
   return null;
+}
+
+// usageFrom: a time in ms from which this member's uploads count (0 = all history), null = the join time.
+// Anything else is ignored (undefined).
+function parseUsageFrom(value) {
+  if (value === null) return null;
+  if (value === undefined || value === '') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
 }

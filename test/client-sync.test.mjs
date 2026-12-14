@@ -238,7 +238,7 @@ test('a 1004-bucket first sync reaches the SQLite board and remains idempotent',
   const server = await startNodeServer({ dbPath: ':memory:', port: 0, host: '127.0.0.1', adminKey: 'fixture' });
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.port}`;
-  const { token } = await adminApiRequest({ url, adminKey: 'fixture', path: '/api/admin/members', method: 'POST', body: { name: 'Manager', role: 'manager' } });
+  const { token } = await adminApiRequest({ url, adminKey: 'fixture', path: '/api/admin/members', method: 'POST', body: { usageFrom: 0, name: 'Manager', role: 'manager' } });
   const now = Date.now();
   const endHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   const buckets = Array.from({ length: 1004 }, (_, i) => ({
@@ -388,7 +388,7 @@ for (const renamed of [false, true]) {
     const server = await startNodeServer({ dbPath: ':memory:', port: 0, host: '127.0.0.1', adminKey: key });
     t.after(() => server.close());
     const url = 'http://127.0.0.1:' + server.port;
-    const member = await adminApiRequest({ url, adminKey: key, path: '/api/admin/members', method: 'POST', body: { name: 'Fixture' } });
+    const member = await adminApiRequest({ url, adminKey: key, path: '/api/admin/members', method: 'POST', body: { usageFrom: 0, name: 'Fixture' } });
     await joinFamilyBoard(member.inviteUri, { home });
     const cliDir = join(home, '.gemini', 'antigravity-cli', 'conversations');
     const orcaDir = join(home, 'orca', 'agy-sessions', 'c'.repeat(32), 'conversations');
@@ -469,7 +469,7 @@ test('manual CLI preserves an unacknowledged SQLite bucket beyond the next scan 
   t.after(() => server.close());
   const url = 'http://127.0.0.1:' + server.port;
   const admin = { url, adminKey: 'fixture' };
-  const member = await adminApiRequest({ ...admin, path: '/api/admin/members', method: 'POST', body: { name: 'Fixture' } });
+  const member = await adminApiRequest({ ...admin, path: '/api/admin/members', method: 'POST', body: { usageFrom: 0, name: 'Fixture' } });
   await joinFamilyBoard(member.inviteUri, { home });
   const dir = join(home, '.gemini', 'antigravity-cli', 'conversations');
   mkdirSync(dir, { recursive: true });
@@ -546,7 +546,7 @@ for (const variant of ['after recovery', 'before recovery', 'renamed restore', '
     t.after(() => server.close());
     const url = 'http://127.0.0.1:' + server.port;
     const admin = { url, adminKey: 'fixture' };
-    const member = await adminApiRequest({ ...admin, path: '/api/admin/members', method: 'POST', body: { name: 'Fixture' } });
+    const member = await adminApiRequest({ ...admin, path: '/api/admin/members', method: 'POST', body: { usageFrom: 0, name: 'Fixture' } });
     await joinFamilyBoard(member.inviteUri, { home });
     const dir = join(home, '.gemini', 'antigravity-cli', 'conversations');
     mkdirSync(dir, { recursive: true });
@@ -625,7 +625,7 @@ for (const variant of ['after recovery', 'before recovery', 'renamed restore', '
     await check(715, 4, ['--full']);
 
     // A separate member on this same machine has no claim to the replay adjustment.
-    const other = await adminApiRequest({ ...admin, path: '/api/admin/members', method: 'POST', body: { name: 'Other' } });
+    const other = await adminApiRequest({ ...admin, path: '/api/admin/members', method: 'POST', body: { usageFrom: 0, name: 'Other' } });
     await joinFamilyBoard(other.inviteUri, { home });
     assert.equal(existsSync(basisPath), false);
     session('new-member.db', [[now, 5]]);

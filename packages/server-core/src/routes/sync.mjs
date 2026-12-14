@@ -67,6 +67,7 @@ import {
   roundUsd,
 } from '../stats.mjs';
 import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
+import { memberJoinHourMs, UPSERT_PREJOIN_BUCKET_SQL } from '../prejoin-usage.mjs';
 import { checkClientIntegrity, recordClientIntegrity } from '../client-integrity.mjs';
 import { endDeviceOverrides, hourCoveredByOverride, loadAccountOverrides, overrideActiveAt, reportsLiveAccount } from '../account-overrides.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
@@ -408,6 +409,9 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     const maxAllowedTs = now + 24 * 60 * 60 * 1000;
     const minAllowedTs = now - MAX_BUCKET_AGE_MS;
     const normalizedBuckets = [];
+    // Hours before this member joined: acknowledged so the client stops resending them, stored apart, never counted.
+    const prejoinBuckets = [];
+    const joinHourMs = memberJoinHourMs(member);
     const unknownModelsSeen = new Set();
     const rateCheckOpts = {
       customPricing: settings.customPricing || null,
@@ -456,6 +460,10 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         : 0;
       const estUsd = hasTokens ? Math.max(0, serverEstUsd) : 0;
 
+      if (normalizedHour < joinHourMs) {
+        prejoinBuckets.push({ index, normalizedHour, source, model, inputTokens, outputTokens, cacheReadTokens, thinkingTokens, steps, estUsd });
+        continue;
+      }
       if (normalizedHour < minHour) minHour = normalizedHour;
       if (normalizedHour > maxHour) maxHour = normalizedHour;
       normalizedBuckets.push({
@@ -473,6 +481,13 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     }
 
     const writeStmts = [];
+    for (const pb of prejoinBuckets) {
+      writeStmts.push({
+        sql: UPSERT_PREJOIN_BUCKET_SQL,
+        params: [member.id, deviceId, pb.normalizedHour, pb.source, pb.model, pb.inputTokens, pb.outputTokens, pb.cacheReadTokens, pb.thinkingTokens, pb.steps, pb.estUsd, now],
+      });
+    }
+    const acceptedCount = normalizedBuckets.length + prejoinBuckets.length;
     const rollbackFindings = [];
     const increasedPools = new Set();
     const bypassIncreasedPools = new Set();
@@ -899,7 +914,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
 
     const usageThroughAt = unverifiedHostedTotals
       ? null
-      : acceptedCoverage(body, { accountStatus, count: normalizedBuckets.length, blocked: blockingRollbackCount, now });
+      : acceptedCoverage(body, { accountStatus, count: acceptedCount, blocked: blockingRollbackCount, now });
     if (usageThroughAt !== null) {
       writeStmts.push({
         sql: `INSERT INTO device_sync_coverage (member_id, device_id, through_at) VALUES (?, ?, ?)
@@ -1043,7 +1058,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     if (integrityFindings.length) {
       await recordClientIntegrity(db, { member, deviceId, diag: deviceDiag, findings: integrityFindings, settings, now, fetchFn });
     }
-    const accepted = normalizedBuckets.length;
+    const accepted = acceptedCount;
 
     if (!masterQuotaUpdated && accountStatus !== 'mismatch' && increasedPools.size > 0) {
       await invalidateOverlappingSoloSamples(db, {
@@ -1285,7 +1300,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     return jsonRes({
       ok: true,
       acceptedBuckets: accepted,
-      ...(accepted > 0 && accepted < buckets.length ? { acceptedBucketIndexes: normalizedBuckets.map((b) => b.index) } : {}),
+      ...(accepted > 0 && accepted < buckets.length ? { acceptedBucketIndexes: normalizedBuckets.concat(prejoinBuckets).map((b) => b.index) } : {}),
       pausedByAccountMismatch: accountStatus === 'mismatch',
       masterQuotaUpdated,
       masterSubscriptionQuota: todayBoard.masterSubscriptionQuota,
