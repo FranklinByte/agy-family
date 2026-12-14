@@ -953,13 +953,13 @@ function renderMemberRows(d) {
       // The owner: the amount only, no colour and no verdict.
       const used = Number(poolObj.memberPoolPct) || 0;
       return '<div class="meter-pool-row">' +
-        '<div class="meter-pool-top"><span class="meter-fam">' + esc(famLabel) + '</span><span class="meter-val-wrap"><span class="meter-val mono ' + (used <= 0 ? 'zero' : 'plain') + '">' + used + '%</span></span></div>' +
+        '<div class="meter-pool-top"><span class="meter-fam">' + famLabelHtml(famLabel) + '</span><span class="meter-val-wrap"><span class="meter-val mono ' + (used <= 0 ? 'zero' : 'plain') + '">' + used + '%</span></span></div>' +
         '<div class="meter-track is-compact"><div class="meter-fill plain" style="width:' + Math.min(100, used) + '%"></div></div>' +
       '</div>';
     }
     if (poolObj.status === 'pending') {
       return '<div class="meter-pool-row">' +
-        '<div class="meter-pool-top"><span class="meter-fam">' + esc(famLabel) + '</span><span class="meter-val zero">' + esc(lang === 'zh' ? '待核对' : 'Pending') + '</span></div>' +
+        '<div class="meter-pool-top"><span class="meter-fam">' + famLabelHtml(famLabel) + '</span><span class="meter-val zero">' + esc(lang === 'zh' ? '待核对' : 'Pending') + '</span></div>' +
         '<div class="meter-track is-compact"><div class="meter-fill ok" style="width:0%"></div></div>' +
       '</div>';
     }
@@ -979,7 +979,7 @@ function renderMemberRows(d) {
       valTag = '<span class="meter-val-tag warn">' + esc(lang === 'zh' ? '接近' : 'near') + '</span>';
     }
     return '<div class="meter-pool-row">' +
-      '<div class="meter-pool-top"><span class="meter-fam">' + esc(famLabel) + '</span><span class="meter-val-wrap"><span class="meter-val mono ' + esc(valCls) + '">' + val + '%</span>' + valTag + '</span></div>' +
+      '<div class="meter-pool-top"><span class="meter-fam">' + famLabelHtml(famLabel) + '</span><span class="meter-val-wrap"><span class="meter-val mono ' + esc(valCls) + '">' + val + '%</span>' + valTag + '</span></div>' +
       '<div class="meter-track is-compact"><div class="meter-fill ' + esc(pSt) + '" style="width:' + fillW + '%"></div></div>' +
     '</div>';
   };
@@ -1163,15 +1163,15 @@ function renderMemberRows(d) {
     if (hasDualPools) {
       const gVal = gPool && gPool.status !== 'pending' ? (Number(gPool.memberPoolPct) || 0) : 0;
       const cVal = tpPool && tpPool.status !== 'pending' ? (Number(tpPool.memberPoolPct) || 0) : 0;
-      if (gVal > 0) subParts.push('G ' + gVal + '%');
-      if (cVal > 0) subParts.push('C ' + cVal + '%');
+      if (gVal > 0) subParts.push('<span class="fam-split" title="Gemini">' + famIcon('Gemini') + gVal + '%</span>');
+      if (cVal > 0) subParts.push('<span class="fam-split" title="Claude">' + famIcon('Claude') + cVal + '%</span>');
     } else if (isSubMode && (m.poolUsedPct || 0) > 0) {
-      subParts.push((lang === 'zh' ? '占周池 ' : 'wk pool ') + (m.poolUsedPct || 0) + '%');
+      subParts.push(esc((lang === 'zh' ? '占周池 ' : 'wk pool ') + (m.poolUsedPct || 0) + '%'));
     } else if (isPoolMode && m.usedUsd > 0) {
-      subParts.push((lang === 'zh' ? '总池 ' : 'pool ') + (m.poolUsedPct || 0) + '%');
+      subParts.push(esc((lang === 'zh' ? '总池 ' : 'pool ') + (m.poolUsedPct || 0) + '%'));
     }
-    if (hasPlanSplit && m.usedUsd > 0) subParts.push((lang === 'zh' ? '分摊 ' : 'split ') + fmtMoney(m.estPlanSplit, planCur));
-    subParts.push((lang === 'zh' ? '参考 ' : 'ref ') + fmtUsd(m.usedUsd));
+    if (hasPlanSplit && m.usedUsd > 0) subParts.push(esc((lang === 'zh' ? '分摊 ' : 'split ') + fmtMoney(m.estPlanSplit, planCur)));
+    subParts.push(esc((lang === 'zh' ? '参考 ' : 'ref ') + fmtUsd(m.usedUsd)));
 
     const verifiedCheckSvg = '<span class="acct-check-ico" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.2 8.2L7.1 10.1L11 6.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
     const verifiedTip = lang === 'zh' ? 'SHA-256 指纹已核验为家庭组绑定邮箱' : 'Verified Google Family email SHA-256';
@@ -1286,7 +1286,7 @@ function renderMemberRows(d) {
         '</div>' +
       '</div></td>' +
       '<td><div class="meter-box" data-meter-mid="' + esc(m.id) + '">' + meterBoxInner + '</div></td>' +
-      '<td class="c"><div class="spend-cell mono" title="' + esc(shareCellTip) + '">' + fmtPct(m.sharePct, m.usedUsd) + '</div><div class="sub-cell mono">' + subParts.map((p) => '<span class="nw">' + esc(p) + '</span>').join('') + '</div></td>' +
+      '<td class="c"><div class="spend-cell mono" title="' + esc(shareCellTip) + '">' + fmtPct(m.sharePct, m.usedUsd) + '</div><div class="sub-cell mono">' + subParts.map((p) => '<span class="nw">' + p + '</span>').join('') + '</div></td>' +
       '<td class="c"><div class="mono" style="font-weight:500">' + fmtTok(m.usedTokens) + '</div><div class="sub-cell mono"><span class="nw">' + m.steps + (lang === 'zh' ? ' 轮' : ' steps') + '</span>' + (m.cacheHitPct > 0 ? '<span class="nw">' + m.cacheHitPct + '% ' + (lang === 'zh' ? '缓存' : 'cache') + '</span>' : '') + '</div></td>' +
       '<td class="c"><div class="model-cell-main">' + primaryModel + '</div><div class="sub-cell mono">' + esc(clientSub) + '</div></td>' +
     '</tr>';
@@ -1364,7 +1364,7 @@ function buildQuotaTipHtml(memberId) {
     }
     return '<div class="qtip-pool">' +
       '<div class="qtip-pool-top">' +
-        '<span class="qtip-pool-name">' + esc(name) + '</span>' +
+        '<span class="qtip-pool-name">' + famLabelHtml(name) + '</span>' +
         '<span class="qtip-pool-nums mono">' +
           '<span class="qtip-pool-val ' + esc(valCls) + '">' + (isPend ? '—' : val + '%') + '</span>' +
           '<span class="qtip-pool-lim">/ ' + qPct + '%</span>' +
@@ -1717,7 +1717,7 @@ function renderBoard(d) {
         cls = 'ntag-warn';
         lbl = lang === 'zh' ? fam + ' ' + pWarn + ' 人接近上限' : fam + ' ' + pWarn + ' near';
       }
-      return '<span class="ntag ' + cls + '" style="font-size:11.5px;padding:3px 8px">' + esc(lbl) + '</span>';
+      return '<span class="ntag ' + cls + '" style="font-size:11.5px;padding:3px 8px">' + famIcon(fam) + esc(lbl) + '</span>';
     }).filter(Boolean);
     if (poolPills.length > 0) {
       kpiQuotaHtml = poolPills.join('');
@@ -1797,11 +1797,11 @@ function renderBoard(d) {
       k4Body.innerHTML =
         '<div class="mq-bars">' +
           '<div class="mq-row mq-head"><span></span><span>' + esc(lang === 'zh' ? '5 小时额度' : '5-hour') + '</span><span>' + esc(lang === 'zh' ? '每周额度' : 'Weekly') + '</span></div>' +
-          '<div class="mq-row"><span class="mq-fam">Gemini</span>' +
+          '<div class="mq-row"><span class="mq-fam">' + famLabelHtml('Gemini') + '</span>' +
             renderSlot(g.fiveHourPct, g.fiveHourResetInMs, g.fiveHourResetAt) +
             renderSlot(g.weeklyPct, g.weeklyResetInMs, g.weeklyResetAt) +
           '</div>' +
-          '<div class="mq-row"><span class="mq-fam">Claude</span>' +
+          '<div class="mq-row"><span class="mq-fam">' + famLabelHtml('Claude') + '</span>' +
             renderSlot(tp.fiveHourPct, tp.fiveHourResetInMs, tp.fiveHourResetAt) +
             renderSlot(tp.weeklyPct, tp.weeklyResetInMs, tp.weeklyResetAt) +
           '</div>' +

@@ -1987,6 +1987,18 @@ export const STYLES_BASE = `  :root {
     font-size: 11px;
     line-height: 1.2;
   }
+  .fam-ico {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    flex: none;
+    vertical-align: -1.5px;
+    margin-right: 4px;
+  }
+  .ntag .fam-ico { margin-right: 1px; }
+  .mq-fam .fam-ico { width: 12px; height: 12px; margin-right: 5px; }
+  .fam-split { display: inline-flex; align-items: center; }
+  .fam-split .fam-ico { width: 10px; height: 10px; margin-right: 3px; }
   .meter-fam {
     font-family: var(--font-sans);
     font-weight: 500;

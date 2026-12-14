@@ -354,6 +354,20 @@ applyTheme();
 
 const t = (k) => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
 const esc = (s) => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+// Small marks for the two model pools, so Gemini and Claude rows tell apart at a glance.
+// Solid colours only (no gradients): gradient ids repeat across rows and break inside hidden copies.
+const FAM_ICON_SVG = {
+  gemini: '<svg class="fam-ico is-gemini" viewBox="0 0 16 16" aria-hidden="true"><path fill="#4b8df8" d="M8 0C8.4 4.2 11.8 7.6 16 8C11.8 8.4 8.4 11.8 8 16C7.6 11.8 4.2 8.4 0 8C4.2 7.6 7.6 4.2 8 0Z"/></svg>',
+  claude: '<svg class="fam-ico is-claude" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="#d97757" stroke-width="1.7" stroke-linecap="round" d="M8 8L14.8 8M8 8L12.7 10.7M8 8L11.4 13.9M8 8L8 13.4M8 8L4.6 13.9M8 8L3.3 10.7M8 8L1.2 8M8 8L3.3 5.3M8 8L4.6 2.1M8 8L8 2.6M8 8L11.4 2.1M8 8L12.7 5.3"/></svg>',
+};
+const famIcon = (fam) => {
+  const k = String(fam || '').toLowerCase();
+  if (k === 'gemini') return FAM_ICON_SVG.gemini;
+  if (k === 'claude' || k === 'thirdparty') return FAM_ICON_SVG.claude;
+  return '';
+};
+// Pool name with its mark, already escaped.
+const famLabelHtml = (fam) => famIcon(fam) + esc(fam);
 const fmtUsd = (n) => '$' + (Number(n) || 0).toFixed(2);
 const fmtPct = (pct, val) => (Number(val) > 0 && Number(pct) < 0.1 ? '<0.1%' : (Number(pct) || 0) + '%');
 const fmtMoney = (n, cur) => {
