@@ -755,6 +755,18 @@ export function computeSubscriptionQuotaAllocation({
         memberUsd: roundUsd(cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
         // Pool % per reference USD this cycle: lets the member panel turn a day's usage into a share of the pool.
         ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,
+        // The figures behind memberPoolPct, so a member can check the sum on the board:
+        // pool used (owner's reading) × the member's share of reported usage, plus usage after that reading at the rate.
+        audit: {
+          readingAt: info.observedAt || null,
+          poolConsumedPct: consumed,
+          basis,
+          memberAmount: basis === 'usd' ? roundUsd(memberUsage.usd || 0) : (memberUsage[basis] || 0),
+          familyAmount: basis === 'usd' ? roundUsd(denom.usd || 0) : (denom[basis] || 0),
+          sharePct: roundPct(weight * 100),
+          afterUsd: roundUsd(memberAfter.usd || 0),
+          afterPct: roundPct(pendingPct),
+        },
         pendingMembers };
     };
     const gemini = evaluatePool('gemini', 'gemini-weekly');
