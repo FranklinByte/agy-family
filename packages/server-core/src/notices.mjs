@@ -6,6 +6,8 @@
 //
 // An `expired` notice is kept for the record but no longer asks for attention: it never pops up, never appears in
 // the board's banner or unread dot, and is listed last, greyed out. Expiring also unpins it and drops `remind`.
+// A notice can also be given an expiry time (`expires_at`): once it has passed, the notice is expired exactly as if
+// the admin had marked it (done whenever notices are read, so no timer is needed).
 //
 // Two things are recorded per member, so the owner can tell who still needs a nudge:
 //   notice_views — the notice was displayed to that member (first time, last time, how often);
@@ -29,13 +31,16 @@ export const CREATE_NOTICES_SQL = `CREATE TABLE IF NOT EXISTS notices (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     remind INTEGER NOT NULL DEFAULT 1,
-    expired INTEGER NOT NULL DEFAULT 0
+    expired INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER
   )`;
 
 /** For boards whose `notices` table was created before must-read notices existed. */
 export const ADD_NOTICE_REMIND_COLUMN_SQL = 'ALTER TABLE notices ADD COLUMN remind INTEGER NOT NULL DEFAULT 1';
 /** For boards whose `notices` table was created before notices could expire. */
 export const ADD_NOTICE_EXPIRED_COLUMN_SQL = 'ALTER TABLE notices ADD COLUMN expired INTEGER NOT NULL DEFAULT 0';
+/** For boards whose `notices` table was created before notices could have an expiry time. */
+export const ADD_NOTICE_EXPIRES_AT_COLUMN_SQL = 'ALTER TABLE notices ADD COLUMN expires_at INTEGER';
 
 export const CREATE_NOTICE_ACKS_SQL = `CREATE TABLE IF NOT EXISTS notice_acks (
     notice_id TEXT NOT NULL,
@@ -98,6 +103,16 @@ export function sanitizeNoticeInput(raw, { partial = false } = {}) {
   }
   if (partial && raw.remindAgain === true) out.remindAgain = true;
   if (partial && raw.expired !== undefined) out.expired = asFlag(raw.expired);
+  // When the notice expires by itself: epoch milliseconds or a date-time string; null / '' / 0 clears it.
+  if (raw.expiresAt !== undefined) {
+    if (raw.expiresAt === null || raw.expiresAt === '' || raw.expiresAt === 0) {
+      out.expiresAt = null;
+    } else {
+      const ms = typeof raw.expiresAt === 'number' ? raw.expiresAt : Date.parse(String(raw.expiresAt));
+      if (!Number.isFinite(ms) || ms < 946684800000 || ms > 4102444800000) return { error: '过期时间无效。' };
+      out.expiresAt = Math.floor(ms);
+    }
+  }
   if (partial && !Object.keys(out).length) return { error: '没有需要修改的内容。' };
   return { value: out };
 }
@@ -110,6 +125,7 @@ function toNotice(row, { withBody = true } = {}) {
     pinned: Boolean(row.pinned),
     remind: Boolean(row.remind ?? 1),
     expired: Boolean(row.expired),
+    expiresAt: Number(row.expires_at) || null,
     createdAt: Number(row.created_at) || 0,
     updatedAt: Number(row.updated_at) || 0,
   };
@@ -121,10 +137,23 @@ async function ackedIdsOf(db, memberId) {
   return new Set((rows || []).map((r) => r.notice_id));
 }
 
+/** Notices whose expiry time has passed become expired, exactly as if the admin had marked them. Never throws. */
+export async function expireDueNotices(db, now = Date.now()) {
+  try {
+    await db.run(
+      'UPDATE notices SET expired = 1, pinned = 0, remind = 0 WHERE expired = 0 AND expires_at IS NOT NULL AND expires_at <= ?',
+      [now],
+    );
+  } catch {
+    // A board that has not migrated yet has no expiry column.
+  }
+}
+
 /** Pinned first, then newest first, expired ones last. With `memberId`, each notice also says whether that member confirmed it. */
-export async function listNotices(db, { memberId = '' } = {}) {
+export async function listNotices(db, { memberId = '', now = Date.now() } = {}) {
+  await expireDueNotices(db, now);
   const rows = await db.all(
-    'SELECT id, title, body, pinned, remind, expired, created_at, updated_at FROM notices ORDER BY expired ASC, pinned DESC, created_at DESC LIMIT ?',
+    'SELECT id, title, body, pinned, remind, expired, expires_at, created_at, updated_at FROM notices ORDER BY expired ASC, pinned DESC, created_at DESC LIMIT ?',
     [NOTICE_LIMIT],
   );
   const acked = await ackedIdsOf(db, memberId);
@@ -135,8 +164,8 @@ export async function listNotices(db, { memberId = '' } = {}) {
  * Admin view: for every notice, who has seen it, who has not, and who chose "do not show again".
  * The audience is the active members other than the owner (role `manager`), who writes the notices.
  */
-export async function listNoticesForAdmin(db) {
-  const notices = await listNotices(db);
+export async function listNoticesForAdmin(db, { now = Date.now() } = {}) {
+  const notices = await listNotices(db, { now });
   const audienceRows = await db.all("SELECT id, name FROM members WHERE active = 1 AND role != 'manager' ORDER BY created_at ASC");
   const audience = (audienceRows || []).map((m) => ({ id: m.id, name: m.name }));
   const names = new Map(audience.map((m) => [m.id, m.name]));
@@ -178,7 +207,8 @@ export async function listNoticesForAdmin(db) {
  * must-read pop-up without downloading the notice bodies. `remind` lists must-read notices the viewer has not
  * confirmed (all of them for an anonymous viewer; the page then subtracts what this browser confirmed).
  */
-export async function loadNoticeSummary(db, { memberId = '' } = {}) {
+export async function loadNoticeSummary(db, { memberId = '', now = Date.now() } = {}) {
+  await expireDueNotices(db, now);
   const rows = await db.all(
     'SELECT id, title, pinned, remind, created_at, updated_at FROM notices WHERE expired = 0 ORDER BY created_at DESC LIMIT ?',
     [NOTICE_LIMIT],
@@ -252,22 +282,23 @@ export async function createNotice(db, input, now) {
   }
   const id = randomId('ntc');
   const remind = input.remind === 0 ? 0 : 1;
-  await db.run('INSERT INTO notices (id, title, body, pinned, remind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+  await db.run('INSERT INTO notices (id, title, body, pinned, remind, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
     id,
     input.title,
     input.body,
     input.pinned,
     remind,
+    input.expiresAt ?? null,
     now,
     now,
   ]);
   return {
-    notice: toNotice({ id, title: input.title, body: input.body, pinned: input.pinned, remind, created_at: now, updated_at: now }),
+    notice: toNotice({ id, title: input.title, body: input.body, pinned: input.pinned, remind, expires_at: input.expiresAt ?? null, created_at: now, updated_at: now }),
   };
 }
 
 export async function updateNotice(db, id, patch, now) {
-  const existing = await db.get('SELECT id, title, body, pinned, remind, expired, created_at, updated_at FROM notices WHERE id = ?', [id]);
+  const existing = await db.get('SELECT id, title, body, pinned, remind, expired, expires_at, created_at, updated_at FROM notices WHERE id = ?', [id]);
   if (!existing) return { notFound: true };
   const next = {
     title: patch.title ?? existing.title,
@@ -275,7 +306,10 @@ export async function updateNotice(db, id, patch, now) {
     pinned: patch.pinned ?? (existing.pinned ? 1 : 0),
     remind: patch.remind ?? ((existing.remind ?? 1) ? 1 : 0),
     expired: patch.expired ?? (existing.expired ? 1 : 0),
+    expires_at: patch.expiresAt !== undefined ? patch.expiresAt : Number(existing.expires_at) || null,
   };
+  // Restoring a notice whose expiry time has already passed would expire it again at once: the old time goes.
+  if (patch.expired === 0 && next.expires_at && next.expires_at <= now) next.expires_at = null;
   // An expired notice asks for nothing: no pinning, no pop-up. Restoring it does not switch those back on.
   if (next.expired) {
     next.pinned = 0;
@@ -283,12 +317,13 @@ export async function updateNotice(db, id, patch, now) {
   }
   // Only a change of the text counts as an edit (shown as 编辑于 …); pinning, reminders and re-reminding do not.
   const updatedAt = next.title !== existing.title || next.body !== existing.body ? now : Number(existing.updated_at) || now;
-  await db.run('UPDATE notices SET title = ?, body = ?, pinned = ?, remind = ?, expired = ?, updated_at = ? WHERE id = ?', [
+  await db.run('UPDATE notices SET title = ?, body = ?, pinned = ?, remind = ?, expired = ?, expires_at = ?, updated_at = ? WHERE id = ?', [
     next.title,
     next.body,
     next.pinned,
     next.remind,
     next.expired,
+    next.expires_at,
     updatedAt,
     id,
   ]);

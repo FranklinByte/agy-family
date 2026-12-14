@@ -287,7 +287,8 @@ function renderNoticeList() {
           (!n.expired && Number(n.createdAt) > noticeSeenBefore ? '<span class="ntag ntag-good">' + esc(lang === 'zh' ? '新' : 'New') + '</span>' : '') +
         '</div>' +
         '<div class="notice-meta mono">' + esc(fmtNoticeTime(n.createdAt)) +
-          (edited ? ' · ' + esc((lang === 'zh' ? '编辑于 ' : 'edited ') + fmtNoticeTime(n.updatedAt)) : '') + '</div>' +
+          (edited ? ' · ' + esc((lang === 'zh' ? '编辑于 ' : 'edited ') + fmtNoticeTime(n.updatedAt)) : '') +
+          (!n.expired && n.expiresAt ? ' · ' + esc((lang === 'zh' ? '有效至 ' : 'until ') + fmtNoticeTime(n.expiresAt).slice(5)) : '') + '</div>' +
         (n.body ? '<div class="notice-body">' + noticeBodyHtml(n.body) + '</div>' : '') +
         // "Close" is the obvious button; "do not show again" is quiet and asks once more before it takes effect.
         (needsAck ? '<div class="notice-ack-row">' +
@@ -447,6 +448,20 @@ function syncNoticeFormUi() {
   if (againRow) againRow.style.display = editing ? '' : 'none';
 }
 
+// datetime-local values are in the browser's own time zone.
+function noticeExpiryInputValue(ms) {
+  if (!ms) return '';
+  const d = new Date(Number(ms));
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function noticeExpiryFromInput() {
+  const v = document.getElementById('noticeExpiresInput').value;
+  if (!v) return null;
+  const ms = new Date(v).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function resetNoticeForm() {
   editingNoticeId = '';
   document.getElementById('noticeTitleInput').value = '';
@@ -454,6 +469,7 @@ function resetNoticeForm() {
   document.getElementById('noticePinnedInput').checked = false;
   document.getElementById('noticeRemindInput').checked = true;
   document.getElementById('noticeRemindAgainInput').checked = false;
+  document.getElementById('noticeExpiresInput').value = '';
   document.getElementById('noticeFormMsg').textContent = '';
   syncNoticeFormUi();
 }
@@ -497,7 +513,8 @@ function renderAdminNotices() {
         '<div class="notice-admin-title">' + esc(n.title) +
           (n.remind ? ' <span class="ntag ntag-over">' + esc(lang === 'zh' ? '强制提醒' : 'Must read') + '</span>' : '') +
           (n.pinned ? ' <span class="ntag ntag-notice">' + esc(lang === 'zh' ? '置顶' : 'Pinned') + '</span>' : '') +
-          (n.expired ? ' <span class="ntag ntag-gray">' + esc(lang === 'zh' ? '已过期' : 'Expired') + '</span>' : '') + '</div>' +
+          (n.expired ? ' <span class="ntag ntag-gray">' + esc(lang === 'zh' ? '已过期' : 'Expired') + '</span>' : '') +
+          (!n.expired && n.expiresAt ? ' <span class="ntag ntag-gray">' + esc((lang === 'zh' ? '将于 ' : 'expires ') + fmtNoticeTime(n.expiresAt).slice(5) + (lang === 'zh' ? ' 过期' : '')) + '</span>' : '') + '</div>' +
         (n.body ? '<div class="notice-admin-preview">' + esc(n.body) + '</div>' : '') +
         '<div style="font-size:11px;color:var(--muted);margin-top:3px" class="mono">' + esc(fmtNoticeTime(n.createdAt)) + '</div>' +
         adminNoticeStatusHtml(n) +
@@ -544,6 +561,7 @@ document.getElementById('noticeSaveBtn').addEventListener('click', async (e) => 
   const pinned = document.getElementById('noticePinnedInput').checked;
   const remind = document.getElementById('noticeRemindInput').checked;
   const remindAgain = document.getElementById('noticeRemindAgainInput').checked;
+  const expiresAt = noticeExpiryFromInput();
   msg.style.color = 'var(--danger)';
   msg.textContent = '';
   if (!title) {
@@ -551,12 +569,16 @@ document.getElementById('noticeSaveBtn').addEventListener('click', async (e) => 
     document.getElementById('noticeTitleInput').focus();
     return;
   }
+  if (expiresAt && expiresAt <= Date.now()) {
+    msg.textContent = lang === 'zh' ? '过期时间要晚于现在' : 'The expiry time must be in the future';
+    return;
+  }
   await withBtnLoading(e.currentTarget, async () => {
     try {
       const wasEditing = Boolean(editingNoticeId);
       const saved = await adminReq(wasEditing ? '/api/admin/notices/' + encodeURIComponent(editingNoticeId) : '/api/admin/notices', {
         method: wasEditing ? 'PATCH' : 'POST',
-        body: JSON.stringify(wasEditing ? { title, body, pinned, remind, remindAgain } : { title, body, pinned, remind }),
+        body: JSON.stringify(wasEditing ? { title, body, pinned, remind, remindAgain, expiresAt } : { title, body, pinned, remind, expiresAt }),
       });
       // The author has obviously read it: do not pop it up in this browser.
       if (saved && saved.notice && saved.notice.id) rememberNoticeAck(saved.notice.id);
@@ -593,6 +615,7 @@ document.getElementById('adminNoticeList').addEventListener('click', async (e) =
     document.getElementById('noticePinnedInput').checked = Boolean(n.pinned);
     document.getElementById('noticeRemindInput').checked = Boolean(n.remind);
     document.getElementById('noticeRemindAgainInput').checked = false;
+    document.getElementById('noticeExpiresInput').value = n.expired ? '' : noticeExpiryInputValue(n.expiresAt);
     document.getElementById('noticeFormMsg').textContent = '';
     syncNoticeFormUi();
     document.getElementById('noticeTitleInput').focus();

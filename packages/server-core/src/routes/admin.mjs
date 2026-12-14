@@ -920,7 +920,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
   }
 
   if (request.method === 'GET' && path === '/api/admin/notices') {
-    return adminJsonRes(await listNoticesForAdmin(db));
+    return adminJsonRes(await listNoticesForAdmin(db, { now }));
   }
 
   if (request.method === 'POST' && path === '/api/admin/notices') {

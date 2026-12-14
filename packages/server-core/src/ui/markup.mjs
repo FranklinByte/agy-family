@@ -640,6 +640,10 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
               </span>
             </label>
           </div>
+          <div class="field">
+            <label for="noticeExpiresInput" data-i18n="noticeExpiresLbl">到期自动过期（选填 · 到时间后不再弹出、取消置顶，折叠到“已过期”里）</label>
+            <input id="noticeExpiresInput" type="datetime-local" />
+          </div>
           <div class="notice-form-actions">
             <button type="button" class="btn btn-primary" id="noticeSaveBtn">发布公告</button>
             <button type="button" class="btn" id="noticeCancelEditBtn" style="display:none">取消编辑</button>

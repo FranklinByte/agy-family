@@ -494,3 +494,36 @@ test('an expired notice is kept but asks for nothing: no pop-up, no banner, list
   const restored = (await (await req('/api/notices')).json()).notices.find((n) => n.id === old.id);
   assert.deepEqual([restored.expired, restored.pinned, restored.remind], [false, false, false]);
 });
+
+test('a notice with an expiry time expires by itself, exactly like one the admin marked', async () => {
+  const { req, clock } = makeApp();
+  const H = 3_600_000;
+  assert.ok(sanitizeNoticeInput({ title: 't', expiresAt: 'not a date' }).error);
+  assert.equal(sanitizeNoticeInput({ title: 't', expiresAt: '2026-12-15T20:00:00+08:00' }).value.expiresAt, Date.UTC(2026, 11, 15, 12, 0, 0));
+  assert.equal(sanitizeNoticeInput({ expiresAt: null }, { partial: true }).value.expiresAt, null);
+
+  const until = clock.now + 2 * H;
+  const posted = await (await req('/api/admin/notices', { method: 'POST', headers: ADMIN, body: { title: '临时公告', body: '## 要点', pinned: true, remind: true, expiresAt: until } })).json();
+  assert.equal(posted.notice.expiresAt, until);
+  let board = await (await req('/api/board')).json();
+  assert.equal(board.notices.count, 1);
+  assert.equal(board.notices.remind.length, 1);
+
+  // Past the time: no pop-up, not pinned, out of the summary, listed as expired.
+  clock.now = until + 1;
+  board = await (await req('/api/board')).json();
+  assert.equal(board.notices.count, 0);
+  const listed = (await (await req('/api/notices')).json()).notices.find((n) => n.id === posted.notice.id);
+  assert.deepEqual([listed.expired, listed.pinned, listed.remind], [true, false, false]);
+
+  // Restoring it drops the time that has passed (otherwise it would expire again at once); a new time can be set.
+  await req('/api/admin/notices/' + posted.notice.id, { method: 'PATCH', headers: ADMIN, body: { expired: false } });
+  let n = (await (await req('/api/notices')).json()).notices.find((x) => x.id === posted.notice.id);
+  assert.deepEqual([n.expired, n.expiresAt], [false, null]);
+  await req('/api/admin/notices/' + posted.notice.id, { method: 'PATCH', headers: ADMIN, body: { expiresAt: clock.now + H } });
+  n = (await (await req('/api/notices')).json()).notices.find((x) => x.id === posted.notice.id);
+  assert.equal(n.expiresAt, clock.now + H);
+  clock.now += 2 * H;
+  n = (await (await req('/api/notices')).json()).notices.find((x) => x.id === posted.notice.id);
+  assert.equal(n.expired, true);
+});

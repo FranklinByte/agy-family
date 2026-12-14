@@ -184,7 +184,7 @@ export function createApp({
           // Optional.
         }
         try {
-          payload.notices = await loadNoticeSummary(db, { memberId: access.viewer?.memberId || '' });
+          payload.notices = await loadNoticeSummary(db, { memberId: access.viewer?.memberId || '', now });
         } catch {
           // Notices are optional; the board must render even if they cannot be read.
         }
@@ -208,7 +208,7 @@ export function createApp({
         const settings = await loadSettings(db, envDefaults);
         const access = await auth.requireBoardAccess(request, url, settings, now);
         if (!access.ok) return access.response;
-        return jsonRes({ notices: await listNotices(db, { memberId: access.viewer?.memberId || '' }) }, 200, {}, { allowCors: false });
+        return jsonRes({ notices: await listNotices(db, { memberId: access.viewer?.memberId || '', now }) }, 200, {}, { allowCors: false });
       }
 
       // The board reports what a visitor did with notices: `seen` (it was on their screen) and `ack` ("do not
