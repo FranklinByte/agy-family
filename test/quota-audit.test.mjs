@@ -269,3 +269,54 @@ test('本周期 on the board follows the plan\'s weekly quota window', async () 
   // Without a known reset: the monthly cycle, as before (caps and alerts keep using it).
   assert.equal(getPeriodWindow('cycle', { now }).basis, undefined);
 });
+
+test('a low reading rejected as a possible forgery is cleared once another member reads the same; a forged one stays', async () => {
+  const { createApp } = await import('../packages/server-core/src/index.mjs');
+  const { hashEmailSha256 } = await import('../packages/core/src/account.mjs');
+  let now = T0 + 2 * H;
+  const app = createApp({ db: createSqliteAdapter(':memory:'), adminKey: 'k', fetchFn: async () => new Response('{}'), nowFn: () => now });
+  const call = async (path, { method = 'GET', headers = {}, body } = {}) =>
+    (await app(new Request('https://board.example.com' + path, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined }))).json();
+  const admin = { 'X-Admin-Key': 'k' };
+  const add = (name) => call('/api/admin/members', { method: 'POST', headers: admin, body: { name, email: name.toLowerCase() + '@example.com', quotaPct: 25 } });
+  const [ann, ben, cho, dee] = [await add('Ann'), await add('Ben'), await add('Cho'), await add('Dee')];
+  const read = (m, name, fraction) => call('/api/sync', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + m.token },
+    body: {
+      deviceId: 'dev_' + name.toLowerCase() + '_00001',
+      client: { kind: 'cli', version: '1.0.8' },
+      account: { emailHash: hashEmailSha256(name.toLowerCase() + '@example.com'), status: 'verified' },
+      buckets: [],
+      subscriptionQuota: {
+        observedAt: now,
+        planTier: 'Google AI Ultra',
+        emailHash: hashEmailSha256(name.toLowerCase() + '@example.com'),
+        buckets: { '3p-weekly': { remainingFraction: fraction, resetTime: new Date(RESET).toISOString() } },
+      },
+    },
+  });
+  const outlierOf = async (memberId) => (await call('/api/admin/overview', { headers: admin })).integrityEvents
+    .find((e) => e.kind === 'quota.outlier' && e.member_id === memberId);
+
+  // Two members see 87.6%; minutes later Ben's device is the first to see a real drop to 54.3%.
+  await read(ann, 'Ann', 0.876);
+  await read(cho, 'Cho', 0.876);
+  now += 6 * 60_000;
+  await read(ben, 'Ben', 0.543);
+  assert.equal((await outlierOf(ben.member.id)).severity, 'high');
+  // A minute later Cho's device reads the same drop: Ben's reading was real.
+  now += 60_000;
+  await read(cho, 'Cho', 0.536);
+  const cleared = await outlierOf(ben.member.id);
+  assert.equal(cleared.severity, 'info');
+  assert.match(cleared.summary, /随后 Cho 的设备也读到 53\.6%/);
+
+  // Dee claims 10% while everyone else keeps seeing about 53%: nobody confirms it, so it stays a risk.
+  now += 2 * 60_000;
+  await read(dee, 'Dee', 0.1);
+  now += 60_000;
+  await read(ann, 'Ann', 0.53);
+  await read(cho, 'Cho', 0.53);
+  assert.equal((await outlierOf(dee.member.id)).severity, 'high');
+});

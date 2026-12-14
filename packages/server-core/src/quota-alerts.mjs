@@ -822,6 +822,64 @@ export async function maybeDetectUnattributedQuotaDrop({ db, prevMasterQuota, ne
   }
 }
 
+const OUTLIER_POOL_FIELDS = {
+  'gemini-5h': 'gemini5hPct',
+  'gemini-weekly': 'geminiWeeklyPct',
+  '3p-5h': 'thirdParty5hPct',
+  '3p-weekly': 'thirdPartyWeeklyPct',
+};
+// How long after a rejected reading another member's reading can still confirm it.
+const OUTLIER_CONFIRM_WINDOW_MS = 60 * 60_000;
+// The confirming reading may be this much higher than the rejected one and still count as "the same".
+const OUTLIER_CONFIRM_TOLERANCE_PCT = 3;
+
+function outlierClaimedPct(summary) {
+  const m = String(summary || '').match(/余量（([\d.]+)%）/);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * A reading far below what others saw a few minutes earlier is rejected and logged as a possible forgery
+ * (see maybeAlertQuotaOutliers). A sudden real drop looks exactly like that to the first device that sees it.
+ * The difference shows up afterwards: a forged value is never confirmed, a real one is. So when another member's
+ * verified reading, taken after the rejected one and within the hour, is as low (or lower), the logged event
+ * becomes an info note that says who confirmed it.
+ */
+export async function confirmQuotaOutliers({ db, reading, confirmingMember, outliers = [], now }) {
+  if (!reading || !confirmingMember?.id) return 0;
+  const readAt = Number(reading.observedAt) || now;
+  let rows = [];
+  try {
+    rows = await db.all(
+      `SELECT id, member_id, device_id, summary, detected_at FROM integrity_events
+       WHERE kind = 'quota.outlier' AND severity = 'high' AND detected_at >= ? AND member_id <> ?`,
+      [now - OUTLIER_CONFIRM_WINDOW_MS, confirmingMember.id],
+    );
+  } catch {
+    return 0;
+  }
+  let confirmed = 0;
+  for (const ev of rows || []) {
+    const poolKey = String(ev.device_id || '').replace(/^pool:/, '');
+    const field = OUTLIER_POOL_FIELDS[poolKey];
+    if (!field) continue;
+    const mine = reading[field];
+    if (mine === null || mine === undefined || !Number.isFinite(Number(mine))) continue;
+    if ((outliers || []).some((o) => o && o.memberId === confirmingMember.id && o.poolKey === poolKey)) continue;
+    const claimed = outlierClaimedPct(ev.summary);
+    if (claimed === null) continue;
+    if (readAt < Number(ev.detected_at) - 60_000 || readAt > Number(ev.detected_at) + OUTLIER_CONFIRM_WINDOW_MS) continue;
+    if (Number(mine) > claimed + OUTLIER_CONFIRM_TOLERANCE_PCT) continue;
+    const note = ` 随后 ${confirmingMember.name} 的设备也读到 ${Math.round(Number(mine) * 10) / 10}%，证实该读数属实，并非伪造。`;
+    await db.run("UPDATE integrity_events SET severity = 'info', summary = ? WHERE id = ?", [
+      (String(ev.summary || '') + note).slice(0, 400),
+      ev.id,
+    ]);
+    confirmed++;
+  }
+  return confirmed;
+}
+
 export async function maybeAlertQuotaOutliers({ db, outliers, triggeringMember, settings, now, fetchFn }) {
   if (!Array.isArray(outliers) || outliers.length === 0 || !triggeringMember) return;
   const mine = outliers.filter((o) => o && o.memberId === triggeringMember.id);

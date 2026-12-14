@@ -49,6 +49,7 @@ import {
   maybeAlertLowMasterQuota,
   maybeAlertMemberQuotaThresholds,
   maybeAlertQuotaOutliers,
+  confirmQuotaOutliers,
   reportQuotaChange,
 } from '../quota-alerts.mjs';
 import {
@@ -1030,6 +1031,11 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         now,
         fetchFn,
       });
+      try {
+        await confirmQuotaOutliers({ db, reading: normSubQuota, confirmingMember: member, outliers, now });
+      } catch {
+        // Clearing a false alarm must never fail a sync.
+      }
       await recordPoolChanges(db, prevMasterQuota, masterSubscriptionQuota);
       await recordQuotaReadings(db, masterSubscriptionQuota, { memberId: member.id, now });
       await maybeAlertLowMasterQuota({ db, masterQuota: masterSubscriptionQuota, settings, now, fetchFn });
