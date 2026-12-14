@@ -327,7 +327,15 @@ if (searchKey) {
 
 const hashMeMatch = (location.hash || '').match(/me=([^&]+)/);
 let myMemberId = hashMeMatch ? decodeURIComponent(hashMeMatch[1]) : (localStorage.getItem('agf_me_id') || '');
-if (hashMeMatch) localStorage.setItem('agf_me_id', myMemberId);
+if (hashMeMatch) {
+  try { localStorage.setItem('agf_me_id', myMemberId); } catch {}
+  // The client opens the board with #me=<its own member>. Once remembered, drop it from the address bar,
+  // so a link copied from here and passed on does not mark everyone who opens it as this member.
+  try {
+    const restHash = (location.hash || '').replace(/^#/, '').split('&').filter((p) => p && p.indexOf('me=') !== 0).join('&');
+    history.replaceState(null, '', location.pathname + location.search + (restHash ? '#' + restHash : ''));
+  } catch {}
+}
 
 function viewHeaders() {
   return urlKey ? { 'X-View-Key': urlKey } : {};
@@ -1069,8 +1077,10 @@ async function fetchBoard(opts) {
     }
     if (data.viewer) {
       isAdminSession = Boolean(data.viewer.isAdmin);
-      if (data.viewer.memberId && !myMemberId) {
+      if (data.viewer.memberId && data.viewer.memberId !== myMemberId) {
+        // A signed-in session knows exactly who this is; it beats a name remembered on this device.
         myMemberId = data.viewer.memberId;
+        try { localStorage.setItem('agf_me_id', myMemberId); } catch {}
       }
     }
     const isTabOrManual = !silent && hasLoadedBoard;
