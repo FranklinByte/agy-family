@@ -943,7 +943,10 @@ export async function handlePreInvocation(
     const cfg = readJsonSafe(cfgPath);
     if (!cfg?.url) return {};
     const lastRes = readJsonSafe(lastResPath);
-    const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: true });
+    // No network here: these calls come many times a minute, and waiting on the board would slow every step. The
+    // lock state is refreshed at the start of each turn and by every background sync; what stops a runaway session
+    // is this device's own count against the share left, which needs nothing from the board.
+    const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: false });
     const lock = effectiveLockForCall({ home, lockSnap, modelName: payload.modelName, now });
     if (doesLockApplyToModel(lock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
