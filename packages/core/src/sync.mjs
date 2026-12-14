@@ -89,6 +89,9 @@ export function diffSyncBuckets(buckets, syncedHashes = null, { fullSync = false
   };
 }
 
+// How recent a family quota reading must be to be sent while the device itself is on another account.
+const QUOTA_FRESH_ON_OTHER_ACCOUNT_MS = 3 * 60_000;
+
 export async function buildSyncPayload({
   deviceId,
   clientKind = 'cli',
@@ -235,11 +238,18 @@ export async function buildSyncPayload({
 
   const rawPlat = typeof process !== 'undefined' ? process.platform : '';
   const platformLabel = rawPlat === 'darwin' ? 'macOS' : rawPlat === 'win32' ? 'Windows' : rawPlat === 'linux' ? 'Linux' : '';
-  const subscriptionQuota = extractLocalSubscriptionQuota({
+  // The quota cache keeps one slot per account. While this device is on another account, the family slot is only
+  // current if it was just read (the saved family sign-in can still read it); otherwise it holds what was read before
+  // the switch, and sending that would pass an old family figure off as current, so it stays home.
+  const localQuota = extractLocalSubscriptionQuota({
     home,
     expectedEmailHash: cleanExpected,
     now,
   });
+  const subscriptionQuota =
+    localQuota && cleanExpected && attr.accountStatus === 'mismatch' && !(now - (Number(localQuota.observedAt) || 0) <= QUOTA_FRESH_ON_OTHER_ACCOUNT_MS)
+      ? null
+      : localQuota;
 
   const effectiveDeviceId = String(deviceId || deriveAnonymousDeviceId()).slice(0, 32);
   const canSendOdometer = Boolean(scan.complete && !(attr.pausedByMismatch && diff.buckets.length === 0));

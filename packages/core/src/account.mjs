@@ -3,13 +3,14 @@
 // Design guarantees:
 // 1. Plaintext email addresses NEVER leave the client or appear on public board endpoints;
 //    only normalized lowercase SHA-256 hex digests (`expectedEmailHash` / `activeEmailHash`) are compared.
-// 2. Reads local active account email strictly read-only (zero OS Keychain prompts, zero network calls).
+// 2. Reads local active account email strictly read-only (zero OS Keychain prompts, nothing sent off this machine;
+//    the only request is to the Antigravity app's own language server on 127.0.0.1).
 // 3. When a member switches to a non-family Google account (`activeEmailHash !== expectedEmailHash`),
 //    deltas accrued during that session are recorded in local `excluded` offsets and omitted from sync,
 //    so even switching accounts mid-hour never pollutes family group usage or share percentages.
 
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { estimateUsageUsd } from './pricing.mjs';
@@ -285,6 +286,96 @@ function safeMtimeMs(filePath) {
   }
 }
 
+// --- Antigravity 2.0 Desktop App: the account it is signed into right now ---
+// The app's language server ("hub") writes ~/.gemini/antigravity/daemon/hub_<port>.json with its local port and CSRF
+// token, and answers GetUserStatus on 127.0.0.1 with the signed-in user. That is the account in use. The
+// `agy.onboarding.lastLoginUsername` key in app_storage.json is only where onboarding left off: switching accounts in
+// the app's settings does not change it (a member switched and kept being reported on the family account).
+const DESKTOP_HUB_RPC = '/exa.language_server_pb.LanguageServerService/GetUserStatus';
+
+export function desktopHubDir(home = homedir()) {
+  return join(home, '.gemini', 'antigravity', 'daemon');
+}
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export async function readEmailFromDesktopHub({ home = homedir(), fetchFn = globalThis.fetch, timeoutMs = 2500, isAlive = isPidAlive, maxHubs = 3 } = {}) {
+  if (typeof fetchFn !== 'function') return { email: '', port: 0, running: false };
+  const dir = desktopHubDir(home);
+  let names = [];
+  try {
+    names = readdirSync(dir).filter((n) => /^hub_\d+\.json$/.test(n));
+  } catch {
+    return { email: '', port: 0, running: false };
+  }
+  const hubs = [];
+  for (const name of names) {
+    try {
+      const file = join(dir, name);
+      const hub = JSON.parse(readFileSync(file, 'utf8'));
+      const port = Number(hub?.httpPort);
+      const token = typeof hub?.csrfToken === 'string' ? hub.csrfToken : '';
+      if (!Number.isInteger(port) || port <= 0 || port > 65535 || !token || !isAlive(hub.pid)) continue;
+      hubs.push({ port, token, mtimeMs: safeMtimeMs(file) });
+    } catch {
+      // A half-written or foreign file is skipped.
+    }
+  }
+  hubs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const hub of hubs.slice(0, maxHubs)) {
+    try {
+      const res = await fetchFn(`http://127.0.0.1:${hub.port}${DESKTOP_HUB_RPC}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', 'x-codeium-csrf-token': hub.token },
+        body: '{}',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const email = normalizeEmail(data?.userStatus?.email || '');
+      if (email) return { email, port: hub.port, running: true };
+    } catch {
+      // Not answering (the app is closed, busy, or the port was reused): try the next one.
+    }
+  }
+  return { email: '', port: 0, running: hubs.length > 0 };
+}
+
+// The last account the running app reported (hash only), so one slow answer does not fall back to the stale record
+// while the app is still open.
+const DESKTOP_HUB_CACHE_TTL_MS = 10 * 60 * 1000;
+function desktopHubCachePath(home) {
+  return join(home, '.config', 'agy-family', 'desktop-hub.json');
+}
+function rememberDesktopHubHash(home, hash, now) {
+  try {
+    const file = desktopHubCachePath(home);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ hash, at: now }), { mode: 0o600 });
+  } catch {
+    // Best effort.
+  }
+}
+function recallDesktopHubHash(home, now) {
+  try {
+    const j = JSON.parse(readFileSync(desktopHubCachePath(home), 'utf8'));
+    const at = Number(j?.at) || 0;
+    const hash = normalizeSha256Hex(j?.hash || '');
+    return hash && at <= now && now - at <= DESKTOP_HUB_CACHE_TTL_MS ? hash : '';
+  } catch {
+    return '';
+  }
+}
+
 function readEmailFromDesktopAppStorage(filePath) {
   if (!filePath || !existsSync(filePath)) return { email: '', mtimeMs: 0 };
   try {
@@ -474,6 +565,7 @@ export async function detectLocalActiveAccountHash({
   readSystemCredential = undefined,
   freshSystemCredential = false,
   execFileSyncFn = undefined,
+  desktopHub = undefined,
 } = {}) {
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
   const explicitHint = normalizeSha256Hex(hintEmailHash) || hashEmailSha256(hintEmail) || '';
@@ -482,8 +574,28 @@ export async function detectLocalActiveAccountHash({
   // sign-in record, so one may still hold another Google account while the member works in the other.
   const guiSurfaces = [];
 
-  // 1. Antigravity 2.0 Desktop App (`app_storage.json` -> `agy.onboarding.lastLoginUsername`) — directly readable by unified CLI!
-  for (const appStoragePath of defaultDesktopAppStoragePaths({ home, platform, env })) {
+  // 1. Antigravity 2.0 Desktop App: the account its running language server is signed into, when the app is open.
+  //    It decides the desktop surface on its own: the app's and the IDE's stored records may both be stale.
+  let hubHash = '';
+  let hubSource = 'desktop-hub';
+  if (desktopHub !== false) {
+    let hub = null;
+    try {
+      hub = typeof desktopHub === 'function' ? await desktopHub({ home }) : await readEmailFromDesktopHub({ home });
+    } catch {
+      hub = null;
+    }
+    hubHash = hashEmailSha256(hub?.email || '') || '';
+    if (hubHash) {
+      rememberDesktopHubHash(home, hubHash, now);
+    } else if (hub?.running) {
+      hubHash = recallDesktopHubHash(home, now);
+      hubSource = 'desktop-hub-cache';
+    }
+  }
+  if (hubHash) guiSurfaces.push({ hash: hubHash, source: hubSource, mtimeMs: now, live: true });
+  // Otherwise the app's stored record (`app_storage.json` -> `agy.onboarding.lastLoginUsername`).
+  for (const appStoragePath of hubHash ? [] : defaultDesktopAppStoragePaths({ home, platform, env })) {
     const res = readEmailFromDesktopAppStorage(appStoragePath);
     const h = hashEmailSha256(res.email) || '';
     if (h) {
@@ -507,8 +619,12 @@ export async function detectLocalActiveAccountHash({
 
   // Both GUI apps report under the same `desktop` usage source, so when they disagree prefer the one signed
   // into the bound family email (same rule as the CLI-vs-IDE case below); otherwise keep Desktop App first.
+  // A live answer from the running Desktop App wins over stored records.
   const guiSurface =
-    (cleanExpected && guiSurfaces.find((surface) => surface.hash === cleanExpected)) || guiSurfaces[0] || null;
+    guiSurfaces.find((surface) => surface.live) ||
+    (cleanExpected && guiSurfaces.find((surface) => surface.hash === cleanExpected)) ||
+    guiSurfaces[0] ||
+    null;
   const ideHash = guiSurface?.hash || '';
   const ideSource = guiSurface?.source || '';
   const ideMtimeMs = guiSurface?.mtimeMs || 0;
