@@ -69,6 +69,16 @@ import {
 import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 
+// What the member may still use of each weekly pool (reference dollars, plus the cost of one step), so the client
+// can stop mid-turn between syncs. Null for the owner and when the board has no subscription figures.
+function memberPoolBudget(boardMember) {
+  const su = boardMember?.subscriptionUsage;
+  if (!su) return null;
+  const pick = (p) => (p && p.available && p.budget ? p.budget : null);
+  const out = { gemini: pick(su.gemini), thirdParty: pick(su.thirdParty) };
+  return out.gemini || out.thirdParty ? out : null;
+}
+
 export async function handleSyncRoute({ request, path, now, ctx }) {
   const { db, publicBaseUrl, envDefaults, fetchFn, auth, defer } = ctx;
 
@@ -140,6 +150,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         capStatus: capSnap.capStatus,
         capReason: capSnap.capReason,
         lock,
+        budget: memberPoolBudget(todayMember),
         family: await buildFamilyFeed(db, member, { envDefaults, fetchFn, now, defer }),
       },
       200,
@@ -1284,6 +1295,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         limitingQuotaPool: todayMember ? todayMember.limitingQuotaPool : null,
         resetAt: syncResetAt,
         lock: effectiveMemberLock,
+        budget: memberPoolBudget(todayMember),
         ...capSnap,
       },
       syncIntervalSeconds: clampSyncIntervalSeconds(settings.syncIntervalSeconds),

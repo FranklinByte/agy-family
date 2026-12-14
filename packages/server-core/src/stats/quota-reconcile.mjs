@@ -655,6 +655,20 @@ export function isQuotaImmune(member) {
  * - When a weekly pool resets back to 100% (or passes `weeklyResetAt`), every member's current-cycle quota
  *   consumption resets automatically to 0% while all historical `usage_buckets` stay intact in the DB.
  */
+// How much of a weekly pool one reference dollar of usage takes, as seen in this family. Used until the cycle has
+// enough of its own data (the pool dropped >= 1 point against at least this much reported usage).
+export const DEFAULT_POOL_PCT_PER_USD = Object.freeze({ gemini: 0.08, thirdParty: 2.9 });
+const POOL_RATE_BOUNDS = Object.freeze({ gemini: [0.01, 1], thirdParty: [0.3, 12] });
+const POOL_RATE_MIN_SAMPLE_USD = Object.freeze({ gemini: 20, thirdParty: 2 });
+const DEFAULT_USD_PER_STEP = Object.freeze({ gemini: 0.05, thirdParty: 0.08 });
+
+export function poolPctPerUsd(poolKey, consumedPct, usd) {
+  const [lo, hi] = POOL_RATE_BOUNDS[poolKey] || [0, Infinity];
+  const enough = Number(usd) >= (POOL_RATE_MIN_SAMPLE_USD[poolKey] ?? Infinity) && Number(consumedPct) >= 1;
+  const rate = enough ? Number(consumedPct) / Number(usd) : DEFAULT_POOL_PCT_PER_USD[poolKey] ?? 0;
+  return Math.min(hi, Math.max(lo, rate));
+}
+
 export function computeSubscriptionQuotaAllocation({
   masterSubscriptionQuota, buckets = [], membersRaw = [], devices = [], changes = [], quotasMap = new Map(), settings = {}, now = Date.now(),
 } = {}) {
@@ -693,7 +707,15 @@ export function computeSubscriptionQuotaAllocation({
       const provisional = Boolean(consumed > 0 && info.status === 'pending');
       const memberUsage = usage.get(m.id) || { usd: 0, tokens: 0, steps: 0 };
       const weight = hasUsage ? (memberUsage[basis] || 0) / denom[basis] : 0;
-      const memberPoolPct = unattributedEmpty ? null : roundPct(consumed * weight);
+      // Usage newer than the pool reading: counted right away at this cycle's rate, so a share is judged on
+      // what was used, not on when Google's figure catches up. Once the reading moves past it, it is attributed above.
+      const after = w.after || { usage: new Map(), usd: 0, steps: 0 };
+      const memberAfter = after.usage.get(m.id) || { usd: 0, steps: 0 };
+      const ratePctPerUsd = poolPctPerUsd(poolKey, consumed, denom.usd || 0);
+      const pendingPct = memberAfter.usd > 0 ? memberAfter.usd * ratePctPerUsd : 0;
+      const memberPoolPct = unattributedEmpty
+        ? (pendingPct > 0 ? roundPct(pendingPct) : null)
+        : roundPct(consumed * weight + pendingPct);
       const quotaUsedPct = unattributedEmpty
         ? null
         : isZeroQuota
@@ -714,10 +736,23 @@ export function computeSubscriptionQuotaAllocation({
       const suspectPeers = (info.suspectMemberIds || [])
         .filter((id) => id !== m.id)
         .map((id) => info.suspectMembers[info.suspectMemberIds.indexOf(id)]);
-      return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
+      // What this member may still use of the pool, for the client to enforce between syncs.
+      const cycleUsd = memberUsage.usd + memberAfter.usd;
+      const cycleSteps = memberUsage.steps + memberAfter.steps;
+      const familyUsd = (denom.usd || 0) + after.usd;
+      const familySteps = (denom.steps || 0) + after.steps;
+      const usdPerStep = cycleSteps >= 10 ? cycleUsd / cycleSteps : familySteps >= 10 ? familyUsd / familySteps : DEFAULT_USD_PER_STEP[poolKey];
+      const headroomPct = memberPoolPct === null ? quota : Math.max(0, quota - memberPoolPct);
+      const budget = immune ? null : {
+        ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,
+        usdPerStep: Math.round(usdPerStep * 10_000) / 10_000,
+        headroomPct: roundPct(headroomPct),
+        headroomUsd: roundUsd(headroomPct / ratePctPerUsd),
+      };
+      return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, pendingUsd: roundUsd(memberAfter.usd), pendingPct: roundPct(pendingPct), budget, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
         memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis,
-        memberUsd: roundUsd(memberUsage.usd), memberTokens: memberUsage.tokens, memberSteps: memberUsage.steps,
+        memberUsd: roundUsd(cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
         pendingMembers };
     };
     const gemini = evaluatePool('gemini', 'gemini-weekly');

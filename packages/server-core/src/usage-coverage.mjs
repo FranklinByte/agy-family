@@ -84,9 +84,24 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
     const evidenceStart = change?.previous_at ? Math.floor(change.previous_at / HOUR) * HOUR : cycleStartMs;
     const usage = new Map();
     const cycleDevicesByMember = new Map();
+    // Usage reported for hours after the current reading was taken: the pool figure cannot show it yet
+    // (Google's figure can trail the usage by half an hour), so it is kept apart and estimated at the cycle's rate.
+    const after = { usage: new Map(), usd: 0, steps: 0 };
     let usd = 0, tokens = 0, steps = 0, matchingActivity = false;
     for (const b of buckets) {
-      if (!byMember.has(b.member_id) || b.bucket_hour_ms < cycleStartMs || b.bucket_hour_ms > Math.min(observedAt, now)) continue;
+      if (!byMember.has(b.member_id) || b.bucket_hour_ms < cycleStartMs) continue;
+      if (b.bucket_hour_ms > Math.min(observedAt, now)) {
+        if (b.bucket_hour_ms > now || classify(b.model) !== family) continue;
+        const rawAfterUsd = typeof costOf === 'function' ? Number(costOf(b)) : 0;
+        const au = Number.isFinite(rawAfterUsd) && rawAfterUsd > 0 ? rawAfterUsd : 0;
+        const as = b.steps || 0;
+        if (!au && !as) continue;
+        const am = after.usage.get(b.member_id) || { usd: 0, steps: 0 };
+        am.usd += au; am.steps += as;
+        after.usage.set(b.member_id, am);
+        after.usd += au; after.steps += as;
+        continue;
+      }
       if (b.device_id) {
         let devSet = cycleDevicesByMember.get(b.member_id);
         if (!devSet) {
@@ -149,7 +164,7 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
       uncoveredMembers: reason === 'coverage' ? uncoveredMembers : [],
       suspectMemberIds, suspectMembers: suspectMemberIds.map((id) => memberNameById.get(id) || id),
       usd: Math.round(usd * 10_000) / 10_000, tokens, steps,
-      status: reason ? 'pending' : 'ready', reason }, totals: { usd, tokens, steps }, usage };
+      status: reason ? 'pending' : 'ready', reason }, totals: { usd, tokens, steps }, usage, after };
   }
   return out;
 }
