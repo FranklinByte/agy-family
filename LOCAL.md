@@ -51,6 +51,22 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **No unverified-peer safeguard** (removed 2026-12-13, owner's decision): a member seen on a non-family account no
   longer raises anyone else's lock threshold; everyone is locked at their own share. Unexplained consumption is
   surfaced as evidence instead (next item).
+- **Shares judged without waiting for Google** (2026-12-14, after a runaway Claude session took ~45% of the weekly
+  pool in minutes): Google's pool figure can trail usage by half an hour, and a share used to be built only from
+  usage up to the moment the current figure was first seen. Usage reported after that moment now counts at once, at
+  the cycle's own rate (pool points per reference dollar; `poolPctPerUsd`, this family's defaults until the cycle
+  has data). The board also sends each member, per pool, what is left (`budget`: points, dollars, dollars per step)
+  in `/api/member/status` and `/api/sync`, only under the auto-lock policy.
+- **Stopping a running session** (client 1.0.9, `packages/cli/src/hook.mjs`): Antigravity runs `PreInvocation`
+  before every model call, including each follow-up inside a turn and every call a subagent makes (subagents have
+  their own `conversationId` under the same `rootConversationId`; spawning one is the `invoke_subagent` tool). A
+  lock now stops any of them, not only the start of a turn. Between syncs the client also counts its own calls per
+  pool (`pool-steps.log`, one appended line per call) and stops the pool once steps × dollars-per-step reach what
+  the board said was left. Checked with Antigravity CLI 1.5.16: a mid-turn `terminate` ends the turn with
+  `TERMINAL_CUSTOM_HOOK` and the conversation can be continued; a stopped subagent stops the same way. What no
+  client can stop: hooks switched off, or the family account used where the client is not installed — those show
+  up in 额度核对 instead. The hook contract is documented inside Antigravity's `language_server` binary (Hooks
+  Guide: SessionStart, PreToolUse, PostToolUse, PreInvocation, PostInvocation, Stop).
 - **本周期 = the weekly quota window** (`getPeriodWindow(..., { weeklyResetAt })`, `stats/board.mjs`): the board's
   default range since 2026-12-14 (owner's request — the page used to open on 今日, which looked like a reset at
   midnight). It runs from Google's last weekly reset to now; without a known reset it falls back to the monthly
