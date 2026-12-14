@@ -88,6 +88,11 @@ export function assessClientDevice(device, opts) {
       add('bad', '自动更新失败：' + diag.updErr + (diag.pending ? '（待装 v' + diag.pending + '）' : ''), 'Auto-update failing: ' + diag.updErr);
     }
     if (diag.hook === false) add('bad', '反重力 hook 未启用，用量不会自动上报', 'Antigravity hook is off: usage is not reported automatically');
+    else if (diag.hooks && (diag.hooks.pre === 'other' || diag.hooks.pre === 'missing')) {
+      add('bad', diag.hooks.pre === 'missing' ? '家庭组钩子的“模型调用前检查”被删除，额度拦截失效' : '家庭组钩子被指向了其他程序，额度拦截不可信', diag.hooks.pre === 'missing' ? 'The pre-call check was removed from the family hook' : 'The family hook points to another program');
+    }
+    if (diag.codeOk === false) add('bad', '客户端代码与发布版本不一致，可能被修改过', 'Client code does not match its release: possibly modified');
+    if (diag.launcher === false) add('bad', '钩子调用的启动器与安装版本不一致，可能被替换', 'The launcher the hooks call does not match the installed build');
     if (diag.autoUpdate === false && !manual) add('warn', '已关闭自动更新', 'Auto-update is switched off');
     if (diag.managed === false) add('warn', '尚未切换到自管理安装', 'Not yet on the self-managed install');
     if (diag.acct && diag.acct.status === 'mismatch') {

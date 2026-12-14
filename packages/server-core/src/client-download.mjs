@@ -96,6 +96,17 @@ async function loadAsset({ fetchFn, asset, now, timeoutMs = FETCH_TIMEOUT_MS, ke
   return entry;
 }
 
+// The code fingerprint a release's manifest carries (family branch, from 1.0.13), or ''.
+function manifestCodeFp(entry) {
+  if (!entry || entry.status !== 200 || !entry.body) return '';
+  try {
+    const fp = String(JSON.parse(new TextDecoder().decode(entry.body))?.codeFp || '');
+    return /^[a-f0-9]{16}$/.test(fp) ? fp : '';
+  } catch {
+    return '';
+  }
+}
+
 function manifestLabel(entry) {
   if (!entry || entry.status !== 200 || !entry.body) return '';
   try {
@@ -156,7 +167,45 @@ export function latestClientBuilds({ repo = '', fetchFn = globalThis.fetch, now 
       }
     }
   }
-  return { stable: manifestLabel(cached(stableAsset)), canary: manifestLabel(cached(canaryAsset)), refreshing };
+  return {
+    stable: manifestLabel(cached(stableAsset)),
+    canary: manifestLabel(cached(canaryAsset)),
+    fps: { stable: manifestCodeFp(cached(stableAsset)), canary: manifestCodeFp(cached(canaryAsset)) },
+    refreshing,
+  };
+}
+
+// Every release's code fingerprint the board has seen, kept after the release stops being the newest, so a device
+// still on an older build is checked against its own release.
+export const CREATE_CLIENT_BUILD_FPS_SQL = `CREATE TABLE IF NOT EXISTS client_build_fps (
+    label TEXT PRIMARY KEY,
+    code_fp TEXT NOT NULL,
+    seen_at INTEGER NOT NULL
+  )`;
+const UPSERT_CLIENT_BUILD_FP_SQL = `INSERT INTO client_build_fps (label, code_fp, seen_at) VALUES (?, ?, ?)
+  ON CONFLICT (label) DO UPDATE SET code_fp = excluded.code_fp, seen_at = excluded.seen_at`;
+
+export async function rememberClientBuildFps(db, builds, now = Date.now()) {
+  for (const channel of ['stable', 'canary']) {
+    const label = builds?.[channel] || '';
+    const fp = builds?.fps?.[channel] || '';
+    if (!label || !fp) continue;
+    try {
+      await db.run(UPSERT_CLIENT_BUILD_FP_SQL, [label, fp, now]);
+    } catch {
+      // Table missing on a board that has not migrated yet.
+    }
+  }
+}
+
+export async function knownClientCodeFp(db, label) {
+  if (!label) return '';
+  try {
+    const row = await db.get('SELECT code_fp FROM client_build_fps WHERE label = ?', [String(label)]);
+    return row?.code_fp || '';
+  } catch {
+    return '';
+  }
 }
 
 // The labels are also kept in the board's database. Each Worker instance has its own memory, and a fresh one
@@ -207,6 +256,7 @@ export async function sharedClientBuilds({ db, repo = '', fetchFn = globalThis.f
           const label = fresh?.[channel] || '';
           if (label && label !== saved[channel]?.label) await db.run(UPSERT_CLIENT_BUILD_SQL, [channel, label, Date.now()]);
         }
+        await rememberClientBuildFps(db, fresh, Date.now());
         return fresh;
       })
       .catch(() => null);

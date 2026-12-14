@@ -8,7 +8,7 @@
 // Output (dist/):
 //   agy-family-<X.Y.Z>.tgz             immutable tarball named in the manifest (what auto-update downloads)
 //   agy-family.tgz                     same bytes under a stable name (what `npm i -g --allow-remote=all <board>/dl/agy-family.tgz` fetches)
-//   manifest.json                      { name, version, file, size, sha256, publishedAt }
+//   manifest.json                      { name, version, file, size, sha256, codeFp, publishedAt }
 //
 // The Antigravity installed-app OAuth client is bundled into the tarball as packages/core/src/oauth-client.json.
 // It is never committed: provide it via AGY_OAUTH_CLIENT_ID / AGY_OAUTH_CLIENT_SECRET, an existing
@@ -20,6 +20,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FAMILY_VERSION } from '../packages/core/src/local-build.mjs';
+import { codeFingerprint } from '../packages/core/src/code-fingerprint.mjs';
+import { readNpmTarball } from '../packages/cli/src/managed-install.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
@@ -99,8 +101,11 @@ const manifest = {
   file,
   size: bytes.length,
   sha256: createHash('sha256').update(bytes).digest('hex'),
+  // Fingerprint of the client code in this build; members' clients report theirs and the board compares them.
+  codeFp: codeFingerprint(readNpmTarball(bytes)),
   publishedAt: new Date().toISOString(),
 };
+if (!/^[a-f0-9]{16}$/.test(manifest.codeFp)) fail('Could not fingerprint the client code in the tarball.');
 writeFileSync(join(DIST, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 copyFileSync(tarball, join(DIST, 'agy-family.tgz'));
 console.log(`✓ Built v${label}: ${file} (${bytes.length} bytes, sha256 ${manifest.sha256.slice(0, 12)}…)`);

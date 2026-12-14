@@ -67,6 +67,7 @@ import {
   roundUsd,
 } from '../stats.mjs';
 import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
+import { checkClientIntegrity, recordClientIntegrity } from '../client-integrity.mjs';
 import { endDeviceOverrides, hourCoveredByOverride, loadAccountOverrides, overrideActiveAt, reportsLiveAccount } from '../account-overrides.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 
@@ -859,6 +860,8 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     });
     // Family branch: keep the device's latest self-check for the admin view (sent only when it changed).
     const deviceDiag = sanitizeDeviceDiag(body.client?.diag);
+    // Is it the released code, with the hooks in place? Whatever does not match is kept as evidence (after the writes).
+    const integrityFindings = deviceDiag ? await checkClientIntegrity(db, deviceDiag) : [];
     if (deviceDiag) {
       writeStmts.push({ sql: UPSERT_DEVICE_DIAG_SQL, params: [member.id, deviceId, JSON.stringify(deviceDiag), now] });
     }
@@ -1037,6 +1040,9 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
 
     const prevMasterQuota = masterQuotaUpdated ? await loadMasterSubscriptionQuota(db, now) : null;
     await runBatchedWrites(db, writeStmts);
+    if (integrityFindings.length) {
+      await recordClientIntegrity(db, { member, deviceId, diag: deviceDiag, findings: integrityFindings, settings, now, fetchFn });
+    }
     const accepted = normalizedBuckets.length;
 
     if (!masterQuotaUpdated && accountStatus !== 'mismatch' && increasedPools.size > 0) {

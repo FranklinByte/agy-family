@@ -107,6 +107,7 @@ export function sanitizeDiagReport(raw) {
 }
 
 const HUB_STATES = new Set(['ok', 'busy', 'none', 'off']);
+const HOOK_TARGETS = new Set(['launcher', 'npm-copy', 'other', 'missing']);
 const GUARD_WHY = new Set(['budget', 'lock', 'manual', 'cap', 'version']);
 const GUARD_WHERE = new Set(['turn', 'mid', 'sub']);
 const GUARD_POOLS = new Set(['gemini', 'thirdParty', 'all']);
@@ -161,6 +162,15 @@ export function sanitizeDeviceDiag(raw) {
   };
   const guard = sanitizeGuardSummary(raw.guard);
   if (guard) out.guard = guard;
+  // Code integrity (1.0.13 on): installed code fingerprint, launcher check, where the hooks point. `codeOk` is set by
+  // the board itself when it compares the fingerprint with the release's.
+  if (/^[a-f0-9]{16}$/.test(String(raw.code || ''))) out.code = String(raw.code);
+  if (typeof raw.launcher === 'boolean') out.launcher = raw.launcher;
+  if (raw.hooks && typeof raw.hooks === 'object') {
+    const target = (x) => (HOOK_TARGETS.has(x) ? x : 'other');
+    out.hooks = { pre: target(raw.hooks.pre), stop: target(raw.hooks.stop) };
+  }
+  if (typeof raw.codeOk === 'boolean') out.codeOk = raw.codeOk;
   if (NODE_RE.test(String(raw.node || ''))) out.node = String(raw.node);
   if (typeof raw.hook === 'boolean') out.hook = raw.hook;
   const updErr = cleanText(raw.updErr, 120);

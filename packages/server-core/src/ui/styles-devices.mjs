@@ -53,6 +53,11 @@ export const STYLES_DEVICES = `
   #adminQuotaAudit { margin-top: 10px; }
   .qa-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
   .qa-item { border: 1px solid var(--hairline); border-radius: 8px; padding: 7px 10px; background: var(--surface, transparent); }
+  .qa-members { margin: 6px 0 8px; }
+  .qa-member-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 4px; }
+  .qa-member-table th, .qa-member-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--hairline-soft, var(--hairline)); }
+  .qa-member-table th { color: var(--muted); font-weight: 600; }
+  .qa-member-table tr.is-flag td:first-child { color: var(--warn); font-weight: 600; }
   .qa-item summary { cursor: pointer; font-size: 12.5px; color: var(--ink); }
   .qa-item.is-waiting { opacity: 0.8; }
   .qa-body { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }

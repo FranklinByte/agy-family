@@ -233,6 +233,22 @@ function describeIntegrityEvent(ev) {
       fallbackZh: '该设备上报了多轮对话但 Token 数为 0 或极低，疑似本地修改或缩水上报数据。',
       fallbackEn: 'Device reported multiple turns with zero or implausibly low tokens per step.',
     },
+    'client.modified': {
+      tagZh: '客户端被改',
+      tagEn: 'Client modified',
+      titleZh: '客户端与发布版本不一致',
+      titleEn: 'Client differs from its release',
+      fallbackZh: '该设备上报的客户端代码指纹与发布包不一致，或钩子调用的启动器被替换，客户端可能被修改过。',
+      fallbackEn: 'The device reports client code that does not match its release, or a replaced launcher.',
+    },
+    'hook.off': {
+      tagZh: '钩子被关',
+      tagEn: 'Hook off',
+      titleZh: '反重力钩子被关闭或改动',
+      titleEn: 'Antigravity hook switched off or changed',
+      fallbackZh: '该设备关闭、删除了家庭组的反重力钩子，或把它指向了其他程序：额度拦截失效。',
+      fallbackEn: 'The family hook was switched off, removed or pointed elsewhere on this device.',
+    },
     'version.downgrade': {
       tagZh: '版本回退',
       tagEn: 'Version downgrade',

@@ -9,18 +9,73 @@
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { fingerprintBuildDir } from '../../core/src/code-fingerprint.mjs';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { recordAccountEvent } from './account-evidence.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 import { recentErrorsForDiag } from './error-log.mjs';
 import { guardSummary } from './guard-log.mjs';
-import { readManagedState } from './managed-install.mjs';
+import { managedAppDir, managedLauncherPath, readManagedState } from './managed-install.mjs';
 import { isAutoUpdateEnabled, readUpdateChannel, readUpdateState } from './self-update.mjs';
 
 const RESEND_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 function lastDiagPath(home) {
   return join(clientConfigDir(home), 'last-diag.json');
+}
+
+// Where a hook command points: the managed launcher, an npm-installed copy, something else, or nothing.
+export function hookCommandTarget(command) {
+  const text = String(command || '');
+  let target = text;
+  const b64 = /Buffer\.from\('([A-Za-z0-9+/=]+)'/.exec(text);
+  if (b64) {
+    try {
+      target = Buffer.from(b64[1], 'base64').toString();
+    } catch {
+      // Keep the raw command.
+    }
+  }
+  if (/[\\/]app[\\/]launcher\.mjs/.test(target)) return 'launcher';
+  if (/node_modules[\\/]agy-family/.test(target)) return 'npm-copy';
+  return target ? 'other' : 'missing';
+}
+
+/**
+ * Is the code that Antigravity runs the released code? The fingerprint of the installed build (compared on the board
+ * with the one in the release's manifest), whether the launcher the hooks call is that build's own launcher, and
+ * where the hooks point. Not a lock: someone who edits the client can also edit this; it makes casual edits visible.
+ */
+export function collectCodeIntegrity(home = homedir()) {
+  const out = {};
+  const managed = readManagedState(home);
+  if (managed.current?.dir) {
+    const buildDir = join(managedAppDir(home), 'builds', managed.current.dir);
+    const fp = fingerprintBuildDir(buildDir);
+    if (fp) out.code = fp;
+    try {
+      const own = join(buildDir, 'packages', 'cli', 'bin', 'launch.mjs');
+      if (existsSync(own) && existsSync(managedLauncherPath(home))) {
+        out.launcher = readFileSync(own).equals(readFileSync(managedLauncherPath(home)));
+      }
+    } catch {
+      // Left out.
+    }
+  }
+  try {
+    // Same file and entry name as hook.mjs (not imported from there: hook.mjs imports this module).
+    const hooks = JSON.parse(readFileSync(join(home, '.gemini', 'config', 'hooks.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const entry = hooks?.['agy-family'];
+    if (entry && typeof entry === 'object') {
+      out.hooks = { pre: hookCommandTarget(entry.PreInvocation?.[0]?.command), stop: hookCommandTarget(entry.Stop?.[0]?.command) };
+    } else {
+      out.hooks = { pre: 'missing', stop: 'missing' };
+    }
+  } catch {
+    // No hooks file: reported by the hook flag already.
+  }
+  return out;
 }
 
 export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled = null, account = null, env = process.env, now = Date.now() } = {}) {
@@ -50,6 +105,7 @@ export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled =
     },
     // Model calls the share guard stopped in the last 7 days, and the latest one.
     ...(guard ? { guard } : {}),
+    ...collectCodeIntegrity(home),
     ...(errs.length ? { errs } : {}),
   };
 }

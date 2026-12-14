@@ -275,6 +275,55 @@ function declineStretches(readings) {
   return out;
 }
 
+/**
+ * Across every unclaimed stretch (all pools), where each member's devices were: on another account, out of touch,
+ * reporting usage, or synced past it with no family usage (which clears them for that stretch). A member who keeps
+ * being "on another account" or "out of touch" exactly when quota disappears is the pattern worth a conversation;
+ * the per-stretch details stay the evidence.
+ */
+export function summarizeByMember(members, pools) {
+  const out = members.map((m) => ({
+    memberId: m.id,
+    name: m.name,
+    role: m.role,
+    stretches: 0,
+    unclaimedPct: 0,
+    otherAccount: { n: 0, pct: 0 },
+    silent: { n: 0, pct: 0 },
+    reported: 0,
+    clean: 0,
+  }));
+  const byId = new Map(out.map((x) => [x.memberId, x]));
+  for (const pool of pools) {
+    for (const st of pool.stretches) {
+      if (st.status !== 'unclaimed') continue;
+      for (const person of st.people) {
+        const row = byId.get(person.memberId);
+        if (!row) continue;
+        const kinds = new Set(person.devices.map((d) => d.kind));
+        row.stretches++;
+        row.unclaimedPct += Number(st.unclaimedPct) || 0;
+        if (kinds.has('other-account')) {
+          row.otherAccount.n++;
+          row.otherAccount.pct += Number(st.unclaimedPct) || 0;
+        }
+        if (kinds.has('silent') || kinds.has('unsynced')) {
+          row.silent.n++;
+          row.silent.pct += Number(st.unclaimedPct) || 0;
+        }
+        if (kinds.has('reported')) row.reported++;
+        if (kinds.size && [...kinds].every((k) => k === 'clean')) row.clean++;
+      }
+    }
+  }
+  for (const row of out) {
+    row.unclaimedPct = round2(row.unclaimedPct);
+    row.otherAccount.pct = round2(row.otherAccount.pct);
+    row.silent.pct = round2(row.silent.pct);
+  }
+  return out;
+}
+
 function deviceNote({ device, usd, pctPerUsd, accountRows, start, end, now, zh }) {
   const tag = '#' + String(device.device_id || '').slice(-4);
   const through = Number(device.through_at) || 0;
@@ -453,5 +502,5 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
       stretches: flagged.reverse(),
     });
   }
-  return { generatedAt: now, minUnclaimedPct: MIN_UNCLAIMED_PCT, minUnclaimedPctFine: MIN_UNCLAIMED_PCT_FINE, pools };
+  return { generatedAt: now, minUnclaimedPct: MIN_UNCLAIMED_PCT, minUnclaimedPctFine: MIN_UNCLAIMED_PCT_FINE, pools, members: summarizeByMember(members, pools) };
 }

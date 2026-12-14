@@ -37,6 +37,29 @@ function quotaAuditEvidenceText(pool, s) {
   return lines.join(QA_NL);
 }
 
+// Across every unclaimed stretch: where each member's devices were. A pattern (always on another account, or out of
+// touch, exactly when quota disappears) is what is worth a conversation; the stretches below stay the evidence.
+function quotaAuditByMember(data) {
+  const rows = (data && Array.isArray(data.members)) ? data.members.filter((m) => m.stretches > 0) : [];
+  if (!rows.length) return '';
+  const cell = (n, pct) => n ? n + (lang === 'zh' ? ' 段（共 ' : ' (') + pct + '%' + (lang === 'zh' ? '）' : ')') : '–';
+  const head = lang === 'zh'
+    ? ['成员', '在别的号上', '没联络看板', '有上报用量', '已同步、没用家庭号']
+    : ['Member', 'On another account', 'Out of touch', 'Reported usage', 'Synced, no family use'];
+  const body = rows.map((m) => {
+    const flag = m.otherAccount.n > 0 || m.silent.n > 0;
+    return '<tr' + (flag ? ' class="is-flag"' : '') + '><td>' + esc(m.name) + '</td>' +
+      '<td class="mono">' + esc(cell(m.otherAccount.n, m.otherAccount.pct)) + '</td>' +
+      '<td class="mono">' + esc(cell(m.silent.n, m.silent.pct)) + '</td>' +
+      '<td class="mono">' + esc(m.reported ? String(m.reported) : '–') + '</td>' +
+      '<td class="mono">' + esc(m.clean ? String(m.clean) : '–') + '</td></tr>';
+  }).join('');
+  return '<div class="qa-members"><div class="dh-issue is-note">' + esc(lang === 'zh'
+      ? '按人汇总：在所有没人认领的掉额时段里，各人的设备当时在做什么。“已同步、没用家庭号”说明那段与他无关；反复“在别的号上”或“没联络看板”的人值得问一问。'
+      : 'By member: where the devices of each member were during the unclaimed drops.') + '</div>' +
+    '<table class="qa-member-table"><thead><tr>' + head.map((h) => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
 function renderQuotaAudit(data) {
   const box = document.getElementById('adminQuotaAudit');
   if (!box) return;
@@ -101,6 +124,7 @@ function renderQuotaAudit(data) {
       ? 'Google 的额度掉了、但同一段时间没人上报对应用量时列在这里（近 14 天；精确读数小于 ' + (data.minUnclaimedPctFine || 0.05) + '%、旧版客户端的粗略读数小于 ' + (data.minUnclaimedPct || 0.3) + '% 的不算）。点开看每台设备当时的情况，可以复制发到群里一起核对。'
       : 'Stretches where the quota fell but nobody reported matching usage (last 14 days).') + '</div>' +
     (cycleLines.length ? '<div class="dh-issue is-note mono">' + esc(cycleLines.join(' · ')) + '</div>' : '') +
+    quotaAuditByMember(data) +
     (items.length ? '<div class="qa-list">' + items.join('') + '</div>' : '');
 }
 
