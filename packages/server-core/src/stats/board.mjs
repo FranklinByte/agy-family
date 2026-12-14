@@ -22,6 +22,7 @@ import {
   roundUsd,
 } from './pricing-format.mjs';
 import {
+  classifyQuotaPoolForModel,
   computeSubscriptionQuotaAllocation,
   evaluateQuotaProgress,
   loadAllSubscriptionQuotas,
@@ -989,7 +990,8 @@ export async function buildMemberDetailPayload(
     const dayUtc = sevenDaysStart + (6 - i) * DAY_MS;
     const localD = new Date(dayUtc + offsetMs);
     const label = `${String(localD.getUTCMonth() + 1).padStart(2, '0')}-${String(localD.getUTCDate()).padStart(2, '0')}`;
-    dailyMap.set(dayUtc, { dayStartMs: dayUtc, label, usd: 0, tokens: 0, steps: 0 });
+    // Per-pool split too, so the member panel can show each day's share of the Gemini and Claude pools.
+    dailyMap.set(dayUtc, { dayStartMs: dayUtc, label, usd: 0, tokens: 0, steps: 0, geminiUsd: 0, thirdPartyUsd: 0 });
   }
 
   const models = new Map();
@@ -1040,6 +1042,9 @@ export async function buildMemberDetailPayload(
         dSlot.usd = roundUsd(dSlot.usd + usd);
         dSlot.tokens += tok;
         dSlot.steps += steps;
+        const dPool = classifyQuotaPoolForModel(b.model);
+        if (dPool === 'gemini') dSlot.geminiUsd = roundUsd(dSlot.geminiUsd + usd);
+        else if (dPool === 'thirdParty') dSlot.thirdPartyUsd = roundUsd(dSlot.thirdPartyUsd + usd);
       }
     }
 

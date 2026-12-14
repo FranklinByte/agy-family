@@ -1250,7 +1250,11 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
   assert.equal(pubRow.lastCity, '');
   assert.equal(pubRow.recentDevices.length, 2);
   assert.ok(['macOS', 'Windows'].includes(pubRow.lastPlatform));
-  assert.ok(['203.0.*.*', '2001:db8:*:*'].includes(pubRow.lastMaskedIp));
+  // Visitors get the country only, never an address.
+  assert.equal(pubRow.lastMaskedIp, '');
+  assert.equal(pubRow.lastIp, '');
+  const adminBoard = await (await req('/api/board?period=today', { headers: adminHeaders })).json();
+  assert.ok(['203.0.*.*', '2001:db8:*:*'].includes(adminBoard.members.find((m) => m.id === created.member.id).lastMaskedIp));
 
   const detail = await (await req(`/api/board/member/${created.member.id}?period=today`)).json();
   const detailStr = JSON.stringify(detail);
@@ -1262,11 +1266,11 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
   const pubMac = detail.devices.find((d) => d.deviceTag === '#abcd');
   const pubWin = detail.devices.find((d) => d.deviceTag === '#9876');
   assert.equal(pubMac.deviceId, '#abcd');
-  assert.equal(pubMac.maskedIp, '203.0.*.*');
+  assert.equal(pubMac.maskedIp, '');
   assert.equal(pubMac.country, 'US');
   assert.equal(pubMac.platform, 'macOS');
   assert.equal(pubWin.deviceId, '#9876');
-  assert.equal(pubWin.maskedIp, '2001:db8:*:*');
+  assert.equal(pubWin.maskedIp, '');
   assert.equal(pubWin.country, 'JP');
   assert.equal(pubWin.platform, 'Windows');
 
@@ -1278,9 +1282,11 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
   const pubRowOpen = boardOpen.members.find((m) => m.id === created.member.id);
   assert.equal(pubRowOpen.deviceCount, 2);
   assert.ok(['macOS', 'Windows'].includes(pubRowOpen.lastPlatform));
-  assert.ok(['203.0.113.42', '2001:db8:85a3::8a2e:370:7334'].includes(pubRowOpen.lastMaskedIp));
+  assert.equal(pubRowOpen.lastMaskedIp, '', 'still no address for visitors');
+  const adminOpen = await (await req('/api/board?period=today', { headers: adminHeaders })).json();
+  assert.ok(['203.0.113.42', '2001:db8:85a3::8a2e:370:7334'].includes(adminOpen.members.find((m) => m.id === created.member.id).lastMaskedIp));
 
-  const detailOpen = await (await req(`/api/board/member/${created.member.id}?period=today`)).json();
+  const detailOpen = await (await req(`/api/board/member/${created.member.id}?period=today`, { headers: adminHeaders })).json();
   assert.equal(detailOpen.devices.find((d) => d.deviceTag === '#abcd').maskedIp, '203.0.113.42');
   assert.equal(detailOpen.devices.find((d) => d.deviceTag === '#9876').maskedIp, '2001:db8:85a3::8a2e:370:7334');
 

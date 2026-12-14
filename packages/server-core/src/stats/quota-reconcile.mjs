@@ -753,6 +753,8 @@ export function computeSubscriptionQuotaAllocation({
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
         memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis,
         memberUsd: roundUsd(cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
+        // Pool % per reference USD this cycle: lets the member panel turn a day's usage into a share of the pool.
+        ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,
         pendingMembers };
     };
     const gemini = evaluatePool('gemini', 'gemini-weekly');

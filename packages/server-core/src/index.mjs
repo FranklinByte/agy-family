@@ -197,7 +197,8 @@ export function createApp({
         }
         // Risk flags are for the owner to look into, not something every visitor of the board sees.
         if (!access.viewer?.isAdmin) {
-          payload.members = payload.members.map((m) => ({ ...m, integrityFlags7d: 0 }));
+          // Visitors get the country only, never an address (masked or not).
+          payload.members = payload.members.map((m) => ({ ...m, integrityFlags7d: 0, lastIp: '', lastMaskedIp: '', lastCity: '' }));
           if (payload.summary) payload.summary = { ...payload.summary, integrityFlags7d: 0 };
         }
         return jsonRes(payload, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
@@ -290,7 +291,10 @@ export function createApp({
         } else {
           detail.recentIntegrityEvents = detail.recentIntegrityEvents.filter((e) => e.kind !== 'version.blocked');
         }
-        if (!access.viewer?.isAdmin) detail.recentIntegrityEvents = [];
+        if (!access.viewer?.isAdmin) {
+          detail.recentIntegrityEvents = [];
+          detail.devices = (detail.devices || []).map((dev) => ({ ...dev, ip: '', maskedIp: '', city: '' }));
+        }
         return jsonRes({ ...detail, serverVersion: SERVER_VERSION }, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
       }
 
