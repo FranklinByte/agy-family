@@ -106,6 +106,33 @@ export function sanitizeDiagReport(raw) {
   return text.length <= MAX_REPORT_BYTES ? clean : null;
 }
 
+const HUB_STATES = new Set(['ok', 'busy', 'none', 'off']);
+const GUARD_WHY = new Set(['budget', 'lock', 'manual', 'cap', 'version']);
+const GUARD_WHERE = new Set(['turn', 'mid', 'sub']);
+const GUARD_POOLS = new Set(['gemini', 'thirdParty', 'all']);
+
+/** Model calls the share guard stopped on the device in the last 7 days, and the latest one. */
+export function sanitizeGuardSummary(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const n = Math.floor(Number(raw.n));
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const last = raw.last && typeof raw.last === 'object' ? raw.last : null;
+  const at = Number(last?.at);
+  return {
+    n: Math.min(n, 100_000),
+    ...(last && Number.isFinite(at) && at > 0
+      ? {
+          last: {
+            at,
+            why: GUARD_WHY.has(last.why) ? last.why : 'lock',
+            where: GUARD_WHERE.has(last.where) ? last.where : 'turn',
+            pool: GUARD_POOLS.has(last.pool) ? last.pool : 'all',
+          },
+        }
+      : {}),
+  };
+}
+
 /** Returns a compact, fully validated self-check object, or null when the input is unusable. */
 export function sanitizeDeviceDiag(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== 1) return null;
@@ -128,8 +155,12 @@ export function sanitizeDeviceDiag(raw) {
       status: STATUSES.has(acct.status) ? acct.status : 'unknown',
       primary: NAME_RE.test(String(acct.primary || '')) ? String(acct.primary) : 'none',
       src,
+      ...(HUB_STATES.has(acct.hub) ? { hub: acct.hub } : {}),
+      ...(acct.qw === true ? { qw: true } : {}),
     },
   };
+  const guard = sanitizeGuardSummary(raw.guard);
+  if (guard) out.guard = guard;
   if (NODE_RE.test(String(raw.node || ''))) out.node = String(raw.node);
   if (typeof raw.hook === 'boolean') out.hook = raw.hook;
   const updErr = cleanText(raw.updErr, 120);

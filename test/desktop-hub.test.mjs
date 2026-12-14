@@ -31,6 +31,8 @@ test('the desktop surface follows the running app\'s signed-in account, not the 
     const switched = await detectLocalActiveAccountHash({ home, clientKind: 'extension', expectedEmailHash, desktopHub: async () => ({ email: 'Member.Own@gmail.com' }), readSystemCredential: false });
     assert.equal(switched.emailHash, hashEmailSha256('member.own@gmail.com'));
     assert.equal(switched.source, 'desktop-hub');
+    assert.equal(switched.desktopHub, 'ok');
+    assert.equal(closed.desktopHub, 'none');
     assert.deepEqual(switched.surfaces.map((x) => [x.source, x.matches]), [['desktop-hub', false]]);
 
     // The live answer also wins over an IDE record on the family account.
@@ -82,7 +84,7 @@ test('a device on another account does not send the family quota slot it read be
     mkdirSync(join(appStorage, '..'), { recursive: true });
     const build = async (email) => {
       writeFileSync(appStorage, JSON.stringify({ 'agy.onboarding.lastLoginUsername': email }), 'utf8');
-      return (await buildSyncPayload({ deviceId: 'hub_quota_dev', clientKind: 'extension', home, expectedEmailHash: familyHash, now, refreshPersonalQuota: false })).payload;
+      return (await buildSyncPayload({ deviceId: 'hub_quota_dev', clientKind: 'extension', home, expectedEmailHash: familyHash, now, refreshPersonalQuota: false, buildClientDiag: (acct) => ({ v: 1, seen: acct }) })).payload;
     };
     const onFamily = await build(family);
     assert.equal(onFamily.account.status, 'verified');
@@ -90,6 +92,10 @@ test('a device on another account does not send the family quota slot it read be
     const switched = await build('member.own@gmail.com');
     assert.equal(switched.account.status, 'mismatch');
     assert.equal(switched.subscriptionQuota, undefined, 'the old family figure is not passed off as current');
+    // The self-check says why, so the owner can see it on the board.
+    assert.equal(switched.client.diag.seen.quotaWithheld, true);
+    assert.equal(onFamily.client.diag.seen.quotaWithheld, false);
+    assert.equal(switched.client.diag.seen.desktopHub, 'none');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -111,6 +117,7 @@ test('a slow answer from the running app keeps its last reported account instead
     const busy = await detectLocalActiveAccountHash({ home, clientKind: 'extension', expectedEmailHash, now: now + 60_000, readSystemCredential: false, desktopHub: async () => ({ email: '', running: true }) });
     assert.equal(busy.emailHash, own);
     assert.equal(busy.source, 'desktop-hub-cache');
+    assert.equal(busy.desktopHub, 'busy');
     // App closed: back to the stored record.
     const closed = await detectLocalActiveAccountHash({ home, clientKind: 'extension', expectedEmailHash, now: now + 120_000, readSystemCredential: false, desktopHub: async () => ({ email: '', running: false }) });
     assert.equal(closed.source, 'desktop-app-storage');

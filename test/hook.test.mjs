@@ -1063,6 +1063,11 @@ test('a share left on the board is used up by this device\'s own steps between s
     assert.deepEqual(await call(2, 'claude-opus-5-5-high'), {});
     const stopped = await call(3, 'claude-opus-5-5-high');
     assert.equal(stopped.terminationBehavior, 'terminate');
+    // The stop is kept for the owner with the figures that decided it.
+    const { readGuardStops } = await import('../packages/cli/src/guard-log.mjs');
+    const rec = readGuardStops(home, now + 10_000).at(-1);
+    assert.deepEqual({ why: rec.why, where: rec.where, pool: rec.pool, steps: rec.steps, perStep: rec.perStep, left: rec.left },
+      { why: 'budget', where: 'mid', pool: 'thirdParty', steps: 3, perStep: 0.08, left: 0.2 });
     assert.match(stopped.injectSteps[0].errorMessage.userMessage, /按这台电脑刚刚的用量估算，你本周的 Claude 份额已经用完/);
     // A subagent of the same session is stopped as well, and Gemini is untouched.
     assert.equal((await call(0, 'Claude Opus 5.5', { conversationId: 'sub', rootConversationId: 'c1' })).terminationBehavior, 'terminate');

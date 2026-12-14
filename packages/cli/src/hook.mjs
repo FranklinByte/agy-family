@@ -10,6 +10,7 @@ import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { recordClientError } from './error-log.mjs';
 import { saveFamilyFeed } from './family-feed.mjs';
+import { recordGuardStop } from './guard-log.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -908,6 +909,16 @@ function effectiveLockForCall({ home, lockSnap, modelName, now }) {
   return lock;
 }
 
+// Keep a record of a stopped call for the owner (what decided it and the figures used).
+function noteGuardStop({ home, now, lock, lockSnap, modelName, where }) {
+  const pool = classifyHookModelPool(modelName) || 'all';
+  const src = String(lock?.source || '');
+  const why = lock?.local ? 'budget' : src === 'manual' ? 'manual' : src === 'auto-cap' ? 'cap' : 'lock';
+  const b = pool !== 'all' ? lockSnap?.budget?.[pool] : null;
+  const steps = pool !== 'all' && lockSnap?.budget ? readPoolSteps(home, lockSnap)[pool] : undefined;
+  recordGuardStop({ home, now, why, where, pool, steps, perStep: b?.usdPerStep, left: b?.headroomUsd });
+}
+
 export async function handlePreInvocation(
   payload,
   {
@@ -951,6 +962,7 @@ export async function handlePreInvocation(
     if (doesLockApplyToModel(lock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
+        noteGuardStop({ home, now, lock, lockSnap, modelName: payload.modelName, where: isSubagent ? 'sub' : 'mid' });
         return buildLockBlockedResponse(formatLockBlockedMessage({ lock, statusSnapshot: lockSnap, cfg, now, midTurn: true }));
       }
     }
@@ -970,6 +982,7 @@ export async function handlePreInvocation(
     if (doesLockApplyToModel(turnLock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
+        noteGuardStop({ home, now, lock: turnLock, lockSnap, modelName: payload.modelName, where: 'turn' });
         return buildLockBlockedResponse(formatLockBlockedMessage({ lock: turnLock, statusSnapshot: lockSnap, cfg, now }));
       }
       return {};
@@ -979,6 +992,7 @@ export async function handlePreInvocation(
     if (verInfo.level === 'blocked' && !isManagerRole({ lockSnap, lastRes, cfg })) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
+        recordGuardStop({ home, now, why: 'version', where: 'turn', pool: classifyHookModelPool(payload.modelName) || 'all' });
         return buildLockBlockedResponse(formatVersionBlockedMessage({ versionInfo: verInfo, cfg }));
       }
       return {};

@@ -17,7 +17,9 @@ import { arch, homedir, platform, release } from 'node:os';
 import { join } from 'node:path';
 import { localVersionLabel } from '../../core/src/local-build.mjs';
 import { scrubDiagnosticText } from '../../core/src/scrub.mjs';
+import { inspectDesktopHub } from '../../core/src/account.mjs';
 import { collectAccountEvidence } from './account-evidence.mjs';
+import { collectGuardReport } from './guard-log.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 import { readFamilyFeed } from './family-feed.mjs';
 import { managedAppDir, managedLauncherPath, readManagedState } from './managed-install.mjs';
@@ -304,6 +306,17 @@ export async function maybeSendRequestedReport({ home = homedir(), cfg, deviceId
       report.account = await collectAccountEvidence({ home, expectedEmailHash: cfg.expectedEmailHash || '', now });
     } catch {
       // The rest of the report still goes out.
+    }
+    // What the share guard did here (stops, figures, timing), and whether the Desktop App's live account is readable.
+    try {
+      report.guard = collectGuardReport({ home, now });
+    } catch {
+      // Optional part.
+    }
+    try {
+      report.desktopHub = await inspectDesktopHub({ home, expectedEmailHash: cfg.expectedEmailHash || '' });
+    } catch {
+      // Optional part.
     }
     const res = await postReport({ cfg, body: { deviceId, ...(diag ? { diag } : {}), report }, fetchFn });
     if (res.ok || res.status === 404 || res.status === 413) {

@@ -309,13 +309,13 @@ function isPidAlive(pid) {
 }
 
 export async function readEmailFromDesktopHub({ home = homedir(), fetchFn = globalThis.fetch, timeoutMs = 2500, isAlive = isPidAlive, maxHubs = 3 } = {}) {
-  if (typeof fetchFn !== 'function') return { email: '', port: 0, running: false };
+  if (typeof fetchFn !== 'function') return { email: '', port: 0, running: false, dir: false, files: 0, live: 0 };
   const dir = desktopHubDir(home);
   let names = [];
   try {
     names = readdirSync(dir).filter((n) => /^hub_\d+\.json$/.test(n));
   } catch {
-    return { email: '', port: 0, running: false };
+    return { email: '', port: 0, running: false, dir: false, files: 0, live: 0 };
   }
   const hubs = [];
   for (const name of names) {
@@ -325,13 +325,15 @@ export async function readEmailFromDesktopHub({ home = homedir(), fetchFn = glob
       const port = Number(hub?.httpPort);
       const token = typeof hub?.csrfToken === 'string' ? hub.csrfToken : '';
       if (!Number.isInteger(port) || port <= 0 || port > 65535 || !token || !isAlive(hub.pid)) continue;
-      hubs.push({ port, token, mtimeMs: safeMtimeMs(file) });
+      hubs.push({ port, token, mtimeMs: safeMtimeMs(file), ls: typeof hub.lsVersion === 'string' ? hub.lsVersion.slice(0, 16) : '' });
     } catch {
       // A half-written or foreign file is skipped.
     }
   }
   hubs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const counts = { dir: true, files: names.length, live: hubs.length };
   for (const hub of hubs.slice(0, maxHubs)) {
+    const started = Date.now();
     try {
       const res = await fetchFn(`http://127.0.0.1:${hub.port}${DESKTOP_HUB_RPC}`, {
         method: 'POST',
@@ -342,12 +344,42 @@ export async function readEmailFromDesktopHub({ home = homedir(), fetchFn = glob
       if (!res.ok) continue;
       const data = await res.json();
       const email = normalizeEmail(data?.userStatus?.email || '');
-      if (email) return { email, port: hub.port, running: true };
+      if (email) return { email, port: hub.port, running: true, ms: Date.now() - started, ls: hub.ls, ...counts };
     } catch {
       // Not answering (the app is closed, busy, or the port was reused): try the next one.
     }
   }
-  return { email: '', port: 0, running: hubs.length > 0 };
+  return { email: '', port: 0, running: hubs.length > 0, ...counts };
+}
+
+/**
+ * For the owner's detailed report: whether the Desktop App's live account could be read here and, if not, why —
+ * the hub folder, how many hub files and live ones, and the names (only) of the folders next to it, so a different
+ * layout on another system shows up without asking the member. No emails, ports or tokens leave this function.
+ */
+export async function inspectDesktopHub({ home = homedir(), expectedEmailHash = '', platform = process.platform, env = process.env, fetchFn = globalThis.fetch } = {}) {
+  const hub = await readEmailFromDesktopHub({ home, fetchFn });
+  const expected = normalizeSha256Hex(expectedEmailHash);
+  const names = (dir) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^[A-Za-z0-9 _.-]{1,40}$/.test(d.name))
+        .map((d) => d.name)
+        .slice(0, 40);
+    } catch {
+      return null;
+    }
+  };
+  const appDirs = defaultDesktopAppStoragePaths({ home, platform, env }).map((p) => dirname(p));
+  return {
+    dir: Boolean(hub.dir),
+    files: hub.files || 0,
+    live: hub.live || 0,
+    answered: Boolean(hub.email),
+    ...(hub.email ? { ms: hub.ms, ls: hub.ls || '', matches: expected ? hashEmailSha256(hub.email) === expected : null } : {}),
+    beside: names(join(home, '.gemini', 'antigravity')),
+    appFolder: appDirs.map((d) => names(d)).find((x) => x) || null,
+  };
 }
 
 // The last account the running app reported (hash only), so one slow answer does not fall back to the stale record
@@ -578,6 +610,8 @@ export async function detectLocalActiveAccountHash({
   //    It decides the desktop surface on its own: the app's and the IDE's stored records may both be stale.
   let hubHash = '';
   let hubSource = 'desktop-hub';
+  // For the self-check: ok (answered), busy (running, no answer), none (no running app found), off (not asked).
+  let hubState = 'off';
   if (desktopHub !== false) {
     let hub = null;
     try {
@@ -586,6 +620,7 @@ export async function detectLocalActiveAccountHash({
       hub = null;
     }
     hubHash = hashEmailSha256(hub?.email || '') || '';
+    hubState = hubHash ? 'ok' : hub?.running ? 'busy' : 'none';
     if (hubHash) {
       rememberDesktopHubHash(home, hubHash, now);
     } else if (hub?.running) {
@@ -728,6 +763,7 @@ export async function detectLocalActiveAccountHash({
       cli: resolvedCli,
     },
     surfaces,
+    desktopHub: hubState,
   };
 }
 

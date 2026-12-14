@@ -226,18 +226,6 @@ export async function buildSyncPayload({
         ? mismatchSentinelHash
         : primaryActiveHash || null;
 
-  // Device self-check for the board's admin view (family branch). Never allowed to break a sync.
-  let clientDiag = null;
-  if (typeof buildClientDiag === 'function') {
-    try {
-      clientDiag = buildClientDiag({ accountStatus: effectiveStatus, primarySource, surfaces: detected.surfaces || [] }) || null;
-    } catch {
-      clientDiag = null;
-    }
-  }
-
-  const rawPlat = typeof process !== 'undefined' ? process.platform : '';
-  const platformLabel = rawPlat === 'darwin' ? 'macOS' : rawPlat === 'win32' ? 'Windows' : rawPlat === 'linux' ? 'Linux' : '';
   // The quota cache keeps one slot per account. While this device is on another account, the family slot is only
   // current if it was just read (the saved family sign-in can still read it); otherwise it holds what was read before
   // the switch, and sending that would pass an old family figure off as current, so it stays home.
@@ -250,6 +238,25 @@ export async function buildSyncPayload({
     localQuota && cleanExpected && attr.accountStatus === 'mismatch' && !(now - (Number(localQuota.observedAt) || 0) <= QUOTA_FRESH_ON_OTHER_ACCOUNT_MS)
       ? null
       : localQuota;
+
+  // Device self-check for the board's admin view (family branch). Never allowed to break a sync.
+  let clientDiag = null;
+  if (typeof buildClientDiag === 'function') {
+    try {
+      clientDiag = buildClientDiag({
+        accountStatus: effectiveStatus,
+        primarySource,
+        surfaces: detected.surfaces || [],
+        desktopHub: detected.desktopHub || '',
+        quotaWithheld: Boolean(localQuota && !subscriptionQuota),
+      }) || null;
+    } catch {
+      clientDiag = null;
+    }
+  }
+
+  const rawPlat = typeof process !== 'undefined' ? process.platform : '';
+  const platformLabel = rawPlat === 'darwin' ? 'macOS' : rawPlat === 'win32' ? 'Windows' : rawPlat === 'linux' ? 'Linux' : '';
 
   const effectiveDeviceId = String(deviceId || deriveAnonymousDeviceId()).slice(0, 32);
   const canSendOdometer = Boolean(scan.complete && !(attr.pausedByMismatch && diff.buckets.length === 0));

@@ -100,8 +100,27 @@ export function assessClientDevice(device, opts) {
     } else if (diag.acct && diag.acct.status === 'unknown') {
       add('note', '读不到本机登录的账号（用量仍会计入）', 'Cannot read the signed-in account (usage is still counted)');
     }
+    // The running Desktop App did not say who is signed in, so the account came from a stored record that can be stale.
+    if (diag.acct && diag.acct.hub === 'busy') {
+      add('note', '桌面版开着但没回答当前账号，暂按上次结果判断', 'Desktop App running but did not say who is signed in; using the last answer');
+    } else if (diag.acct && diag.acct.hub === 'none' && diag.acct.primary === 'desktop-app-storage') {
+      add('note', '没读到正在运行的桌面版，账号按桌面版的旧记录判断', 'No running Desktop App found; the account comes from its stored record');
+    }
+    // What the share guard stopped on this device.
+    if (diag.guard && diag.guard.n > 0) {
+      const g = diag.guard.last || {};
+      const whyText = { budget: ['本机计数用完份额', 'share used up (device count)'], lock: ['份额已满被锁', 'share locked'], manual: ['被手动锁定', 'locked by the owner'], cap: ['达到消费上限', 'spending cap'], version: ['版本过旧', 'outdated client'] }[g.why] || [g.why || '', g.why || ''];
+      const whereText = { turn: ['发消息时', 'at a new message'], mid: ['对话中途', 'mid-turn'], sub: ['子代理', 'in a subagent'] }[g.where] || ['', ''];
+      const poolText = g.pool === 'thirdParty' ? 'Claude' : g.pool === 'gemini' ? 'Gemini' : (zh ? '全部模型' : 'all models');
+      const when = g.at ? new Date(Number(g.at)).toLocaleString(zh ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+      add(
+        'note',
+        '近 7 天拦截 ' + diag.guard.n + ' 次（最近：' + [when, whereText[0], poolText, whyText[0]].filter(Boolean).join('，') + '）',
+        diag.guard.n + ' call(s) stopped in 7 days (latest: ' + [when, whereText[1], poolText, whyText[1]].filter(Boolean).join(', ') + ')',
+      );
+    }
     const stageNames = {
-      'hook-pre': ['对话开始时', 'turn start'], 'hook-stop': ['对话结束时', 'turn end'], statusline: ['状态栏', 'status line'],
+      'hook-pre': ['模型调用前的检查', 'pre-call check'], 'hook-stop': ['对话结束时', 'turn end'], statusline: ['状态栏', 'status line'],
       sync: ['后台同步', 'sync'], update: ['自动更新', 'auto-update'], launcher: ['启动', 'launcher'], notice: ['公告', 'notices'],
       cli: ['命令行', 'command line'], report: ['诊断上报', 'report'],
     };

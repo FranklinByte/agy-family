@@ -51,6 +51,7 @@ import { localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-
 import { diagForReport, makeClientDiagBuilder } from '../src/diagnostics.mjs';
 import { assessClientDevice } from '../../core/src/device-health.mjs';
 import { maybeSendRequestedReport, readClientErrors, recordClientError, reportNow } from '../src/error-log.mjs';
+import { recordHookTiming } from '../src/guard-log.mjs';
 import { hintedNewerBuild, saveFamilyFeed } from '../src/family-feed.mjs';
 import {
   isAutoUpdateEnabled,
@@ -560,6 +561,9 @@ async function uploadUsage({
   return res;
 }
 
+// A PreInvocation check slower than this is recorded as an error (it delays the member's model call).
+const SLOW_HOOK_MS = 4000;
+
 async function runHookCommand(eventArg) {
   try {
     let raw = '';
@@ -579,6 +583,17 @@ async function runHookCommand(eventArg) {
     if (eventArg === 'pre-invocation') {
       const response = await handlePreInvocation(payload, { home: homedir() });
       process.stdout.write(JSON.stringify(response || {}));
+      // How long Antigravity waited for this check (process start to answer). A slow one is also an error the
+      // board shows, so a device that makes every step wait is noticed without asking the member.
+      try {
+        const ms = Math.round(process.uptime() * 1000);
+        recordHookTiming({ home: homedir(), ms });
+        if (ms >= SLOW_HOOK_MS) {
+          recordClientError('hook-pre', Object.assign(new Error(`PreInvocation check took ${ms} ms`), { code: 'HOOK_SLOW' }));
+        }
+      } catch {
+        // Timing is best effort.
+      }
       return;
     }
     if (eventArg === 'statusline') {
