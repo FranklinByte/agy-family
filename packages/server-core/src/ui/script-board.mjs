@@ -1181,16 +1181,14 @@ function renderMemberRows(d) {
     const pendingTip = lang === 'zh' ? '已绑定邮箱指纹，等待客户端下次同步核验' : 'Email bound; awaiting next client sync';
     const acctIco = m.accountStatus === 'verified' ? verifiedCheckSvg : m.accountStatus === 'mismatch' ? mismatchSvg : m.accountStatus === 'unknown' ? pendingSvg : '';
     const acctTip = m.accountStatus === 'verified' ? verifiedTip : m.accountStatus === 'mismatch' ? mismatchTip : m.accountStatus === 'unknown' ? pendingTip : '';
-    const emailRowItem = m.emailHint
-      ? '<span class="member-email-item mono"' + (acctTip ? ' title="' + esc(acctTip) + '"' : '') + '>' +
-          acctIco +
-          '<span>' + esc(m.emailHint) + '</span>' +
-        '</span>'
-      : m.accountStatus === 'verified'
-        ? '<span class="member-email-item" style="color:var(--good)" title="' + esc(verifiedTip) + '">' + verifiedCheckSvg + '<span>' + esc(lang === 'zh' ? '家庭组号已核验' : 'Family acct verified') + '</span></span>'
-        : acctIco
-          ? '<span class="member-email-item" style="color:var(--muted)" title="' + esc(acctTip) + '">' + acctIco + '<span>' + esc(m.accountStatus === 'mismatch' ? t('acctMismatch') : t('acctPending')) + '</span></span>'
-          : '';
+    // Account state only, no email: the display names already are the email prefixes, so a masked address hid nothing.
+    const acctLabel = m.accountStatus === 'verified' ? (lang === 'zh' ? '家庭号' : 'Family acct')
+      : m.accountStatus === 'mismatch' ? (lang === 'zh' ? '非家庭号' : 'Other acct')
+      : m.accountStatus === 'unknown' ? (lang === 'zh' ? '待确认' : 'Pending') : '';
+    const acctStateCls = m.accountStatus === 'verified' ? 'is-good' : m.accountStatus === 'mismatch' ? 'is-bad' : 'is-pending';
+    const emailRowItem = acctIco && acctLabel
+      ? '<span class="member-email-item acct-state ' + acctStateCls + '" title="' + esc(acctTip) + '">' + acctIco + '<span>' + esc(acctLabel) + '</span></span>'
+      : '';
     const curServerVer = d.serverVersion || boardServerVersion || adminServerVersion || '';
     // Family branch: say whether this member's devices are on the family build; fall back to the plain version tag.
     let clientVerTag = '';

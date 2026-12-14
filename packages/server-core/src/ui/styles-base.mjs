@@ -1924,6 +1924,10 @@ export const STYLES_BASE = `  :root {
   }
   .acct-check-ico.is-bad { color: var(--danger); }
   .acct-check-ico.is-pending { color: var(--muted-soft); }
+  .member-email-item.acct-state { font-weight: 500; word-break: normal; white-space: nowrap; }
+  .member-email-item.acct-state.is-good { color: var(--good); }
+  .member-email-item.acct-state.is-bad { color: var(--danger); }
+  .member-email-item.acct-state.is-pending { color: var(--muted); }
   .meta-sep { color: var(--muted-soft); user-select: none; }
   .meta-chunk { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
   .nw { white-space: nowrap; }
