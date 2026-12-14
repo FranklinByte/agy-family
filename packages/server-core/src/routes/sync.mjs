@@ -67,6 +67,7 @@ import {
   roundUsd,
 } from '../stats.mjs';
 import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
+import { hourCoveredByOverride, loadAccountOverrides, overrideActiveAt } from '../account-overrides.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 
 // What the member may still use of each weekly pool (reference dollars, plus the cost of one step), so the client
@@ -262,16 +263,24 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     const expectedEmailHash = member.expected_email_hash
       ? String(member.expected_email_hash).trim().toLowerCase()
       : null;
+    // An owner override ("this device is not on the family account since ...") wins over what the client reports.
+    const accountOverrides = expectedEmailHash ? await loadAccountOverrides(db, member.id, deviceId) : [];
     const accountStatus = !expectedEmailHash
       ? 'unbound'
-      : reportedEmailHash
-        ? reportedEmailHash === expectedEmailHash
-          ? 'verified'
-          : 'mismatch'
-        : reportedAccountStatus === 'mismatch'
-          ? 'mismatch'
-          : 'unknown';
-    const effectiveRawBuckets = accountStatus === 'mismatch' ? [] : buckets;
+      : overrideActiveAt(accountOverrides, now)
+        ? 'mismatch'
+        : reportedEmailHash
+          ? reportedEmailHash === expectedEmailHash
+            ? 'verified'
+            : 'mismatch'
+          : reportedAccountStatus === 'mismatch'
+            ? 'mismatch'
+            : 'unknown';
+    const effectiveRawBuckets = accountStatus === 'mismatch'
+      ? []
+      : accountOverrides.length
+        ? buckets.filter((b) => !hourCoveredByOverride(accountOverrides, b?.hourMs))
+        : buckets;
     // A recently bound member may still have a stale unbound client configuration,
     // or a client may send hosted buckets without verified bound-account status.
     const unverifiedHostedTotals = Boolean(

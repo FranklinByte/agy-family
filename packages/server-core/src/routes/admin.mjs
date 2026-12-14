@@ -680,6 +680,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         { sql: 'DELETE FROM usage_buckets WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_odometers WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_sync_coverage WHERE member_id = ?', params: [id] },
+        { sql: 'DELETE FROM account_overrides WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_version_state WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM member_devices WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_diagnostics WHERE member_id = ?', params: [id] },
