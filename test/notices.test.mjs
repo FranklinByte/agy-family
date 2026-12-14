@@ -53,18 +53,51 @@ test('notice input: title required, lengths capped, control characters dropped',
 });
 
 test('notice text is escaped; only http(s) addresses become links', () => {
-  assert.equal(noticeBodyHtml('<img src=x onerror=alert(1)> & "q"'), '&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot;');
+  assert.equal(noticeBodyHtml('<img src=x onerror=alert(1)> & "q"'), '<p>&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot;</p>');
   assert.equal(
     noticeBodyHtml('看这里：https://example.com/a?b=1&c=2。谢谢'),
-    '看这里：<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">https://example.com/a?b=1&amp;c=2</a>。谢谢',
+    '<p>看这里：<a href="https://example.com/a?b=1&amp;c=2" target="_blank" rel="noopener noreferrer">https://example.com/a?b=1&amp;c=2</a>。谢谢</p>',
   );
-  assert.equal(noticeBodyHtml('javascript:alert(1) data:text/html,x'), 'javascript:alert(1) data:text/html,x');
+  assert.equal(noticeBodyHtml('javascript:alert(1) data:text/html,x'), '<p>javascript:alert(1) data:text/html,x</p>');
   // A quote ends the address, so nothing can break out of the href attribute.
   const tricky = noticeBodyHtml('https://example.com/"onmouseover="alert(1)');
-  assert.ok(tricky.startsWith('<a href="https://example.com/" target="_blank"'));
+  assert.ok(tricky.startsWith('<p><a href="https://example.com/" target="_blank"'));
   assert.ok(!/<a[^>]*onmouseover/.test(tricky));
   assert.equal(noticeBodyHtml(''), '');
   assert.equal(noticeBodyHtml(null), '');
+});
+
+test('notices can be formatted: headings, bold, lists, quotes, code — and still cannot inject markup', () => {
+  const html = noticeBodyHtml([
+    '## 现在的情况',
+    '本周 **Claude** 只剩 40%。',
+    '第二行同一段',
+    '',
+    '- 第一项 https://example.com/x',
+    '· 第二项',
+    '1. 编号一',
+    '2、编号二',
+    '> 引用的一句',
+    '【提醒】Claude 很少，运行 `agy-family update`',
+    '【小标题】',
+    '---',
+    '12.5% 不是编号，12 月 14 日也不是',
+  ].join('\n'));
+  assert.equal(html, [
+    '<div class="nb-h nb-h2">现在的情况</div>',
+    '<p>本周 <strong>Claude</strong> 只剩 40%。<br>第二行同一段</p>',
+    '<ul><li>第一项 <a href="https://example.com/x" target="_blank" rel="noopener noreferrer">https://example.com/x</a></li><li>第二项</li></ul>',
+    '<ol><li>编号一</li><li>编号二</li></ol>',
+    '<blockquote>引用的一句</blockquote>',
+    '<p><strong>【提醒】</strong>Claude 很少，运行 <code>agy-family update</code></p>',
+    '<div class="nb-h nb-h2">【小标题】</div>',
+    '<hr>',
+    '<p>12.5% 不是编号，12 月 14 日也不是</p>',
+  ].join(''));
+  // Formatting marks around markup still only produce escaped text.
+  const evil = noticeBodyHtml('## <script>alert(1)</script>\n- **<img src=x onerror=1>**\n> `<b>`');
+  assert.ok(!/<script|<img|<b>/.test(evil));
+  assert.ok(evil.includes('&lt;script&gt;') && evil.includes('<strong>&lt;img src=x onerror=1&gt;</strong>') && evil.includes('<code>&lt;b&gt;</code>'));
 });
 
 test('notices API: only the admin writes, board viewers read, the board carries a summary', async () => {

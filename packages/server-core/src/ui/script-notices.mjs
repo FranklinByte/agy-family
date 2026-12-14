@@ -258,8 +258,10 @@ function renderNoticeList() {
   const sub = document.getElementById('noticeSub');
   const foot = document.getElementById('noticeFoot');
   if (!body || noticeWhoOpen) return;
-  // Must-read notices that still pop up come first.
-  const list = (noticeList || []).slice().sort((a, b) => Number(isNoticePending(b)) - Number(isNoticePending(a)));
+  // Must-read notices that still pop up come first. Expired ones are kept for the record but folded away below.
+  const all = noticeList || [];
+  const list = all.filter((n) => !n.expired).sort((a, b) => Number(isNoticePending(b)) - Number(isNoticePending(a)));
+  const expiredList = all.filter((n) => n.expired);
   const pendingCount = list.filter(isNoticePending).length;
   if (sub) {
     const who = noticeIdentity();
@@ -273,10 +275,7 @@ function renderNoticeList() {
         ' <button type="button" class="notice-quiet-btn" data-notice-who-change>' + esc(lang === 'zh' ? '不是我' : 'Not me') + '</button></span>'
       : '');
   }
-  if (!list.length) {
-    body.innerHTML = '<div class="notice-empty">' + esc(lang === 'zh' ? '暂无公告。车主发布后会显示在这里。' : 'No notices yet.') + '</div>';
-  } else {
-    body.innerHTML = '<div class="notice-list">' + list.map((n) => {
+  const renderItem = (n) => {
       const edited = Number(n.updatedAt) - Number(n.createdAt) > 60000;
       const needsAck = !n.expired && isNoticePending(n);
       return '<article class="notice-item' + (n.pinned ? ' is-pinned' : '') + (needsAck ? ' is-remind' : '') + (n.expired ? ' is-expired' : '') + '" data-notice-id="' + esc(n.id) + '">' +
@@ -296,7 +295,15 @@ function renderNoticeList() {
           '<button type="button" class="btn btn-primary notice-close-btn" data-notice-close>' + esc(lang === 'zh' ? '关闭' : 'Close') + '</button>' +
         '</div>' : '') +
       '</article>';
-    }).join('') + '</div>';
+  };
+  const expiredHtml = expiredList.length
+    ? '<details class="notice-expired-group"><summary>' + esc(lang === 'zh' ? '已过期的公告（' + expiredList.length + ' 条）' : 'Expired notices (' + expiredList.length + ')') + '</summary>' +
+      '<div class="notice-list">' + expiredList.map(renderItem).join('') + '</div></details>'
+    : '';
+  if (!list.length) {
+    body.innerHTML = '<div class="notice-empty">' + esc(lang === 'zh' ? '暂无公告。车主发布后会显示在这里。' : 'No notices yet.') + '</div>' + expiredHtml;
+  } else {
+    body.innerHTML = '<div class="notice-list">' + list.map(renderItem).join('') + '</div>' + expiredHtml;
   }
   if (foot) {
     foot.innerHTML = viewerIsAdmin()

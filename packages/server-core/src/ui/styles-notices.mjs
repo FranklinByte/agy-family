@@ -84,9 +84,25 @@ export const STYLES_NOTICES = `
     font-size: 13px;
     line-height: 1.65;
     color: var(--body);
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+  .notice-body p { margin: 0 0 8px; }
+  .notice-body .nb-h { font-weight: 700; color: var(--ink); margin: 12px 0 4px; line-height: 1.4; }
+  .notice-body .nb-h1 { font-size: 15px; }
+  .notice-body .nb-h2 { font-size: 13.5px; }
+  .notice-body .nb-h3 { font-size: 13px; color: var(--body); }
+  .notice-body > :first-child { margin-top: 0; }
+  .notice-body > :last-child { margin-bottom: 0; }
+  .notice-body ul, .notice-body ol { margin: 2px 0 8px; padding-left: 20px; }
+  .notice-body li { margin: 2px 0; }
+  .notice-body strong { color: var(--ink); font-weight: 700; }
+  .notice-body blockquote { margin: 4px 0 8px; padding: 4px 10px; border-left: 3px solid var(--primary); background: var(--primary-soft); border-radius: 0 6px 6px 0; }
+  .notice-body code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; background: var(--canvas-soft); border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
+  .notice-body hr { border: 0; border-top: 1px solid var(--hairline); margin: 10px 0; }
+  .notice-expired-group { margin-top: 12px; }
+  .notice-expired-group > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 4px 2px; list-style-position: inside; }
+  .notice-expired-group > summary:hover { color: var(--body); }
+  .notice-expired-group .notice-list { margin-top: 8px; }
   .notice-body a, .notice-admin-preview a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
   .notice-empty {
     padding: 34px 12px;

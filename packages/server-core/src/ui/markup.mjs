@@ -605,7 +605,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
             <input id="noticeTitleInput" maxlength="80" autocomplete="off" placeholder="如：本周额度重置时间调整" />
           </div>
           <div class="field">
-            <label for="noticeBodyInput"><span data-i18n="noticeBodyLbl">正文（选填 · 纯文本，网址会自动变成可点击的链接）</span><span class="notice-count mono" id="noticeBodyCount">0 / 4000</span></label>
+            <label for="noticeBodyInput"><span data-i18n="noticeBodyLbl">正文（选填 · 支持 ## 小标题、**加粗**、- 列表、1. 编号、> 引用，网址自动变成链接）</span><span class="notice-count mono" id="noticeBodyCount">0 / 4000</span></label>
             <textarea id="noticeBodyInput" maxlength="4000" rows="6"></textarea>
           </div>
           <div class="settings-group settings-group-list">
