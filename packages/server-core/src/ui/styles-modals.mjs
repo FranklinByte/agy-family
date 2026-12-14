@@ -77,6 +77,95 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
   .mini-bar.is-g { background: #4b8df8; }
   .mini-bar.is-c { background: #d97757; }
   .mini-bar.is-zero { background: var(--surface-strong); }
+  /* 核对明细: the figures behind the member panel, folded under one line. */
+  .audit-sect {
+    margin-top: 9px;
+    background: var(--surface-card);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+  }
+  .audit-sect > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px 12px;
+    flex-wrap: wrap;
+    padding: 8px 11px;
+    cursor: pointer;
+    list-style: none;
+    font-size: 11.5px;
+    color: var(--body);
+  }
+  .audit-sect > summary::-webkit-details-marker { display: none; }
+  .audit-sect > summary::before {
+    content: "▸";
+    font-size: 10px;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+  }
+  .audit-sect[open] > summary::before { transform: rotate(90deg); }
+  .audit-sect[open] > summary { border-bottom: 1px solid var(--hairline-soft); }
+  .audit-title { font-weight: 600; color: var(--ink); }
+  .audit-sum { color: var(--body); }
+  .audit-hint { margin-left: auto; color: var(--primary); font-size: 11px; }
+  .audit-grid {
+    display: grid;
+    /* Three across when there is room, fewer in a narrow table, never wider than the row. */
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 12px;
+    padding: 10px 11px 12px;
+  }
+  .audit-col { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .audit-h { font-size: 11px; font-weight: 600; color: var(--ink); display: flex; justify-content: space-between; gap: 6px; }
+  .audit-h-meta { font-weight: 400; color: var(--muted); }
+  .audit-formula {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 7px 9px;
+    background: var(--canvas-soft);
+    border: 1px solid var(--hairline-soft);
+    border-radius: var(--r-sm);
+  }
+  .audit-fam { display: inline-flex; align-items: center; font-weight: 600; font-size: 11.5px; color: var(--ink); }
+  .audit-formula-body { font-size: 11px; line-height: 1.55; color: var(--body); }
+  .audit-note { font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+  /* min-width: the board's tables are at least 640px wide; this small one fits its column. */
+  .audit-table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 10.5px; }
+  .audit-table th, .audit-table td {
+    position: static;
+    padding: 3px 4px;
+    text-align: right;
+    border-bottom: 1px solid var(--hairline-soft);
+    background: transparent;
+    white-space: nowrap;
+  }
+  .audit-table th { color: var(--muted); font-weight: 500; font-size: 10px; }
+  .audit-table th:first-child, .audit-table td:first-child { text-align: left; padding-left: 0; }
+  .audit-table th:last-child, .audit-table td:last-child { padding-right: 0; }
+  .audit-table th .fam-ico { margin-right: 0; vertical-align: -1px; }
+  .audit-table tr.is-empty td { color: var(--muted-soft); }
+  .audit-today { color: var(--primary); font-size: 9.5px; }
+  .audit-kv {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 3px 10px;
+    font-size: 10.5px;
+  }
+  .audit-kv span:nth-child(odd) { color: var(--muted); }
+  .audit-kv span:nth-child(even) { color: var(--ink); text-align: right; overflow-wrap: anywhere; }
+  .h24-plot {
+    display: grid;
+    grid-template-columns: repeat(24, minmax(0, 1fr));
+    gap: 2px;
+    height: 44px;
+    align-items: end;
+  }
+  .h24-col { height: 100%; display: flex; align-items: flex-end; cursor: default; }
+  .h24-bar { width: 100%; border-radius: 2px 2px 0 0; min-height: 2px; }
+  .h24-bar.is-zero { background: var(--surface-strong); }
+  .h24-col:hover .h24-bar { outline: 1.5px solid var(--primary-soft); }
+  .h24-axis { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); font-size: 9px; color: var(--muted); }
+  .h24-axis span { white-space: nowrap; overflow: visible; }
   .detail-pool-card.is-over {
     border-color: color-mix(in srgb, var(--danger) 28%, var(--hairline-soft));
   }

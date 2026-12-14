@@ -895,6 +895,107 @@ async function loadMemberDetail(memberId, opts) {
           shareWinItem(lang === 'zh' ? '本周期' : 'Cycle', q.cycle, caps.cycleUsedUsd) +
         '</div>';
 
+    // ---- 核对明细: the numbers behind the panel, for members who want to check them ----
+    let auditSectHtml = '';
+    if (subQ) {
+      const periodLbl = (lang === 'zh'
+        ? { today: '今天', yesterday: '昨天', week: '近 7 天', cycle: '本周期', days30: '近 30 天', custom: '所选时段' }
+        : { today: 'Today', yesterday: 'Yesterday', week: '7 days', cycle: 'This cycle', days30: '30 days', custom: 'Selected range' })[d.period] || (lang === 'zh' ? '当前时段' : 'This range');
+      const fmtDayTime = (ms) => {
+        const dt = new Date(Number(ms));
+        return String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0') + ' ' +
+          String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0');
+      };
+      const basisAmt = (basis, v) => (basis === 'usd' ? fmtUsd(v) : basis === 'tokens' ? fmtTok(v) + ' tokens' : v + (lang === 'zh' ? ' 轮' : ' steps'));
+      const formulaLine = (fam, poolObj) => {
+        if (!poolObj || !poolObj.available) return '';
+        const a = poolObj.audit || null;
+        const used = Number(poolObj.memberPoolPct) || 0;
+        let body = '';
+        if (!a) {
+          body = lang === 'zh' ? '暂无数据' : 'No data';
+        } else if (poolObj.status === 'pending') {
+          body = lang === 'zh' ? '主号已有消耗，但还没有成员上报对应用量，等同步后再分摊' : 'Waiting for reported usage before splitting';
+        } else if (!(a.familyAmount > 0) && !(a.afterPct > 0)) {
+          body = lang === 'zh' ? '本周全组还没有这类用量，你是 0%' : 'No usage in this pool this week: 0%';
+        } else {
+          const parts = [];
+          if (a.familyAmount > 0) {
+            parts.push(lang === 'zh'
+              ? '主号本周已用 ' + a.poolConsumedPct + '%' + (a.readingAt ? '（' + fmtDayTime(a.readingAt) + ' 读数）' : '') +
+                ' × 你占全组用量 ' + a.sharePct + '%（' + basisAmt(a.basis, a.memberAmount) + ' ÷ ' + basisAmt(a.basis, a.familyAmount) + '）'
+              : 'Pool used ' + a.poolConsumedPct + '%' + (a.readingAt ? ' (read ' + fmtDayTime(a.readingAt) + ')' : '') +
+                ' × your share ' + a.sharePct + '% (' + basisAmt(a.basis, a.memberAmount) + ' / ' + basisAmt(a.basis, a.familyAmount) + ')');
+          }
+          if (a.afterPct > 0) {
+            parts.push(lang === 'zh'
+              ? '读数之后又用了 ' + fmtUsd(a.afterUsd) + '，按每 $1 ≈ ' + poolObj.ratePctPerUsd + '% 折算 ' + a.afterPct + '%'
+              : 'after the reading ' + fmtUsd(a.afterUsd) + ' at ' + poolObj.ratePctPerUsd + '%/$ = ' + a.afterPct + '%');
+          }
+          body = parts.join(lang === 'zh' ? '，加上 ' : ', plus ') + (lang === 'zh' ? '，合计 ≈ ' : ', total ≈ ') + used + '%';
+        }
+        return '<div class="audit-formula"><span class="audit-fam">' + famLabelHtml(fam) + '</span><span class="audit-formula-body">' + esc(body) + '</span></div>';
+      };
+      const dayRowsHtml = d7List.map((x, idx) => {
+        const p = dayPools[idx];
+        const st = Number(x.steps) || 0;
+        const empty = !(st > 0 || (Number(x.usd) || 0) > 0);
+        return '<tr' + (empty ? ' class="is-empty"' : '') + '>' +
+          '<td>' + esc(x.label) + (idx === todayIdx ? ' <span class="audit-today">' + esc(lang === 'zh' ? '今' : 'today') + '</span>' : '') + '</td>' +
+          '<td>' + st + '</td><td>' + esc(fmtTok(Number(x.tokens) || 0)) + '</td><td>' + esc(fmtUsd(x.usd)) + '</td>' +
+          '<td>' + esc(fmtDayPct(p.g)) + '</td><td>' + esc(fmtDayPct(p.c)) + '</td></tr>';
+      }).join('');
+      const hourly = Array.isArray(d.hourly) ? d.hourly : [];
+      const maxHourTok = Math.max(1, ...hourly.map((h) => Number(h.tokens) || 0));
+      const activeHours = hourly.filter((h) => (Number(h.steps) || 0) > 0 || (Number(h.tokens) || 0) > 0).length;
+      const hourBars = hourly.map((h) => {
+        const tk = Number(h.tokens) || 0;
+        const dt = new Date(Number(h.hourMs));
+        const hh = dt.getHours();
+        const tip = String(hh).padStart(2, '0') + ':00–' + String((hh + 1) % 24).padStart(2, '0') + ':00 · ' +
+          (Number(h.steps) || 0) + (lang === 'zh' ? ' 轮 · ' : ' steps · ') + fmtTok(tk) + ' tokens · ' + fmtUsd(h.usd);
+        return '<div class="h24-col" title="' + esc(tip) + '"><div class="h24-bar' + (tk > 0 ? '' : ' is-zero') + '" style="height:' +
+          (tk > 0 ? Math.max(8, Math.round((tk / maxHourTok) * 100)) + '%' : '2px') + ';' + (tk > 0 ? 'background:' + esc(mColor) : '') + '"></div></div>';
+      }).join('');
+      const hourAxis = hourly.map((h, i) => '<span>' + (i % 6 === 0 ? String(new Date(Number(h.hourMs)).getHours()).padStart(2, '0') + ':00' : '') + '</span>').join('');
+      const thinkTxt = (tb.thinkingTokens || 0) > 0 ? (lang === 'zh' ? '（含思考 ' + fmtTok(tb.thinkingTokens) + '）' : ' (incl. thinking ' + fmtTok(tb.thinkingTokens) + ')') : '';
+      const auditSummary = periodLbl + ' ' + (d.periodSteps || 0) + (lang === 'zh' ? ' 轮 · ' : ' steps · ') + fmtTok(d.periodTokens || 0) + ' tokens · ' + (lang === 'zh' ? '参考 ' : 'ref ') + fmtUsd(d.periodUsd || 0);
+      let auditOpen = false;
+      try { auditOpen = localStorage.getItem('agf_audit_open') === '1'; } catch {}
+      auditSectHtml =
+        '<details class="audit-sect"' + (auditOpen ? ' open' : '') + '>' +
+          '<summary><span class="audit-title">' + esc(lang === 'zh' ? '核对明细' : 'Check the numbers') + '</span>' +
+            '<span class="audit-sum mono">' + esc(auditSummary) + '</span>' +
+            '<span class="audit-hint">' + esc(lang === 'zh' ? '按天 · 按小时 · 额度怎么算的' : 'by day · by hour · how the % is worked out') + '</span></summary>' +
+          '<div class="audit-grid">' +
+            '<div class="audit-col">' +
+              '<div class="audit-h">' + esc(lang === 'zh' ? '额度怎么算的（本周）' : 'How the share is worked out (this week)') + '</div>' +
+              formulaLine('Gemini', subQ.gemini) + formulaLine('Claude', subQ.thirdParty) +
+              '<div class="audit-note">' + esc(lang === 'zh'
+                ? '主号的已用比例来自 Google 给主号的真实读数；全组每人的用量由各自客户端上报。参考费用按各模型公开单价从 token 数算出，只用来按比例分摊，不是实际扣费。'
+                : 'The pool figure is Google’s own reading for the owner account; usage is what each member’s client reported. Reference cost is computed from tokens at public model prices and only splits the pool; nobody is charged.') + '</div>' +
+            '</div>' +
+            '<div class="audit-col">' +
+              '<div class="audit-h">' + esc(lang === 'zh' ? '按天明细（近 7 天）' : 'By day (last 7 days)') + '</div>' +
+              '<table class="audit-table mono"><thead><tr><th>' + esc(lang === 'zh' ? '日期' : 'Day') + '</th><th>' + esc(lang === 'zh' ? '轮次' : 'Steps') + '</th><th>Tokens</th><th>' + esc(lang === 'zh' ? '参考费用' : 'Ref. cost') + '</th><th>' + FAM_ICON_SVG.gemini + '</th><th>' + FAM_ICON_SVG.claude + '</th></tr></thead>' +
+              '<tbody>' + dayRowsHtml + '</tbody></table>' +
+            '</div>' +
+            '<div class="audit-col">' +
+              '<div class="audit-h">' + esc(periodLbl + (lang === 'zh' ? ' Token 构成' : ' token mix')) + '</div>' +
+              '<div class="audit-kv mono">' +
+                '<span>' + esc(lang === 'zh' ? '新输入' : 'Input') + '</span><span>' + esc(fmtTok(tb.inputTokens || 0) + ' · ' + fmtUsd(tb.inputUsd || 0)) + '</span>' +
+                '<span>' + esc(lang === 'zh' ? '输出' : 'Output') + '</span><span>' + esc(fmtTok(tb.outputTokens || 0) + thinkTxt + ' · ' + fmtUsd(tb.outputUsd || 0)) + '</span>' +
+                '<span>' + esc(lang === 'zh' ? '缓存读取' : 'Cache read') + '</span><span>' + esc(fmtTok(tb.cacheReadTokens || 0) + ' · ' + fmtUsd(tb.cacheReadUsd || 0)) + '</span>' +
+                '<span>' + esc(lang === 'zh' ? '合计' : 'Total') + '</span><span>' + esc(fmtTok(d.periodTokens || 0) + ' · ' + (d.periodSteps || 0) + (lang === 'zh' ? ' 轮 · ' : ' steps · ') + fmtUsd(d.periodUsd || 0)) + '</span>' +
+              '</div>' +
+              '<div class="audit-h">' + esc(lang === 'zh' ? '最近 24 小时（每小时，鼠标移上去看明细）' : 'Last 24 hours (hover a bar)') + '<span class="audit-h-meta">' + esc(lang === 'zh' ? activeHours + ' 个小时有用量' : activeHours + ' active hours') + '</span></div>' +
+              '<div class="h24-plot">' + hourBars + '</div>' +
+              '<div class="h24-axis mono">' + hourAxis + '</div>' +
+            '</div>' +
+          '</div>' +
+        '</details>';
+    }
+
     box.innerHTML =
       '<div class="detail-grid' + (silent ? '' : ' agf-reveal') + '">' +
         '<div class="detail-col">' +
@@ -921,7 +1022,13 @@ async function loadMemberDetail(memberId, opts) {
             card3Bottom +
           '</div>' +
         '</div>' +
-      '</div>';
+      '</div>' + auditSectHtml;
+    const auditEl = box.querySelector('details.audit-sect');
+    if (auditEl) {
+      auditEl.addEventListener('toggle', () => {
+        try { localStorage.setItem('agf_audit_open', auditEl.open ? '1' : '0'); } catch {}
+      });
+    }
 
     const d7ChartEl = box.querySelector('.d7-chart');
     const d7ReadoutEl = box.querySelector('.d7-readout');
