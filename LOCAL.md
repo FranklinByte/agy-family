@@ -163,6 +163,18 @@ else's usage is missing; (2) after the first install, fixing things must not req
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.
 - **Owner immunity**: the owner (role `manager`) is never judged against a share (`isQuotaImmune`), and is
   always listed last on the board (member table in every sort, share legend, the notices' name picker).
+- **Side Question copies** (1.0.14, `dedupeNativeCopies` in `packages/core/src/scanner.mjs`): opening a Side
+  Question (侧边提问) makes Antigravity copy the whole parent conversation database into a new one and add its own
+  turn, so a client counting every desktop/CLI database in full billed the parent's history again for every Side
+  Question (reproduced 2026-12-16: 214 of 215 steps byte-identical). Steps (metadata digest + repeat ordinal) are now
+  billed once, by the oldest file (birth time) that holds them. The self-check reports how many were left out (`dup`).
+- **Counting revisions** (`COUNTING_REV` in `packages/core/src/sync.mjs`, `packages/server-core/src/counting.mjs`):
+  stored buckets only grow, so a client that fixes its own counting cannot bring inflated totals down by itself. A
+  client that synced under the old counting sends one full upload with `recount: true`; for that sync the board
+  takes the reported totals as they are (no rollback/odometer alarm), only for the released build (code fingerprint)
+  and once per device, records the reduction in `device_counting` and an info event `counting.recount`, and
+  answers `countingRev`; the client then stores `counting-rev.json` and goes back to deltas. Fresh installs are
+  marked done after their first sync. Bump both revisions together the next time counting changes.
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.
 
@@ -199,14 +211,8 @@ Client changes that are agreed but wait for the next release (releases are rare 
 batched here instead of shipped one by one). Work through this list before bumping the version, and empty it
 in the release commit.
 
-- **Never be the first launch of the `agy` CLI** (agreed 2026-12-15). `probeLiveQuotaViaAgyCli` in
-  `packages/core/src/quota.mjs` (the fallback when the Cloud Code quota fetch fails) starts the official CLI for a
-  few seconds. If the member installed the CLI but never opened it, that probe is its first launch, and the
-  CLI's first-run migrations write to the config the desktop app shares: `~/.gemini/config/config.json`
-  (log line `Seeded plugin enablement for 1 plugin(s) into config.json`). That can switch off the member's
-  desktop plugins (such as agy-capsule). Fix: in `shouldAutoProbeQuota`, skip with reason `cli-never-run`
-  unless `~/.gemini/antigravity-cli/installation_id` already exists (the CLI creates it on its first run).
-  Add a test for both cases.
+(Nothing queued. 1.0.14 shipped the last item: the quota probe skips with `cli-never-run` unless the member has
+opened the `agy` CLI before, since the CLI's first-run migrations rewrite the plugin list the Desktop App shares.)
 
 ## Releasing a client build
 

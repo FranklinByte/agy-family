@@ -5,7 +5,7 @@
 // Upstream agy-family is at 0.x, so "1.0.0 and up" is how the board tells a family build from an upstream one.
 // The first family builds were labelled `0.7.4-local.N`; that form is still understood everywhere (it sorts
 // below every 1.x version) so a machine that still has one upgrades cleanly.
-export const FAMILY_VERSION = '1.0.13';
+export const FAMILY_VERSION = '1.0.14';
 
 const PLAIN_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 const LEGACY_RE = /^v?(\d+\.\d+\.\d+)-local\.(\d{1,6})$/i;

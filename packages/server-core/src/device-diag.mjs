@@ -162,6 +162,8 @@ export function sanitizeDeviceDiag(raw) {
   };
   const guard = sanitizeGuardSummary(raw.guard);
   if (guard) out.guard = guard;
+  // Steps the client found again in copied conversations (Side Questions) and billed once (1.0.14 on).
+  if (Number.isSafeInteger(raw.dup) && raw.dup > 0 && raw.dup < 1e8) out.dup = raw.dup;
   // Code integrity (1.0.13 on): installed code fingerprint, launcher check, where the hooks point. `codeOk` is set by
   // the board itself when it compares the fingerprint with the release's.
   if (/^[a-f0-9]{16}$/.test(String(raw.code || ''))) out.code = String(raw.code);

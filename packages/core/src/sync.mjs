@@ -59,6 +59,29 @@ export function getOrCreateSharedDeviceId({ home = homedir(), fallbackId = '', p
   return nextId;
 }
 
+// How the client counts usage. 1: a step copied into another conversation (Side Question) is billed once.
+// A client that moves to a new revision uploads all its buckets once with `recount: true`; the board then takes
+// those totals as they are (instead of keeping the higher stored ones) and says so with `countingRev` in its reply.
+export const COUNTING_REV = 1;
+
+export function countingRevPath(home = homedir()) {
+  return join(home, '.config', 'agy-family', 'counting-rev.json');
+}
+
+export function readCountingRev(home = homedir()) {
+  try {
+    return Number(JSON.parse(readFileSync(countingRevPath(home), 'utf8').replace(/^\uFEFF/, '')).rev) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function writeCountingRev(home = homedir(), rev = COUNTING_REV, now = Date.now()) {
+  const file = countingRevPath(home);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ rev, at: now }) + '\n', { mode: 0o600 });
+}
+
 export function bucketKey(bucket) {
   return `${bucket.hourMs}|${bucket.source}|${bucket.model}`;
 }
@@ -202,7 +225,11 @@ export async function buildSyncPayload({
     now,
   });
 
-  const useDelta = !fullSync && syncedHashes && typeof syncedHashes === 'object';
+  // First sync under a new counting revision by a client that synced under the old one: send every bucket so the
+  // board can replace what it stored. A fresh install already counts the new way and has nothing to correct.
+  const recount = sourceFilter === 'all' && readCountingRev(home) < COUNTING_REV &&
+    Boolean(syncedHashes && typeof syncedHashes === 'object' && Object.keys(syncedHashes).length);
+  const useDelta = !fullSync && !recount && syncedHashes && typeof syncedHashes === 'object';
   const diff = diffSyncBuckets(attr.buckets, useDelta ? syncedHashes : null, { fullSync: !useDelta });
   const nextSyncedHashes =
     attr.hasMismatchSource && syncedHashes && typeof syncedHashes === 'object'
@@ -249,6 +276,7 @@ export async function buildSyncPayload({
         surfaces: detected.surfaces || [],
         desktopHub: detected.desktopHub || '',
         quotaWithheld: Boolean(localQuota && !subscriptionQuota),
+        duplicateSteps: Number(scan.duplicateSteps) || 0,
       }) || null;
     } catch {
       clientDiag = null;
@@ -281,6 +309,8 @@ export async function buildSyncPayload({
   const payload = {
     schemaVersion: 1,
     syncMode: useDelta ? 'delta' : 'full',
+    countingRev: COUNTING_REV,
+    ...(recount ? { recount: true } : {}),
     deviceId: effectiveDeviceId,
     client: {
       kind: clientKind === 'extension' ? 'extension' : 'cli',

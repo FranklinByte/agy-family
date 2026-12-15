@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
+  writeCountingRev,
   aggregateHourlyBuckets,
   agyCliSettingsPath,
   ANTIGRAVITY_OAUTH_CLIENT_SECRET,
@@ -241,6 +242,7 @@ test('delta sync skips unchanged buckets and transmits only modified buckets unt
   const fakeHome = join(tmpdir(), `agy-family-delta-${Date.now()}`);
   const desktopDir = join(fakeHome, '.gemini', 'antigravity', 'conversations');
   mkdirSync(desktopDir, { recursive: true });
+  writeCountingRev(fakeHome); // Already on the current counting: no one-time recount.
   const now = Date.UTC(2026, 10, 29, 10, 30, 0);
   const dbPath = join(desktopDir, 'delta-conv.db');
   const db = new DatabaseSync(dbPath);
@@ -370,6 +372,7 @@ test('SHA-256 email binding: detects local CLI/IDE account hash and excludes mid
   assert.equal(uri.includes('alice'), false);
 
   const fakeHome = join(tmpdir(), `agy-family-acct-${Date.now()}`);
+  writeCountingRev(fakeHome); // Already on the current counting: no one-time recount.
   const cliConvDir = join(fakeHome, '.gemini', 'antigravity-cli', 'conversations');
   const geminiDir = join(fakeHome, '.gemini');
   mkdirSync(cliConvDir, { recursive: true });
@@ -669,7 +672,8 @@ test('zero-token background quota probe respects SHA-256 account isolation, fres
   const { chmodSync } = await import('node:fs');
   const fakeHome = join(tmpdir(), `agy-family-probe-${Date.now()}`);
   const binDir = join(fakeHome, '.local', 'bin');
-  mkdirSync(join(fakeHome, '.gemini'), { recursive: true });
+  mkdirSync(join(fakeHome, '.gemini', 'antigravity-cli'), { recursive: true });
+  writeFileSync(join(fakeHome, '.gemini', 'antigravity-cli', 'installation_id'), 'test'); // The CLI was opened before.
   mkdirSync(binDir, { recursive: true });
   const fakeAgy = join(binDir, 'agy');
   const fakePy3 = join(binDir, 'python3');
@@ -775,6 +779,8 @@ test('zero-token background quota probe respects SHA-256 account isolation, fres
     // 6. Windows 10/11 ConPTY probe: resolves agy.exe + powershell.exe, allows probing with Credential Manager
     //    (even without plaintext token file), still blocks mismatched Desktop app_storage accounts!
     const winHome = join(tmpdir(), `agy-family-winprobe-${Date.now()}`);
+    mkdirSync(join(winHome, '.gemini', 'antigravity-cli'), { recursive: true });
+    writeFileSync(join(winHome, '.gemini', 'antigravity-cli', 'installation_id'), 'test');
     try {
       const winBinDir = join(winHome, '.local', 'bin');
       const winPsDir = join(winHome, 'Windows', 'System32', 'WindowsPowerShell', 'v1.0');
@@ -1327,6 +1333,7 @@ test('a rolling 31-day scan keeps the oldest bucket complete until the whole hou
   const temporary = join(tmpdir(), `agf-hour-boundary-${Date.now()}`);
   const root = join(temporary, '.gemini', 'antigravity-cli', 'conversations');
   mkdirSync(root, { recursive: true });
+  writeCountingRev(temporary); // Already on the current counting: no one-time recount.
   const db = new DatabaseSync(join(root, 'usage.db'));
   try {
     db.exec('CREATE TABLE steps (step_type INTEGER, status INTEGER, metadata BLOB)');

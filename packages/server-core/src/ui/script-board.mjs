@@ -249,6 +249,14 @@ function describeIntegrityEvent(ev) {
       fallbackZh: '该设备关闭、删除了家庭组的反重力钩子，或把它指向了其他程序：额度拦截失效。',
       fallbackEn: 'The family hook was switched off, removed or pointed elsewhere on this device.',
     },
+    'counting.recount': {
+      tagZh: '重算去重',
+      tagEn: 'Recounted',
+      titleZh: '升级后去掉了重复计费',
+      titleEn: 'Duplicate billing removed after the upgrade',
+      fallbackZh: '侧边提问会把原对话整段复制进新对话，旧版客户端把复制的部分又算了一遍；升级后已按“同一步只算一次”重算。',
+      fallbackEn: 'Side Questions copy the parent conversation; older clients billed the copy again. Recounted once after the upgrade.',
+    },
     'version.downgrade': {
       tagZh: '版本回退',
       tagEn: 'Version downgrade',

@@ -105,6 +105,8 @@ export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled =
     },
     // Model calls the share guard stopped in the last 7 days, and the latest one.
     ...(guard ? { guard } : {}),
+    // Steps found again in copied conversations (Side Questions) and billed once.
+    ...(Number(account?.duplicateSteps) > 0 ? { dup: Math.floor(Number(account.duplicateSteps)) } : {}),
     ...collectCodeIntegrity(home),
     ...(errs.length ? { errs } : {}),
   };

@@ -4,8 +4,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  bucketFingerprint, bucketKey, decodeInviteInput, fetchMemberIdentity, getOrCreateSharedDeviceId,
-  hasLocalHostedConversationDbs, normalizeSha256Hex, pushSyncPayload, sameBoardUrl,
+  bucketFingerprint, bucketKey, COUNTING_REV, decodeInviteInput, fetchMemberIdentity, getOrCreateSharedDeviceId,
+  hasLocalHostedConversationDbs, normalizeSha256Hex, pushSyncPayload, readCountingRev, sameBoardUrl, writeCountingRev,
 } from '../../core/src/index.mjs';
 
 import { captureUnconfirmed, pruneReplayRecords, reconcileReplayTotals } from './replay-totals.mjs';
@@ -186,13 +186,19 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
   const pendingPath = join(dir, 'pending-buckets.json');
   const binding = normalizeSha256Hex(cfg.expectedEmailHash);
   const scope = JSON.stringify([pendingScope(cfg), cfg.memberId || '', payload.deviceId, binding]);
+  if (payload.recount) {
+    // A recount sends what the corrected scan counts. Totals queued or journaled under the old counting would be
+    // merged back in at their higher value, so they are dropped: the full scan carries everything still on disk.
+    rmSync(pendingPath, { force: true });
+    rmSync(join(dir, 'replay-totals.json'), { force: true });
+  }
   const saved = readJsonSafe(pendingPath);
   const payloadPath = join(dir, 'last-payload.json');
   const archivePath = join(dir, 'expired-buckets.json');
   const archive = readJsonSafe(archivePath);
   const expired = new Map((archive?.scope === scope ? archive.buckets : []).map(b => [bucketKey(b), b]));
   const pending = new Map();
-  if (!saved) {
+  if (!saved && !payload.recount) {
     // Upgrade from a CLI that retained its last payload and individual ACK hashes.
     const last = readJsonSafe(join(dir, 'last-result.json'));
     if (last?.blockedByMinVersion && cfg.memberId && (!last.member?.id || last.member.id === cfg.memberId)) {
@@ -280,6 +286,13 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
       assertCurrent?.();
       if (captureUnconfirmed(bases, pending, scan, attributedHashes, canReplay)) saveBasis();
     }
+  }
+  // Done with the old counting: the board settled the recount (or predates it), or this client never synced under it.
+  const countingDone = payload.recount
+    ? result && (result.countingRev === undefined || Number(result.countingRev) >= COUNTING_REV)
+    : Number(payload.countingRev) >= COUNTING_REV && result?.ok !== false && !result?.pausedByAccountMismatch;
+  if (countingDone && readCountingRev(home) < COUNTING_REV) {
+    try { writeCountingRev(home); } catch {}
   }
   return {
     ...result,

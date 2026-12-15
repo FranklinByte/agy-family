@@ -230,6 +230,45 @@ function reconcileOrcaSteps(files, previous, roots) {
   }
 }
 
+// A native conversation can start as a byte-for-byte copy of another: a Side Question (侧边提问) copies its parent's
+// whole database and adds its own turn. Bill each step once. A step is its metadata digest plus its repeat ordinal in
+// the file (identical metadata twice in one conversation stays two steps). The oldest file holding a step keeps it,
+// so the parent keeps its history, a copy keeps only what it added, and a later copy never takes steps from an
+// earlier one. Returns how many steps (and tokens) were left out as copies.
+function dedupeNativeCopies(files) {
+  const native = files.filter((f) => (f.source === 'desktop' || f.source === 'cli') && f.record.fingerprints?.length);
+  const skipped = { steps: 0, tokens: 0 };
+  if (native.length < 2) return skipped;
+  const birth = (f) => (Number.isFinite(f.born) && f.born > 0 ? f.born : Infinity);
+  native.sort((a, b) => birth(a) - birth(b) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  const billed = new Set();
+  for (const file of native) {
+    const { record } = file;
+    if (record.fingerprints.length !== record.entries.length) continue; // Not aligned: count as is.
+    const repeats = new Map();
+    const counted = [];
+    let copies = 0;
+    record.entries.forEach((entry, index) => {
+      const digest = record.fingerprints[index];
+      const ordinal = repeats.get(digest) || 0;
+      repeats.set(digest, ordinal + 1);
+      const key = digest + ':' + ordinal;
+      if (billed.has(key)) {
+        copies += 1;
+        skipped.tokens += (entry.input || 0) + (entry.output || 0) + (entry.cacheRead || 0);
+        return;
+      }
+      billed.add(key);
+      counted.push({ entry, session: record.session, fingerprint: digest });
+    });
+    if (copies) {
+      file.counted = counted;
+      skipped.steps += copies;
+    }
+  }
+  return skipped;
+}
+
 function inferHostedSourceFromRealPath(realDir) {
   const norm = String(realDir || '').replace(/\\/g, '/').toLowerCase();
   if (/\/agy-sessions\/[a-f0-9]{32}\/conversations(?:\/[^/]+)?$/i.test(norm)) return 'orca';
@@ -466,7 +505,7 @@ export async function scanLocalUsage({
         nextCache[fullPath] = record;
         cachedDbs += 1;
         record.session = sessionKey(source, file, rootId);
-        filesRead.push({ source, file, rootId, record });
+        filesRead.push({ source, file, rootId, record, born: stat.birthtimeMs });
         continue;
       }
 
@@ -494,7 +533,7 @@ export async function scanLocalUsage({
           const record = { ...cached, entries: [...cached.entries] };
           nextCache[fullPath] = record;
           record.session = sessionKey(source, file, rootId);
-          filesRead.push({ source, file, rootId, record });
+          filesRead.push({ source, file, rootId, record, born: stat.birthtimeMs });
           continue;
         }
       }
@@ -504,11 +543,12 @@ export async function scanLocalUsage({
         ...(cached?.watermark ? { watermark: cached.watermark } : {}) };
       if (readOk) nextCache[fullPath] = record;
       record.session = sessionKey(source, file, rootId);
-      filesRead.push({ source, file, rootId, record });
+      filesRead.push({ source, file, rootId, record, born: stat.birthtimeMs });
     }
   }
 
   reconcileOrcaSteps(filesRead, prevCache, targetRoots);
+  const copiedSteps = dedupeNativeCopies(filesRead);
   // Replay can revisit precisely the steps counted for billing, including Orca copy deduplication.
   // Digests are already in the scanner cache; no additional per-step index is persisted here.
   function visitCountedSteps(visit) {
@@ -545,6 +585,9 @@ export async function scanLocalUsage({
     entries,
     scannedDbs,
     cachedDbs,
+    // Steps found again in a copied conversation (Side Question) and billed only once.
+    duplicateSteps: copiedSteps.steps,
+    duplicateTokens: copiedSteps.tokens,
     visitCountedSteps,
     odometer: {
       dbFiles: totalDbFiles,

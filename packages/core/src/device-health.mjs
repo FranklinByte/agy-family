@@ -124,6 +124,10 @@ export function assessClientDevice(device, opts) {
         diag.guard.n + ' call(s) stopped in 7 days (latest: ' + [when, whereText[1], poolText, whyText[1]].filter(Boolean).join(', ') + ')',
       );
     }
+    // Side Questions copy their parent conversation; these steps were found again and billed once (1.0.14 on).
+    if (Number(diag.dup) > 0) {
+      add('note', '侧边提问复制的重复记录 ' + diag.dup + ' 步，已只算一次', diag.dup + ' step(s) copied by Side Questions, billed once');
+    }
     const stageNames = {
       'hook-pre': ['模型调用前的检查', 'pre-call check'], 'hook-stop': ['对话结束时', 'turn end'], statusline: ['状态栏', 'status line'],
       sync: ['后台同步', 'sync'], update: ['自动更新', 'auto-update'], launcher: ['启动', 'launcher'], notice: ['公告', 'notices'],

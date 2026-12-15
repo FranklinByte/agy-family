@@ -809,6 +809,12 @@ export function shouldAutoProbeQuota({
   if (!agyBin) {
     return { shouldProbe: false, reason: 'agy-not-found', emailHash: localHint?.emailHash || '' };
   }
+  // Never be the CLI's first launch: its first-run migrations write the plugin list the Desktop App shares
+  // (~/.gemini/config/config.json) and can switch off the member's desktop plugins. The CLI creates
+  // installation_id on that first run, so its presence means the member has opened it before.
+  if (!existsSync(join(home, '.gemini', 'antigravity-cli', 'installation_id'))) {
+    return { shouldProbe: false, reason: 'cli-never-run', emailHash: localHint?.emailHash || '' };
+  }
 
   let python3Bin = null;
   let powershellBin = null;

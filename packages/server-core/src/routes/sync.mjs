@@ -69,6 +69,7 @@ import {
 import { acceptedCoverage, recordPoolChanges } from '../usage-coverage.mjs';
 import { memberJoinHourMs, UPSERT_PREJOIN_BUCKET_SQL } from '../prejoin-usage.mjs';
 import { checkClientIntegrity, recordClientIntegrity } from '../client-integrity.mjs';
+import { countingWrites, decideRecount, loadDeviceCounting, recountSummary, REPLACE_BUCKET_SQL, REPLACE_PREJOIN_BUCKET_SQL, RESET_ODOMETER_SQL, SERVER_COUNTING_REV } from '../counting.mjs';
 import { endDeviceOverrides, hourCoveredByOverride, loadAccountOverrides, overrideActiveAt, reportsLiveAccount } from '../account-overrides.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 
@@ -480,10 +481,21 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       });
     }
 
+    // Family branch: keep the device's latest self-check for the admin view (sent only when it changed).
+    const deviceDiag = sanitizeDeviceDiag(body.client?.diag);
+    // Is it the released code, with the hooks in place? Whatever does not match is kept as evidence (after the writes).
+    const integrityFindings = deviceDiag ? await checkClientIntegrity(db, deviceDiag) : [];
+    // A client that changed how it counts (1.0.14: copied Side Question steps billed once) may replace its stored
+    // totals once. See counting.mjs.
+    const recountDecision = await decideRecount(db, { body, member, deviceId, deviceDiag, accountStatus, clientVersion: incomingClientVer });
+    const recountMode = recountDecision.recount;
+    let recountReducedUsd = 0;
+    let recountReducedSteps = 0;
+
     const writeStmts = [];
     for (const pb of prejoinBuckets) {
       writeStmts.push({
-        sql: UPSERT_PREJOIN_BUCKET_SQL,
+        sql: recountMode ? REPLACE_PREJOIN_BUCKET_SQL : UPSERT_PREJOIN_BUCKET_SQL,
         params: [member.id, deviceId, pb.normalizedHour, pb.source, pb.model, pb.inputTokens, pb.outputTokens, pb.cacheReadTokens, pb.thinkingTokens, pb.steps, pb.estUsd, now],
       });
     }
@@ -550,7 +562,11 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
               useLocalSources: false,
               fallback: true,
             });
-            rollbackFindings.push({
+            if (recountMode) {
+              // Expected under a recount: this is what the corrected counting takes off.
+              recountReducedUsd += Math.max(0, Number(ex.est_usd || 0) - nb.estUsd);
+              recountReducedSteps += Math.max(0, Number(ex.steps || 0) - nb.steps);
+            } else rollbackFindings.push({
               index: nb.index,
               hourMs: nb.normalizedHour,
               model: nb.model,
@@ -563,7 +579,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         }
 
         writeStmts.push({
-          sql: UPSERT_BUCKET_SQL,
+          sql: recountMode ? REPLACE_BUCKET_SQL : UPSERT_BUCKET_SQL,
           params: [
             member.id,
             deviceId,
@@ -610,7 +626,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       const prevLastDb = Number(prevOdo?.last_db_files ?? maxDb);
       const prevLastSteps = Number(prevOdo?.last_all_time_steps ?? maxSteps);
 
-      if (prevOdo) {
+      if (prevOdo && !recountMode) {
         const dbDrop = maxDb - dbFiles;
         const stepDrop = maxSteps - allTimeSteps;
         const freshDbDrop = prevLastDb - dbFiles;
@@ -643,7 +659,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       }
 
       const sessEval = evaluateSessionWatermarks({
-        prevJson: prevOdo?.session_watermarks_json || null,
+        prevJson: recountMode ? null : (prevOdo?.session_watermarks_json || null),
         incomingSessions: body.sessionWatermarks,
         now,
       });
@@ -673,7 +689,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       }
 
       writeStmts.push({
-        sql: UPSERT_ODOMETER_SQL,
+        sql: recountMode ? RESET_ODOMETER_SQL : UPSERT_ODOMETER_SQL,
         params: [
           member.id,
           deviceId,
@@ -873,10 +889,6 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       sql: 'UPDATE members SET last_seen_at = ?, last_client_kind = ?, last_client_version = ?, last_email_hash = COALESCE(?, last_email_hash), last_account_status = ? WHERE id = ?',
       params: [now, clientKind, clientVersion, reportedEmailHash, accountStatus, member.id],
     });
-    // Family branch: keep the device's latest self-check for the admin view (sent only when it changed).
-    const deviceDiag = sanitizeDeviceDiag(body.client?.diag);
-    // Is it the released code, with the hooks in place? Whatever does not match is kept as evidence (after the writes).
-    const integrityFindings = deviceDiag ? await checkClientIntegrity(db, deviceDiag) : [];
     if (deviceDiag) {
       writeStmts.push({ sql: UPSERT_DEVICE_DIAG_SQL, params: [member.id, deviceId, JSON.stringify(deviceDiag), now] });
     }
@@ -921,6 +933,15 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
               ON CONFLICT(member_id, device_id) DO UPDATE SET through_at=MAX(through_at, excluded.through_at)`,
         params: [member.id, deviceId, usageThroughAt],
       });
+    }
+    const lastBatchOfSync = body.incompleteSync === undefined ? usageThroughAt !== null : body.incompleteSync === false;
+    let recountSettledNow = false;
+    if (recountMode) {
+      recountSettledNow = lastBatchOfSync && usageThroughAt !== null;
+      writeStmts.push(...countingWrites({ member, deviceId, reducedUsd: recountReducedUsd, reducedSteps: recountReducedSteps, finalize: recountSettledNow, now }));
+    } else if (recountDecision.declined && lastBatchOfSync) {
+      recountSettledNow = true;
+      writeStmts.push(...countingWrites({ member, deviceId, reducedUsd: 0, reducedSteps: 0, finalize: true, now }));
     }
     let masterQuotaUpdated = false;
     const normSubQuota = normalizeSubscriptionQuotaPayload(body.subscriptionQuota, now);
@@ -1055,6 +1076,16 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
 
     const prevMasterQuota = masterQuotaUpdated ? await loadMasterSubscriptionQuota(db, now) : null;
     await runBatchedWrites(db, writeStmts);
+    if (recountMode && recountSettledNow) {
+      // What the recount took off, for the owner (info only: an expected one-off after the upgrade).
+      try {
+        const totals = await loadDeviceCounting(db, member.id, deviceId);
+        if (Number(totals?.reduced_steps) > 0) await db.run(
+          'INSERT INTO integrity_events (id, member_id, member_name, device_id, kind, severity, summary, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [randomId('int'), member.id, member.name, deviceId, 'counting.recount', 'info', recountSummary(member, deviceId, totals).slice(0, 400), now],
+        );
+      } catch {}
+    }
     if (integrityFindings.length) {
       await recordClientIntegrity(db, { member, deviceId, diag: deviceDiag, findings: integrityFindings, settings, now, fetchFn });
     }
@@ -1300,6 +1331,10 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     return jsonRes({
       ok: true,
       acceptedBuckets: accepted,
+      // Counting revision the board holds for this device (the client stops recounting once it matches its own).
+      ...(body.countingRev !== undefined
+        ? { countingRev: recountSettledNow || recountDecision.settle && !recountMode && !recountDecision.declined ? SERVER_COUNTING_REV : Number(recountDecision.row?.rev) || 0 }
+        : {}),
       ...(accepted > 0 && accepted < buckets.length ? { acceptedBucketIndexes: normalizedBuckets.concat(prejoinBuckets).map((b) => b.index) } : {}),
       pausedByAccountMismatch: accountStatus === 'mismatch',
       masterQuotaUpdated,
