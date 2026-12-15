@@ -193,8 +193,24 @@ Existing members only need the first line; their next Antigravity turn migrates 
 (`EALLOWREMOTE`); npm 10 and 11 accept the flag (older 11.x print an "unknown config" warning). Self-updates
 do not go through npm, so only this first install needs it.
 
+## Queued for the next client build
+
+Client changes that are agreed but wait for the next release (releases are rare and complete, so they are
+batched here instead of shipped one by one). Work through this list before bumping the version, and empty it
+in the release commit.
+
+- **Never be the first launch of the `agy` CLI** (agreed 2026-12-15). `probeLiveQuotaViaAgyCli` in
+  `packages/core/src/quota.mjs` (the fallback when the Cloud Code quota fetch fails) starts the official CLI for a
+  few seconds. If the member installed the CLI but never opened it, that probe is its first launch, and the
+  CLI's first-run migrations write to the config the desktop app shares: `~/.gemini/config/config.json`
+  (log line `Seeded plugin enablement for 1 plugin(s) into config.json`). That can switch off the member's
+  desktop plugins (such as agy-capsule). Fix: in `shouldAutoProbeQuota`, skip with reason `cli-never-run`
+  unless `~/.gemini/antigravity-cli/installation_id` already exists (the CLI creates it on its first run).
+  Add a test for both cases.
+
 ## Releasing a client build
 
+0. Do everything listed under "Queued for the next client build" above.
 1. Bump `FAMILY_VERSION` in `packages/core/src/local-build.mjs` and `version` in `package.json` to the same number.
 2. Run the tests: `node --test test/<name>.test.mjs` for `local-branch core host hook server sync-interval
    worker-adapter`. On Windows `client-sync` hangs and one `usage-coverage` case fails on untouched upstream code too.
