@@ -7,6 +7,7 @@
 // skips the rollback and odometer alarms, and records how much came off. Only the released code may do this (its
 // fingerprint matches the build's), and only once per device and revision.
 
+import { knownClientCodeFp } from './client-download.mjs';
 import { UPSERT_BUCKET_SQL } from './http-utils.mjs';
 import { PREJOIN_TABLE } from './prejoin-usage.mjs';
 
@@ -66,8 +67,10 @@ export async function loadDeviceCounting(db, memberId, deviceId) {
 
 /**
  * Should this sync replace the device's stored totals? Needs the client's request, a revision this device has not
- * applied yet, and the released code: the fingerprint check of this request's self-check, or the stored one for the
- * same build. Returns { recount, settle }: `settle` also when the request is declined, so the client stops asking.
+ * applied yet, and the released code: this request's self-check, or the stored one for the same build, compared with
+ * the fingerprint the board knows now. Returns { recount, settle }. A build whose code does not match is declined
+ * and settled (the client stops asking). While the board does not know the build's fingerprint yet (it learns it
+ * from the release manifest within minutes of a publish), nothing is settled and the client asks again next sync.
  */
 export async function decideRecount(db, { body, member, deviceId, deviceDiag, accountStatus, clientVersion }) {
   if (body?.recount !== true || !(Number(body?.countingRev) >= SERVER_COUNTING_REV)) return { recount: false, settle: false, row: null };
@@ -84,9 +87,14 @@ export async function decideRecount(db, { body, member, deviceId, deviceDiag, ac
       diag = null;
     }
   }
-  const sameBuild = diag && String(diag.build || '') === String(clientVersion || '');
-  const released = Boolean(sameBuild && diag.codeOk === true);
-  return { recount: released, settle: true, declined: !released, row };
+  const sameBuild = Boolean(diag && String(diag.build || '') === String(clientVersion || ''));
+  let codeOk = sameBuild ? diag.codeOk : undefined;
+  if (sameBuild && typeof codeOk !== 'boolean' && diag.code) {
+    const known = await knownClientCodeFp(db, diag.build);
+    if (known) codeOk = diag.code === known;
+  }
+  if (typeof codeOk !== 'boolean') return { recount: false, settle: false, row };
+  return codeOk ? { recount: true, settle: true, row } : { recount: false, settle: true, declined: true, row };
 }
 
 /** Add this batch's reductions; on the last batch mark the revision applied. Returns the running totals. */

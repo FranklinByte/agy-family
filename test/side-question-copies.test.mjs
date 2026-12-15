@@ -71,16 +71,16 @@ async function board() {
 
 const bucket = (hourMs, steps) => ({ hourMs, source: 'desktop', model: 'Gemini 4 Neon', inputTokens: steps * 10_000, outputTokens: steps * 1_000, cacheReadTokens: steps * 50_000, steps });
 
-function syncBody({ clock, version, buckets, recount = false, code = 'abcdef0123456789', deviceId = 'dev_ann_00001' }) {
+function syncBody({ clock, version, buckets, recount = false, code = 'abcdef0123456789', deviceId = 'dev_ann_00001', withDiag = true }) {
   return {
     deviceId,
-    client: { kind: 'cli', version, diag: { v: 1, build: version, code } },
+    client: { kind: 'cli', version, ...(withDiag ? { diag: { v: 1, build: version, code } } : {}) },
     syncedAt: clock.now,
     usageThroughAt: clock.now,
     lookbackDays: 31,
     incompleteSync: false,
     odometer: { dbFiles: 2, allTimeSteps: buckets.reduce((a, b) => a + b.steps, 0), allTimeTokens: 1 },
-    ...(version === '1.0.14' ? { countingRev: 1 } : {}),
+    ...(version !== '1.0.13' ? { countingRev: 1 } : {}),
     ...(recount ? { recount: true } : {}),
     buckets,
   };
@@ -122,6 +122,19 @@ test('after the upgrade the board takes the recounted totals once, from the rele
   const declined = await sync(syncBody({ clock, version: '1.0.14', deviceId: 'dev_ann_00002', code: '0000000000000000', recount: true, buckets: [bucket(T0, 4)] }));
   assert.equal(declined.countingRev, 1);
   assert.equal(await stored('dev_ann_00002'), 9);
+
+  // Right after a publish the board may not know the build's fingerprint yet: nothing is settled or replaced, and
+  // the client asks again. Once the board knows it, the stored self-check is enough (clients resend it every 6 h).
+  await sync(syncBody({ clock, version: '1.0.13', deviceId: 'dev_ann_00003', buckets: [bucket(T0, 8)] }));
+  clock.now += H;
+  const early = await sync(syncBody({ clock, version: '1.0.15', deviceId: 'dev_ann_00003', code: 'fedcba9876543210', recount: true, buckets: [bucket(T0, 5)] }));
+  assert.equal(early.countingRev, 0);
+  assert.equal(await stored('dev_ann_00003'), 8);
+  await db.run('INSERT INTO client_build_fps (label, code_fp, seen_at) VALUES (?, ?, ?)', ['1.0.15', 'fedcba9876543210', clock.now]);
+  clock.now += H;
+  const vouched = await sync(syncBody({ clock, version: '1.0.15', deviceId: 'dev_ann_00003', withDiag: false, recount: true, buckets: [bucket(T0, 5)] }));
+  assert.equal(vouched.countingRev, 1);
+  assert.equal(await stored('dev_ann_00003'), 5);
 });
 
 test('the quota probe never makes the first launch of the agy CLI', () => {
