@@ -175,6 +175,10 @@ else's usage is missing; (2) after the first install, fixing things must not req
   and once per device, records the reduction in `device_counting` and an info event `counting.recount`, and
   answers `countingRev`; the client then stores `counting-rev.json` and goes back to deltas. Fresh installs are
   marked done after their first sync. Bump both revisions together the next time counting changes.
+  The recount also corrects the account ledger once (`dupCorrectedRev`): a copy that appeared while the device was
+  on another account had been recorded as excluded non-family usage; without taking it back out, the recount would
+  undercount those hours by the copy (seen live on the canary machine with 1.0.14, fixed in 1.0.15). A recount the
+  board cannot vouch for yet (build fingerprint not learned right after a publish) stays open and is retried.
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.
 

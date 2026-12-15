@@ -216,19 +216,49 @@ export async function buildSyncPayload({
     }
   }
 
+  // First sync under a new counting revision by a client that synced under the old one: send every bucket so the
+  // board can replace what it stored. A fresh install already counts the new way and has nothing to correct.
+  const recount = sourceFilter === 'all' && readCountingRev(home) < COUNTING_REV &&
+    Boolean(syncedHashes && typeof syncedHashes === 'object' && Object.keys(syncedHashes).length);
+  // One-time ledger correction under counting revision 1. A copy that appeared while this device was on another
+  // account (a Side Question opened there) raised old hours' raw totals, and the ledger recorded that rise as excluded
+  // non-family usage. The copy is no longer counted, so its amount comes out of the exclusions too (never below zero),
+  // or the family usage of those hours would come out short by the copy. Flagged in the ledger so a retried recount
+  // does not subtract it twice.
+  let ledgerForAttribution = accountLedger;
+  let ledgerCorrected = false;
+  if (recount && accountLedger?.excluded && accountLedger.dupCorrectedRev !== COUNTING_REV) {
+    const excluded = { ...accountLedger.excluded };
+    const copies = Array.isArray(scan.duplicateEntries) && scan.duplicateEntries.length
+      ? aggregateHourlyBuckets(scan.duplicateEntries, { sinceMs: 0, now })
+      : [];
+    for (const c of copies) {
+      const key = `${c.hourMs}|${c.source}|${c.model}`;
+      const ex = excluded[key];
+      if (!ex) continue;
+      excluded[key] = {
+        in: Math.max(0, (ex.in || 0) - (c.inputTokens || 0)),
+        out: Math.max(0, (ex.out || 0) - (c.outputTokens || 0)),
+        cache: Math.max(0, (ex.cache || 0) - (c.cacheReadTokens || 0)),
+        think: Math.max(0, (ex.think || 0) - (c.thinkingTokens || 0)),
+        steps: Math.max(0, (ex.steps || 0) - (c.steps || 0)),
+      };
+    }
+    ledgerForAttribution = { ...accountLedger, excluded };
+    ledgerCorrected = true;
+  }
   const attr = applyAccountAttributionFilter(allBuckets, {
     expectedEmailHash,
     activeEmailHash: primaryActiveHash || '',
     activeBySource,
     syncedHashes,
-    ledger: accountLedger,
+    ledger: ledgerForAttribution,
     now,
   });
+  if (attr.nextLedger && (ledgerCorrected || accountLedger?.dupCorrectedRev)) {
+    attr.nextLedger.dupCorrectedRev = ledgerCorrected ? COUNTING_REV : accountLedger.dupCorrectedRev;
+  }
 
-  // First sync under a new counting revision by a client that synced under the old one: send every bucket so the
-  // board can replace what it stored. A fresh install already counts the new way and has nothing to correct.
-  const recount = sourceFilter === 'all' && readCountingRev(home) < COUNTING_REV &&
-    Boolean(syncedHashes && typeof syncedHashes === 'object' && Object.keys(syncedHashes).length);
   const useDelta = !fullSync && !recount && syncedHashes && typeof syncedHashes === 'object';
   const diff = diffSyncBuckets(attr.buckets, useDelta ? syncedHashes : null, { fullSync: !useDelta });
   const nextSyncedHashes =

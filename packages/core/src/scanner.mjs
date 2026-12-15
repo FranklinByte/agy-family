@@ -237,7 +237,7 @@ function reconcileOrcaSteps(files, previous, roots) {
 // earlier one. Returns how many steps (and tokens) were left out as copies.
 function dedupeNativeCopies(files) {
   const native = files.filter((f) => (f.source === 'desktop' || f.source === 'cli') && f.record.fingerprints?.length);
-  const skipped = { steps: 0, tokens: 0 };
+  const skipped = { steps: 0, tokens: 0, entries: [] };
   if (native.length < 2) return skipped;
   const birth = (f) => (Number.isFinite(f.born) && f.born > 0 ? f.born : Infinity);
   native.sort((a, b) => birth(a) - birth(b) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
@@ -256,6 +256,7 @@ function dedupeNativeCopies(files) {
       if (billed.has(key)) {
         copies += 1;
         skipped.tokens += (entry.input || 0) + (entry.output || 0) + (entry.cacheRead || 0);
+        skipped.entries.push(entry);
         return;
       }
       billed.add(key);
@@ -588,6 +589,7 @@ export async function scanLocalUsage({
     // Steps found again in a copied conversation (Side Question) and billed only once.
     duplicateSteps: copiedSteps.steps,
     duplicateTokens: copiedSteps.tokens,
+    duplicateEntries: copiedSteps.entries,
     visitCountedSteps,
     odometer: {
       dbFiles: totalDbFiles,

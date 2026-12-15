@@ -217,3 +217,43 @@ test('upgrade path: a client that synced under the old counting recounts once, t
   assert.equal(next.payload.recount, undefined);
   assert.equal(next.payload.syncMode, 'delta');
 });
+
+test('a copy that appeared on another account comes out of the ledger once, so the recount does not undercount', async (t) => {
+  const { buildSyncPayload, aggregateHourlyBuckets } = await import('../packages/core/src/index.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'agf-recount-ledger-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, '.gemini', 'antigravity', 'conversations');
+  mkdirSync(dir, { recursive: true });
+  const step = (i) => ({ tsMs: T0 + i * 60_000, input: 30_000 + i, output: 3_000, cacheRead: 90_000, thinking: 500 });
+  conversation(join(dir, 'parent.db'), [step(0), step(1), step(2)]);
+  await wait(30);
+  copyFileSync(join(dir, 'parent.db'), join(dir, 'side.db'));
+  conversation(join(dir, 'side.db'), [step(70)]); // the Side Question's own turn, the next hour
+
+  const scan = await scanLocalUsage({ home });
+  const hour = aggregateHourlyBuckets(scan.entries, { sinceMs: 0, now: T0 + 4 * H }).find((b) => b.hourMs === T0);
+  const key = `${hour.hourMs}|${hour.source}|${hour.model}`;
+  const family = 'f'.repeat(64);
+  // The old client saw the copy appear while on another account and excluded it, plus 2 steps of real non-family use.
+  const ledger = {
+    expectedEmailHash: family, initialized: true, updatedAt: T0,
+    lastRaw: { [key]: { in: hour.inputTokens * 2, out: hour.outputTokens * 2, cache: hour.cacheReadTokens * 2, think: hour.thinkingTokens * 2, steps: 6 } },
+    excluded: { [key]: { in: hour.inputTokens + 200, out: hour.outputTokens, cache: hour.cacheReadTokens, think: hour.thinkingTokens, steps: 3 + 2 } },
+  };
+  const build = (accountLedger) => buildSyncPayload({ home, deviceId: 'dev_ledger_01', refreshPersonalQuota: false,
+    syncedHashes: { [key]: 'old' }, expectedEmailHash: family, activeEmailHash: family, accountLedger, now: T0 + 4 * H });
+
+  const first = await build(ledger);
+  assert.equal(first.payload.recount, true);
+  const sent = first.payload.buckets.find((b) => b.hourMs === T0);
+  assert.equal(sent.steps, 1, 'only the 2 real non-family steps stay excluded: 3 - 2');
+  assert.equal(first.nextAccountLedger.excluded[key].steps, 2);
+  assert.equal(first.nextAccountLedger.excluded[key].in, 200);
+  assert.equal(first.nextAccountLedger.dupCorrectedRev, 1);
+
+  // A retried recount (the board did not settle it) starts from the corrected ledger and subtracts nothing more.
+  const retry = await build(first.nextAccountLedger);
+  assert.equal(retry.payload.recount, true);
+  assert.equal(retry.payload.buckets.find((b) => b.hourMs === T0).steps, 1);
+  assert.equal(retry.nextAccountLedger.excluded[key].steps, 2);
+});
