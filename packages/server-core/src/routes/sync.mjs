@@ -564,7 +564,8 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
             });
             if (recountMode) {
               // Expected under a recount: this is what the corrected counting takes off.
-              recountReducedUsd += Math.max(0, Number(ex.est_usd || 0) - nb.estUsd);
+              // Both sides priced now: the stored est_usd may date from older rates.
+              recountReducedUsd += Math.max(0, prevUsd - nb.estUsd);
               recountReducedSteps += Math.max(0, Number(ex.steps || 0) - nb.steps);
             } else rollbackFindings.push({
               index: nb.index,
