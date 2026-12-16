@@ -1177,15 +1177,17 @@ function poolTankRow(d, key, famLabel) {
 }
 const poolTankLockSvg = '<svg class="tank-lock" width="9" height="9" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 
+// Only the Gemini pool is drawn here (owner, 2026-12-17); the Claude pool stays in each member's row.
+const POOL_TANK_KEYS = [['gemini', 'Gemini']];
 function renderPoolTanks(d) {
   if (!d || !d.summary || d.summary.quotaMode !== 'subscription') return null;
-  const rows = [poolTankRow(d, 'gemini', 'Gemini'), poolTankRow(d, 'thirdParty', 'Claude')].filter(Boolean);
+  const rows = POOL_TANK_KEYS.map(([key, fam]) => poolTankRow(d, key, fam)).filter(Boolean);
   if (!rows.length) return null;
   const zh = lang === 'zh';
   const shares = new Set();
   for (const m of d.members || []) {
     if (m.quotaImmune) continue;
-    for (const key of ['gemini', 'thirdParty']) {
+    for (const [key] of POOL_TANK_KEYS) {
       const p = m.subscriptionUsage && m.subscriptionUsage[key];
       if (p && p.available && Number(p.memberQuotaPct) > 0) shares.add(Number(p.memberQuotaPct));
     }
@@ -1193,8 +1195,8 @@ function renderPoolTanks(d) {
   const share = shares.size === 1 ? [...shares][0] : null;
   const pending = Math.max(...rows.map((r) => r.pending));
   const caption = (zh
-    ? '本周额度去向 · 每条 = 主号这个池的一整周' + (share !== null ? '，每人份额 ' + share + '%' : '') + '，超出份额的部分标红'
-    : 'Weekly pools · each bar is one pool of the master account' + (share !== null ? ', ' + share + '% share each' : '') + '; red is over share') +
+    ? '本周额度去向 · 整条 = 主号这一周的额度' + (share !== null ? '，每人份额 ' + share + '%' : '') + '，超出份额的部分标红'
+    : 'Weekly quota · the bar is one week of the master account' + (share !== null ? ', ' + share + '% share each' : '') + '; red is over share') +
     (pending ? (zh ? ' · ' + pending + ' 人待核对' : ' · ' + pending + ' pending') : '');
   return { body: rows.map((r) => r.html).join(''), caption: '<span>' + esc(caption) + '</span>' };
 }

@@ -45,14 +45,17 @@ const rowsOf = (html) => html.split('<div class="pool-tank-row">').slice(1);
 const segsOf = (row) => [...row.matchAll(/<div class="tank-seg([^"]*)"( data-jump-member="([^"]+)")? style="width:([\d.]+)%[^"]*" title="([^"]*)"><span class="tank-txt tank-full">(.*?)<\/span>/g)]
   .map((x) => ({ cls: x[1].trim(), id: x[3] || '', width: Number(x[4]), tip: x[5], label: x[6] }));
 
-test('pool tanks: who used how much of each weekly pool, the part over the share in red, what is left', () => {
+test('pool tank: who used how much of the weekly Gemini pool, the part over the share in red, what is left', () => {
   const ctx = loadTanks();
   const tanks = ctx.renderPoolTanks(live());
   assert.ok(tanks);
-  assert.match(tanks.caption, /本周额度去向 · 每条 = 主号这个池的一整周，每人份额 25%，超出份额的部分标红/);
-  const [gem, cla] = rowsOf(tanks.body);
+  assert.match(tanks.caption, /本周额度去向 · 整条 = 主号这一周的额度，每人份额 25%，超出份额的部分标红/);
+  // Gemini only on the board (owner, 2026-12-17); the Claude pool stays in each member's row.
+  const rows = rowsOf(tanks.body);
+  assert.equal(rows.length, 1);
+  const [gem] = rows;
   assert.match(gem, /^<span class="pool-tank-lab">\[Gemini\]/);
-  assert.match(cla, /^<span class="pool-tank-lab">\[Claude\]/);
+  assert.doesNotMatch(tanks.body, /Claude/);
 
   // Gemini: biggest user first, owner (nothing used) left out, nobody over 25%.
   const g = segsOf(gem);
@@ -63,8 +66,9 @@ test('pool tanks: who used how much of each weekly pool, the part over the share
   assert.match(g[0].tip, /^lastboor · Gemini 用掉主号周池 21\.8%（份额 25%） · 981\.3M tokens · 3652 轮 · 参考 \$324\.14$/);
   assert.match(gem, /<div class="tank-rest" title="Gemini 本周还剩 33\.4%，2d12h 后重置"><span class="tank-txt tank-full">剩 33\.4%<\/span>/);
 
-  // Claude: lastboor's 44.3% is one segment, as wide as all he used: his colour up to 25%, red past it, one label
+  // The row itself works for either pool; Claude has someone over the share: lastboor's 44.3% is one segment, as wide as all he used: his colour up to 25%, red past it, one label
   // across both (two segments read as 44.3% plus another 19.3%), locked.
+  const cla = ctx.poolTankRow(live(), 'thirdParty', 'Claude').html;
   const c = segsOf(cla);
   assert.deepEqual(c.map((s) => [s.id, s.cls, s.width]), [['m-last', 'is-over', 44.3], ['m-ergou', '', 15.7]]);
   assert.match(cla, /width:44\.30%;background:linear-gradient\(90deg, #123456 0 56\.43%, var\(--danger\) 56\.43% 100%\)/);
@@ -94,7 +98,8 @@ test('pool tanks: unmatched usage, the owner, a 0% member, usage past the readin
     ],
   };
   const tanks = ctx.renderPoolTanks(d);
-  const [gem, cla] = rowsOf(tanks.body);
+  const [gem] = rowsOf(tanks.body);
+  const cla = ctx.poolTankRow(d, 'thirdParty', 'Claude').html;
   // Gemini: 45% matched of 60% used → 15% waiting to be matched; a 0% member is all red; the owner never is.
   const g = segsOf(gem);
   assert.deepEqual(g.map((s) => [s.id, s.cls, s.width]), [['a', 'is-over', 30], ['z', 'is-over', 5], ['o', '', 10], ['', 'is-unmatched', 15]]);
@@ -113,6 +118,6 @@ test('pool tanks: unmatched usage, the owner, a 0% member, usage past the readin
 
 test('pool tanks: English captions', () => {
   const tanks = loadTanks('en').renderPoolTanks(live());
-  assert.equal(tanks.caption, '<span>Weekly pools · each bar is one pool of the master account, 25% share each; red is over share</span>');
+  assert.equal(tanks.caption, '<span>Weekly quota · the bar is one week of the master account, 25% share each; red is over share</span>');
   assert.match(tanks.body, /left 33\.4%/);
 });

@@ -162,7 +162,8 @@ else's usage is missing; (2) after the first install, fixing things must not req
   家庭组管理 → 设备状态, from the self-check the public board is not given. `clientBuilds.stableSince` is when the
   board first saw the current stable build.
 - **Weekly pool tanks** (`renderPoolTanks` in `ui/script-board.mjs`, owner 2026-12-17): in subscription mode the strip
-  above the member table is one bar per weekly pool (Gemini, Claude) instead of the $ split. The whole bar is that
+  above the member table is a bar for the weekly Gemini pool instead of the $ split (Gemini only, owner 2026-12-17:
+  the Claude pool stays in each member's row; `POOL_TANK_KEYS` lists the pools drawn). The whole bar is that
   pool's week; each member's segment is their `memberPoolPct`, coloured red past their share within that one
   segment, labelled `lastboor 44.3% · 超出 19.3%` (lock icon when that pool is auto-locked; a separate red segment read as
   44.3% plus another 19.3%), usage the master's reading has but no member matches yet is grey `待核对`, and the empty
