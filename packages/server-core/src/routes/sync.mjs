@@ -842,7 +842,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     // Detect client version downgrade on the same device & client kind (e.g. rolling back to bypass checks).
     // Logged as info, not risk: with auto-update an older copy still on the machine (the npm-installed one a member
     // types commands into, or a worker started just before the upgrade) can report its older version once. A device
-    // that really stays on an old build already shows as "未更新" on the board.
+    // that really stays on an old build already shows as "待更新" on the board.
     let observation;
     let versionDowngradeSummary = '';
     if (clientVersion) {

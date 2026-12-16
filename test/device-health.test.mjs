@@ -138,3 +138,47 @@ test('a device that is behind: updating by itself, stuck for days, or needing a 
   // Off but already current: nothing about a manual update.
   assert.equal(assessClientDevice({ version: '1.0.8', lastSeenAt: NOW - HOUR, autoUpdateOff: true }, opts).manual, undefined);
 });
+
+test('board tags: the name speaks for the device in use, other devices that need something are named', async () => {
+  const { SCRIPT_DEVICES } = await import('../packages/server-core/src/ui/script-devices.mjs');
+  // The script also wires a click handler at load: a stand-in document is enough.
+  const document = { getElementById: () => ({ addEventListener() {} }), addEventListener() {} };
+  const ctx = vm.createContext({ lang: 'zh', esc: (s) => String(s), assessClientDevice, document });
+  vm.runInContext(SCRIPT_DEVICES, ctx);
+  const now = Date.now();
+  const d = { clientBuilds: { stable: '1.0.15' } };
+  const dev = (tag, clientVersion, agoMs) => ({ tag, clientVersion, lastSeenAt: now - agoMs });
+  const render = (devices, lastDeviceTag) => {
+    const m = { lastSeenAt: now, lastDeviceTag, recentDevices: devices };
+    return { name: ctx.renderClientStateTag(m, d), chip: ctx.renderDeviceLagChip(m, d) };
+  };
+
+  // In use on the new build, a spare machine not opened since the release: no old version next to the name.
+  const spare = render([dev('#912d', '1.0.15', 60_000), dev('#0ae1', '1.0.13', 36 * HOUR)], '#912d');
+  assert.match(spare.name, /class="ver-quiet mono"[^>]*>v1\.0\.15</);
+  assert.equal(spare.name.replace(/<[^>]+>/g, ''), 'v1.0.15', 'visible text: the version only');
+  assert.match(spare.name, /title="#912d v1\.0\.15（最新） \| #0ae1 v1\.0\.13（待更新） · 最新版 v1\.0\.15"/);
+  assert.match(spare.chip, /ntag-warn[^>]*>#0ae1 待更新</);
+  assert.match(spare.chip, /title="#0ae1 还是 v1\.0\.13，最新是 v1\.0\.15"/);
+
+  // The device in use is the one behind: the name says so, the device row has nothing to add.
+  const inUse = render([dev('#912d', '1.0.13', 60_000), dev('#0ae1', '1.0.15', 36 * HOUR)], '#912d');
+  assert.match(inUse.name, /ntag-warn[^>]*>v1\.0\.13 · 待更新</);
+  assert.equal(inUse.chip, '');
+
+  // One device, behind.
+  const single = render([dev('#912d', '1.0.13', 60_000)], '#912d');
+  assert.match(single.name, />v1\.0\.13 · 待更新</);
+  assert.equal(single.chip, '');
+
+  // A second machine still on the upstream client is named in red; two behind are listed together.
+  const mixed = render([dev('#912d', '1.0.15', 60_000), dev('#aaaa', '0.7.4', HOUR), dev('#bbbb', '1.0.14', HOUR), dev('#cccc', '1.0.13', 2 * HOUR)], '#912d');
+  assert.match(mixed.chip, /ntag-over[^>]*>#aaaa 是原版 · 需换新版</);
+  assert.match(mixed.chip, /ntag-warn[^>]*>#bbbb、#cccc 待更新</);
+
+  // A machine unseen for over a week is left out; everything current shows just the version.
+  assert.equal(render([dev('#912d', '1.0.15', 60_000), dev('#0ae1', '1.0.13', 8 * 24 * HOUR)], '#912d').chip, '');
+  const current = render([dev('#912d', '1.0.15', 60_000), dev('#0ae1', '1.0.15', HOUR)], '#912d');
+  assert.match(current.name, /class="ver-quiet mono"[^>]*>v1\.0\.15</);
+  assert.equal(current.chip, '');
+});

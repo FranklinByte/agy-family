@@ -153,8 +153,11 @@ else's usage is missing; (2) after the first install, fixing things must not req
   figures; and our own tap is recognised on Windows (its path is base64 inside the command), so it is no longer
   chained to itself and is re-pointed at the self-updating install.
 - **Version tag on the board** (`ui/script-devices.mjs`, rules in `packages/core/src/device-health.mjs`): the board
-  is public, so the tag says only whether a device is behind — grey `v1.0.8` when current, yellow `v1.0.7 · 未更新`
-  (or `v1.0.7 · 1/2 台未更新`) when not, red for the upstream client — never why (owner's request, 2026-12-14). The reasons
+  is public, so the tag says only whether a device is behind — never why (owner's request, 2026-12-14). The tag next to
+  the name speaks for the device used last (the one the device row shows): grey `v1.0.8` when current, yellow
+  `v1.0.7 · 待更新` when behind, red for the upstream client. Other devices that need something are named in the device
+  row, e.g. `#0ae1 待更新` / `#0ae1 是原版 · 需换新版` (owner, 2026-12-16: a spare machine left behind made the old
+  `v1.0.13 · 1/2 台未更新` read as if the member were behind). Idle devices (a week unseen) are left out. The reasons
   (auto-update switched off → 需手动更新, stuck N days since the release, update errors) appear only under
   家庭组管理 → 设备状态, from the self-check the public board is not given. `clientBuilds.stableSince` is when the
   board first saw the current stable build.

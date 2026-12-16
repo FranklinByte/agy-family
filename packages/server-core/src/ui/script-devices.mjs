@@ -20,12 +20,25 @@ function fmtDiagTime(ts) {
 function deviceStateWord(a) {
   if (a.state === 'idle') return lang === 'zh' ? '久未联络' : 'idle';
   if (a.state === 'old') return lang === 'zh' ? '原版' : 'upstream';
-  if (a.behind) return lang === 'zh' ? '未更新' : 'not updated';
+  if (a.behind) return lang === 'zh' ? '待更新' : 'update pending';
   return lang === 'zh' ? '最新' : 'current';
 }
 
-// Next to a member's name on the board, which anyone with the address can open: it says only whether a device
-// is behind, never why (auto-update switched off, stuck for days …). The owner sees the reasons under 设备状态.
+// A member's devices rated against the newest stable build. "lead" is the device they used last, the one the device
+// row under the name shows; "others" are their other devices seen within the week (idle ones are left out).
+function rateClientDevices(m, d) {
+  const devices = Array.isArray(m.recentDevices) ? m.recentDevices : [];
+  const stable = (d && d.clientBuilds && d.clientBuilds.stable) || '';
+  const rated = devices.map((dev) => ({ dev, a: assessClientDevice({ version: dev.clientVersion, lastSeenAt: dev.lastSeenAt }, { stableLabel: stable, lang }) }));
+  const byRecent = rated.slice().sort((x, y) => (Number(y.dev.lastSeenAt) || 0) - (Number(x.dev.lastSeenAt) || 0));
+  const lead = (m.lastDeviceTag && byRecent.find((r) => r.dev.tag === m.lastDeviceTag)) || byRecent[0] || null;
+  const others = byRecent.filter((r) => r !== lead && !r.a.idle);
+  return { rated, lead, others, stable };
+}
+
+// Next to a member's name on the board, which anyone with the address can open: the version of the device they
+// use now, and whether that one is behind, never why (auto-update switched off, stuck for days …). Their other
+// devices are named in the device row (renderDeviceLagChip). The owner sees the reasons under 设备状态.
 function renderClientStateTag(m, d) {
   const devices = Array.isArray(m.recentDevices) ? m.recentDevices : [];
   if (!devices.length) {
@@ -33,37 +46,45 @@ function renderClientStateTag(m, d) {
     return '<span class="ntag ntag-gray" title="' + esc(lang === 'zh' ? '还没有设备加入：没装客户端，或没执行加入命令' : 'No device has joined yet') + '">' +
       esc(lang === 'zh' ? '未安装客户端' : 'No client yet') + '</span>';
   }
-  const stable = (d && d.clientBuilds && d.clientBuilds.stable) || '';
-  const rated = devices.map((dev) => ({ dev, a: assessClientDevice({ version: dev.clientVersion, lastSeenAt: dev.lastSeenAt }, { stableLabel: stable, lang }) }));
-  const active = rated.filter((r) => !r.a.idle);
-  const pool = active.length ? active : rated.slice(0, 1);
-  const old = pool.filter((r) => !r.a.family);
-  const behind = pool.filter((r) => r.a.family && r.a.behind);
-  const tip = rated.map((r) => 'v' + (r.dev.clientVersion || '?') + '（' + deviceStateWord(r.a) + '）').join(' | ');
-  const many = pool.length > 1;
+  const { rated, lead, stable } = rateClientDevices(m, d);
+  const tip = rated.map((r) => (r.dev.tag ? r.dev.tag + ' ' : '') + 'v' + (r.dev.clientVersion || '?') + '（' + deviceStateWord(r.a) + '）').join(' | ') +
+    (stable ? (lang === 'zh' ? ' · 最新版 v' : ' · latest v') + stable : '');
+  const ver = 'v' + (lead.dev.clientVersion || '?');
   let cls = 'ver-quiet';
-  let text = '';
-  if (old.length) {
+  let text = ver;
+  if (!lead.a.family) {
     cls = 'ntag ntag-over';
-    // A device count only when some devices are fine and some are not.
-    text = many && old.length < pool.length
-      ? (lang === 'zh' ? old.length + '/' + pool.length + ' 台是原版 · 需换新版' : old.length + '/' + pool.length + ' on upstream · switch needed')
-      : (lang === 'zh' ? '原版 · 需换新版' : 'upstream · switch needed');
-  } else if (!active.length) {
+    text = lang === 'zh' ? '原版 · 需换新版' : 'upstream · switch needed';
+  } else if (lead.a.idle) {
     cls = 'ntag ntag-gray';
-    text = 'v' + (pool[0].dev.clientVersion || '?') + (lang === 'zh' ? ' · 久未联络' : ' · idle');
-  } else if (behind.length) {
+    text = ver + (lang === 'zh' ? ' · 久未联络' : ' · idle');
+  } else if (lead.a.behind) {
     cls = 'ntag ntag-warn';
-    // The old version is shown (the oldest one when the devices differ), the reason is not.
-    const vers = behind.map((r) => String(r.dev.clientVersion || '?'));
-    const oldest = vers.slice().sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))[0];
-    text = 'v' + oldest + ' · ' + (many && behind.length < pool.length
-      ? (lang === 'zh' ? behind.length + '/' + pool.length + ' 台未更新' : behind.length + '/' + pool.length + ' not updated')
-      : (lang === 'zh' ? '未更新' : 'not updated'));
-  } else {
-    text = 'v' + (pool[0].dev.clientVersion || '?');
+    text = ver + (lang === 'zh' ? ' · 待更新' : ' · update pending');
   }
   return '<span class="' + cls + ' mono" title="' + esc(tip) + '">' + esc(text) + '</span>';
+}
+
+// In the device row: the member's other devices that need something, by name, so a spare machine left on an old
+// build does not make the name tag read as if the member were behind. Upstream ones first: those need the member.
+function renderDeviceLagChip(m, d) {
+  const devices = Array.isArray(m.recentDevices) ? m.recentDevices : [];
+  if (!devices.length) return '';
+  const { others, stable } = rateClientDevices(m, d);
+  const old = others.filter((r) => !r.a.family);
+  const behind = others.filter((r) => r.a.family && r.a.behind);
+  const names = (list) => list.map((r) => r.dev.tag || '?').join(lang === 'zh' ? '、' : ', ');
+  const parts = [];
+  if (old.length) {
+    const tip = old.map((r) => (r.dev.tag || '?') + (lang === 'zh' ? ' 还在用原版客户端 v' : ' still runs the upstream client v') + (r.dev.clientVersion || '?')).join(' | ');
+    parts.push('<span class="ntag ntag-over mono" title="' + esc(tip) + '">' + esc(names(old) + (lang === 'zh' ? ' 是原版 · 需换新版' : ' on upstream · switch needed')) + '</span>');
+  }
+  if (behind.length) {
+    const tip = behind.map((r) => (r.dev.tag || '?') + (lang === 'zh' ? ' 还是 v' : ' is on v') + (r.dev.clientVersion || '?')).join(' | ') +
+      (stable ? (lang === 'zh' ? '，最新是 v' : '; latest is v') + stable : '');
+    parts.push('<span class="ntag ntag-warn mono" title="' + esc(tip) + '">' + esc(names(behind) + (lang === 'zh' ? ' 待更新' : ' update pending')) + '</span>');
+  }
+  return parts.join('');
 }
 
 // One line at the top of the board, for the owner only: how many devices still need the switch.

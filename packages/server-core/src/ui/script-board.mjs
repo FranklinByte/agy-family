@@ -1467,6 +1467,10 @@ function renderMemberRows(d) {
         '</span>',
       );
     }
+    // Other devices of this member that are behind, named (the name tag speaks for the device in use only).
+    let devLagChip = '';
+    try { devLagChip = renderDeviceLagChip(m, d); } catch {}
+    if (devLagChip) devRowParts.push(devLagChip);
     const devRowHtml = devRowParts.length
       ? '<div class="member-dev-row">' + devRowParts.join('') + '</div>'
       : '';
