@@ -63,12 +63,14 @@ test('pool tanks: who used how much of each weekly pool, the part over the share
   assert.match(g[0].tip, /^lastboor · Gemini 用掉主号周池 21\.8%（份额 25%） · 981\.3M tokens · 3652 轮 · 参考 \$324\.14$/);
   assert.match(gem, /<div class="tank-rest" title="Gemini 本周还剩 33\.4%，2d12h 后重置"><span class="tank-txt tank-full">剩 33\.4%<\/span>/);
 
-  // Claude: lastboor's 44.3% is 25% in his colour plus 19.3% red, locked.
+  // Claude: lastboor's 44.3% is one segment, as wide as all he used: his colour up to 25%, red past it, one label
+  // across both (two segments read as 44.3% plus another 19.3%), locked.
   const c = segsOf(cla);
-  assert.deepEqual(c.map((s) => [s.id, s.cls, s.width]), [['m-last', '', 25], ['m-last', 'is-over', 19.3], ['m-ergou', '', 15.7]]);
-  assert.equal(c[0].label, 'lastboor 44.3%');
-  assert.match(c[1].label, /class="tank-lock".*超出 19\.3%$/);
-  assert.equal(c[1].tip, 'lastboor · Claude 超出份额 19.3%（用掉 44.3%，份额 25%），已自动锁定，周额度重置后解除');
+  assert.deepEqual(c.map((s) => [s.id, s.cls, s.width]), [['m-last', 'is-over', 44.3], ['m-ergou', '', 15.7]]);
+  assert.match(cla, /width:44\.30%;background:linear-gradient\(90deg, #123456 0 56\.43%, var\(--danger\) 56\.43% 100%\)/);
+  assert.match(c[0].label, /^<svg class="tank-lock".*<\/svg>lastboor 44\.3% · 超出 19\.3%$/);
+  assert.equal(c[0].tip, 'lastboor · Claude 用掉主号周池 44.3%（份额 25%），超出 19.3%，已自动锁定，周额度重置后解除');
+  assert.equal(c.reduce((s, x) => s + x.width, 0) + 40, 100, 'segments and what is left add up to the pool');
   assert.match(cla, />剩 40%</);
 });
 
@@ -95,15 +97,17 @@ test('pool tanks: unmatched usage, the owner, a 0% member, usage past the readin
   const [gem, cla] = rowsOf(tanks.body);
   // Gemini: 45% matched of 60% used → 15% waiting to be matched; a 0% member is all red; the owner never is.
   const g = segsOf(gem);
-  assert.deepEqual(g.map((s) => [s.id, s.cls, s.width]), [['a', '', 25], ['a', 'is-over', 5], ['z', 'is-over', 5], ['o', '', 10], ['', 'is-unmatched', 15]]);
-  assert.match(g[2].label, /zero 超出 5%/);
-  assert.match(g[3].tip, /（主号，不设份额）/);
+  assert.deepEqual(g.map((s) => [s.id, s.cls, s.width]), [['a', 'is-over', 30], ['z', 'is-over', 5], ['o', '', 10], ['', 'is-unmatched', 15]]);
+  assert.equal(g[0].label, 'alice 30% · 超出 5%');
+  assert.equal(g[1].label, 'zero 5% · 未分配份额');
+  assert.match(gem, /width:5\.00%;background:linear-gradient\(90deg, #123456 0 0\.00%, var\(--danger\) 0\.00% 100%\)/);
+  assert.match(g[2].tip, /（主号，不设份额）/);
   assert.match(gem, />剩 40%</);
   assert.match(tanks.caption, / · 1 人待核对<\/span>$/);
   // Claude: members add up to 120% (usage after the reading): widths scaled to fit, labels unchanged, nothing left.
   const c = segsOf(cla);
   assert.equal(Math.round(c.reduce((s, x) => s + x.width, 0)), 100);
-  assert.equal(c[0].label, 'alice 70%');
+  assert.equal(c[0].label, 'alice 70% · 超出 45%');
   assert.doesNotMatch(cla, /tank-rest/);
 });
 

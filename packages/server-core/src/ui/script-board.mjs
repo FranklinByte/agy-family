@@ -1145,15 +1145,21 @@ function poolTankRow(d, key, famLabel) {
     if (Number(p.memberTokens) > 0) detail.push(fmtTok(p.memberTokens) + ' tokens');
     if (Number(p.memberSteps) > 0) detail.push(p.memberSteps + (zh ? ' 轮' : ' steps'));
     if (Number(p.memberUsd) > 0) detail.push((zh ? '参考 ' : 'est. ') + fmtUsd(p.memberUsd));
-    const tip = m.name + ' · ' + famLabel + (zh ? ' 用掉主号周池 ' : ' used ') + fmtTankPct(used) + (zh ? '' : ' of the weekly pool') + shareTxt + (detail.length ? ' · ' + detail.join(' · ') : '');
-    if (base > 0) parts.push(seg('', base, m.color, m.id, tip, esc(m.name) + ' ' + fmtTankPct(used), fmtTankPct(used)));
-    if (over > 0) {
-      const overTip = m.name + ' · ' + famLabel + (zh ? ' 超出份额 ' : ' over share by ') + fmtTankPct(over) + (zh ? '（用掉 ' : ' (used ') + fmtTankPct(used) + (zh ? '，份额 ' : ', share ') + quota + '%' + (zh ? '）' : ')') +
-        (locked ? (zh ? '，已自动锁定，周额度重置后解除' : '; auto-locked until the weekly reset') : '');
-      const lockIco = locked ? poolTankLockSvg : '';
-      const overFull = base > 0 ? lockIco + esc((zh ? '超出 ' : 'over ') + fmtTankPct(over)) : lockIco + esc(m.name + (zh ? ' 超出 ' : ' over ') + fmtTankPct(over));
-      parts.push(seg(' is-over', over, '', m.id, overTip, overFull, lockIco + esc('+' + fmtTankPct(over))));
+    const overTxt = over > 0
+      ? (zh ? '，超出 ' : ', over by ') + fmtTankPct(over) + (locked ? (zh ? '，已自动锁定，周额度重置后解除' : '; auto-locked until the weekly reset') : '')
+      : '';
+    const tip = m.name + ' · ' + famLabel + (zh ? ' 用掉主号周池 ' : ' used ') + fmtTankPct(used) + (zh ? '' : ' of the weekly pool') + shareTxt + overTxt + (detail.length ? ' · ' + detail.join(' · ') : '');
+    if (!over) {
+      parts.push(seg('', used, m.color, m.id, tip, esc(m.name + ' ' + fmtTankPct(used)), esc(fmtTankPct(used))));
+      continue;
     }
+    // One segment per member, as wide as all they used: their colour up to the share, red past it, one label across
+    // both. (Two segments read as share + extra, as if the red part came on top of the number in the first.)
+    const lockIco = locked ? poolTankLockSvg : '';
+    const split = (base / used * 100).toFixed(2);
+    const fill = 'linear-gradient(90deg, ' + m.color + ' 0 ' + split + '%, var(--danger) ' + split + '% 100%)';
+    const full = lockIco + esc(m.name + ' ' + fmtTankPct(used) + ' · ' + (base > 0 ? (zh ? '超出 ' : 'over ') + fmtTankPct(over) : (zh ? '未分配份额' : 'no share')));
+    parts.push(seg(' is-over', used, fill, m.id, tip, full, lockIco + esc(fmtTankPct(used))));
   }
   if (unmatched > 0) {
     const tip = zh ? '主号读数里已经用掉、但还没对上具体成员的部分（比如还没同步或待核对的用量）' : 'Used per the master account but not matched to a member yet (not synced or pending a check)';
