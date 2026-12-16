@@ -1777,6 +1777,24 @@ export const STYLES_BASE = `  :root {
     transition: opacity 0.12s ease;
   }
   .ribbon-seg:hover { opacity: 0.78; }
+  /* Weekly pool tanks (subscription mode), in place of the $ ribbon: caption on top, one bar per pool. */
+  .ribbon-strip.is-tanks { display: flex; flex-direction: column; gap: 7px; padding: 10px 16px 12px; }
+  .ribbon-strip.is-tanks .legend-list { order: -1; margin-top: 0; }
+  .ribbon-strip.is-tanks .ribbon-track { height: auto; background: none; border-radius: 0; overflow: visible; display: flex; flex-direction: column; gap: 6px; }
+  .pool-tank-row { display: flex; align-items: center; gap: 10px; }
+  .pool-tank-lab { flex: 0 0 68px; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink); white-space: nowrap; }
+  .pool-tank { flex: 1; min-width: 0; display: flex; gap: 2px; height: 22px; border-radius: 6px; overflow: hidden; background: var(--surface-strong); }
+  .tank-seg { flex: none; min-width: 3px; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; color: #fff; font-family: var(--font-mono); font-size: 11px; font-weight: 500; line-height: 1; cursor: pointer; transition: opacity 0.12s ease; }
+  .tank-seg:hover { opacity: 0.82; }
+  .tank-seg.is-over { background: var(--danger); }
+  .tank-seg.is-unmatched { background: var(--muted-soft); color: var(--ink); cursor: default; }
+  .tank-rest { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; overflow: hidden; white-space: nowrap; color: var(--muted); font-family: var(--font-mono); font-size: 11px; line-height: 1; }
+  .tank-txt { display: inline-flex; align-items: center; gap: 3px; }
+  .tank-short { display: none; }
+  .tank-seg.fit-short .tank-full { display: none; }
+  .tank-seg.fit-short .tank-short { display: inline-flex; }
+  .fit-none .tank-txt { display: none; }
+  .tank-lock { flex: none; }
   .legend-list {
     margin-top: 6px;
     display: flex;

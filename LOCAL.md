@@ -161,6 +161,13 @@ else's usage is missing; (2) after the first install, fixing things must not req
   (auto-update switched off → 需手动更新, stuck N days since the release, update errors) appear only under
   家庭组管理 → 设备状态, from the self-check the public board is not given. `clientBuilds.stableSince` is when the
   board first saw the current stable build.
+- **Weekly pool tanks** (`renderPoolTanks` in `ui/script-board.mjs`, owner 2026-12-17): in subscription mode the strip
+  above the member table is one bar per weekly pool (Gemini, Claude) instead of the $ split. The whole bar is that
+  pool's week; each member's segment is their `memberPoolPct`, the part past their share is red (lock icon when that
+  pool is auto-locked), usage the master's reading has but no member matches yet is grey `待核对`, and the empty
+  rest is the reading's remaining. Always the current weekly cycle, whatever the period filter. The $ ribbon priced
+  both pools together, so the Claude pool hardly showed (about $20 of $1000 while 60% of it was used). Without a
+  pool reading, or outside subscription mode, the $ ribbon is still drawn.
 - **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
   device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.

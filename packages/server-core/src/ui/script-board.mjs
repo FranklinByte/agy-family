@@ -1092,6 +1092,134 @@ function ownerLast(members) {
   return list.filter((m) => !isOwnerRow(m)).concat(list.filter((m) => isOwnerRow(m)));
 }
 
+// Strip above the member table, subscription mode: one tank per weekly pool of the master account. The whole bar is
+// that pool's week; each member's part is as wide as what they used of it, the part past their own share is red,
+// what is left stays empty. (The $ ribbon it replaces priced both pools together, so the Claude pool hardly showed.)
+// Readings are the current weekly cycle whatever period the board is filtered to.
+const fmtTankPct = (x) => (Math.round((Number(x) || 0) * 10) / 10) + '%';
+function poolTankRow(d, key, famLabel) {
+  let consumed = null;
+  let remaining = null;
+  let resetInMs = null;
+  let pending = 0;
+  const segs = [];
+  for (const m of d.members || []) {
+    const p = m.subscriptionUsage && m.subscriptionUsage[key];
+    if (!p || !p.available) continue;
+    if (Number.isFinite(Number(p.poolConsumedPct))) consumed = Math.max(consumed || 0, Number(p.poolConsumedPct));
+    if (Number.isFinite(Number(p.poolRemainingPct))) remaining = remaining === null ? Number(p.poolRemainingPct) : Math.min(remaining, Number(p.poolRemainingPct));
+    if (Number(p.resetInMs) > 0) resetInMs = Number(p.resetInMs);
+    if (p.status === 'pending') {
+      pending += 1;
+      continue;
+    }
+    const used = Number(p.memberPoolPct) || 0;
+    if (used > 0) segs.push({ m, p, used });
+  }
+  if (consumed === null && remaining === null) return null;
+  const consumedPct = consumed !== null ? consumed : Math.max(0, 100 - remaining);
+  segs.sort((a, b) => (Number(isOwnerRow(a.m)) - Number(isOwnerRow(b.m))) || (b.used - a.used));
+  const total = segs.reduce((s, x) => s + x.used, 0);
+  // Used per the master's reading but not matched to a member yet (not synced, pending a check).
+  const unmatched = consumedPct - total > 1 ? consumedPct - total : 0;
+  // What is left is the master's reading, unless members have clearly used more since (rounding is not that).
+  const rest = Math.max(0, 100 - (total - consumedPct > 1 ? total : consumedPct));
+  // Usage after the latest reading can push the members past 100%: widths are scaled, labels keep the real numbers.
+  const scale = total + unmatched > 100 ? 100 / (total + unmatched) : 1;
+  const zh = lang === 'zh';
+  const seg = (cls, width, color, jump, tip, full, short) =>
+    '<div class="tank-seg' + cls + '"' + (jump ? ' data-jump-member="' + esc(jump) + '"' : '') +
+      ' style="width:' + (width * scale).toFixed(2) + '%' + (color ? ';background:' + esc(color) : '') + '" title="' + esc(tip) + '">' +
+      '<span class="tank-txt tank-full">' + full + '</span>' + (short ? '<span class="tank-txt tank-short">' + short + '</span>' : '') +
+    '</div>';
+  const parts = [];
+  for (const { m, p, used } of segs) {
+    const immune = Boolean(m.quotaImmune);
+    const quota = Number(p.memberQuotaPct);
+    const hasQuota = !immune && Number.isFinite(quota) && quota >= 0;
+    const over = hasQuota && used > quota ? used - quota : 0;
+    const base = used - over;
+    const locked = Boolean(m.lock && m.lock.locked && m.lock.source !== 'manual' && Array.isArray(m.lock.lockedPools) && m.lock.lockedPools.includes(key));
+    const shareTxt = immune ? (zh ? '（主号，不设份额）' : ' (owner, no share)') : hasQuota ? (zh ? '（份额 ' + quota + '%）' : ' (share ' + quota + '%)') : '';
+    const detail = [];
+    if (Number(p.memberTokens) > 0) detail.push(fmtTok(p.memberTokens) + ' tokens');
+    if (Number(p.memberSteps) > 0) detail.push(p.memberSteps + (zh ? ' 轮' : ' steps'));
+    if (Number(p.memberUsd) > 0) detail.push((zh ? '参考 ' : 'est. ') + fmtUsd(p.memberUsd));
+    const tip = m.name + ' · ' + famLabel + (zh ? ' 用掉主号周池 ' : ' used ') + fmtTankPct(used) + (zh ? '' : ' of the weekly pool') + shareTxt + (detail.length ? ' · ' + detail.join(' · ') : '');
+    if (base > 0) parts.push(seg('', base, m.color, m.id, tip, esc(m.name) + ' ' + fmtTankPct(used), fmtTankPct(used)));
+    if (over > 0) {
+      const overTip = m.name + ' · ' + famLabel + (zh ? ' 超出份额 ' : ' over share by ') + fmtTankPct(over) + (zh ? '（用掉 ' : ' (used ') + fmtTankPct(used) + (zh ? '，份额 ' : ', share ') + quota + '%' + (zh ? '）' : ')') +
+        (locked ? (zh ? '，已自动锁定，周额度重置后解除' : '; auto-locked until the weekly reset') : '');
+      const lockIco = locked ? poolTankLockSvg : '';
+      const overFull = base > 0 ? lockIco + esc((zh ? '超出 ' : 'over ') + fmtTankPct(over)) : lockIco + esc(m.name + (zh ? ' 超出 ' : ' over ') + fmtTankPct(over));
+      parts.push(seg(' is-over', over, '', m.id, overTip, overFull, lockIco + esc('+' + fmtTankPct(over))));
+    }
+  }
+  if (unmatched > 0) {
+    const tip = zh ? '主号读数里已经用掉、但还没对上具体成员的部分（比如还没同步或待核对的用量）' : 'Used per the master account but not matched to a member yet (not synced or pending a check)';
+    parts.push(seg(' is-unmatched', unmatched, '', '', tip, esc((zh ? '待核对 ' : 'pending ') + fmtTankPct(unmatched)), esc(fmtTankPct(unmatched))));
+  }
+  const restTip = famLabel + (zh ? ' 本周还剩 ' : ' left this week: ') + fmtTankPct(rest) + (resetInMs ? (zh ? '，' + fmtResetCountdown(resetInMs) + ' 后重置' : ', resets in ' + fmtResetCountdown(resetInMs)) : '');
+  const restHtml = rest > 0
+    ? '<div class="tank-rest" title="' + esc(restTip) + '"><span class="tank-txt tank-full">' + esc((zh ? '剩 ' : 'left ') + fmtTankPct(rest)) + '</span></div>'
+    : '';
+  return {
+    pending,
+    html: '<div class="pool-tank-row"><span class="pool-tank-lab">' + famLabelHtml(famLabel) + '</span>' +
+      '<div class="pool-tank" aria-label="' + esc(restTip) + '">' + parts.join('') + restHtml + '</div></div>',
+  };
+}
+const poolTankLockSvg = '<svg class="tank-lock" width="9" height="9" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.8" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+
+function renderPoolTanks(d) {
+  if (!d || !d.summary || d.summary.quotaMode !== 'subscription') return null;
+  const rows = [poolTankRow(d, 'gemini', 'Gemini'), poolTankRow(d, 'thirdParty', 'Claude')].filter(Boolean);
+  if (!rows.length) return null;
+  const zh = lang === 'zh';
+  const shares = new Set();
+  for (const m of d.members || []) {
+    if (m.quotaImmune) continue;
+    for (const key of ['gemini', 'thirdParty']) {
+      const p = m.subscriptionUsage && m.subscriptionUsage[key];
+      if (p && p.available && Number(p.memberQuotaPct) > 0) shares.add(Number(p.memberQuotaPct));
+    }
+  }
+  const share = shares.size === 1 ? [...shares][0] : null;
+  const pending = Math.max(...rows.map((r) => r.pending));
+  const caption = (zh
+    ? '本周额度去向 · 每条 = 主号这个池的一整周' + (share !== null ? '，每人份额 ' + share + '%' : '') + '，超出份额的部分标红'
+    : 'Weekly pools · each bar is one pool of the master account' + (share !== null ? ', ' + share + '% share each' : '') + '; red is over share') +
+    (pending ? (zh ? ' · ' + pending + ' 人待核对' : ' · ' + pending + ' pending') : '');
+  return { body: rows.map((r) => r.html).join(''), caption: '<span>' + esc(caption) + '</span>' };
+}
+
+// Labels inside the tank segments: the full one when it fits, else just the number, else none (hover still tells).
+function fitTankLabels() {
+  const root = document.getElementById('shareRibbon');
+  if (!root) return;
+  root.querySelectorAll('.tank-seg, .tank-rest').forEach((el) => {
+    el.classList.remove('fit-short', 'fit-none');
+    const room = el.clientWidth - 8;
+    const full = el.querySelector('.tank-full');
+    if (!full || full.offsetWidth <= room) return;
+    const short = el.querySelector('.tank-short');
+    if (short) {
+      el.classList.add('fit-short');
+      if (short.offsetWidth <= room) return;
+      el.classList.remove('fit-short');
+    }
+    el.classList.add('fit-none');
+  });
+}
+let tankFitFrame = 0;
+window.addEventListener('resize', () => {
+  if (tankFitFrame) return;
+  tankFitFrame = requestAnimationFrame(() => {
+    tankFitFrame = 0;
+    fitTankLabels();
+  });
+}, { passive: true });
+
 function getSortedMembers(members) {
   const arr = (members || []).slice();
   const dir = sortDir === 'asc' ? 1 : -1;
@@ -1160,7 +1288,8 @@ function renderMemberRows(d) {
     return;
   }
 
-  if (ribbonStrip) ribbonStrip.style.display = 'block';
+  // Back to the stylesheet's display (block, or flex for the pool tanks), not an inline one.
+  if (ribbonStrip) ribbonStrip.style.display = '';
   const triSvg = '<svg width="8" height="8" viewBox="0 0 10 10" fill="currentColor"><path d="M3 1.8L7.8 5L3 8.2V1.8Z"/></svg>';
   const sorted = getSortedMembers(d.members);
   const isPoolMode = d.summary?.quotaMode === 'pool';
@@ -2097,7 +2226,16 @@ function renderBoard(d) {
   const ribbon = document.getElementById('shareRibbon');
   const legend = document.getElementById('shareLegend');
   const activeSpenders = ownerLast((d.members || []).filter((m) => m.usedUsd > 0));
-  if (!activeSpenders.length) {
+  // Subscription mode: the weekly pool tanks; otherwise (or without a pool reading yet) the $ ribbon.
+  let tanks = null;
+  try { tanks = renderPoolTanks(d); } catch { tanks = null; }
+  const ribbonStrip = document.getElementById('ribbonStrip');
+  if (ribbonStrip) ribbonStrip.classList.toggle('is-tanks', Boolean(tanks));
+  if (tanks) {
+    ribbon.innerHTML = tanks.body;
+    legend.innerHTML = tanks.caption;
+    fitTankLabels();
+  } else if (!activeSpenders.length) {
     ribbon.innerHTML = '';
     const jumpBtns = d.period === 'today'
       ? ' <button type="button" class="empty-quick-btn" data-quick-period="yesterday">' + (lang === 'zh' ? '查看昨日' : 'Yesterday') + '</button>' +

@@ -732,7 +732,7 @@ document.getElementById('pricingEditorList')?.addEventListener('click', async (e
 });
 
 document.getElementById('shareRibbon').addEventListener('click', (e) => {
-  const seg = e.target.closest('.ribbon-seg');
+  const seg = e.target.closest('[data-jump-member]');
   if (!seg) return;
   const id = seg.getAttribute('data-jump-member');
   if (!id) return;
