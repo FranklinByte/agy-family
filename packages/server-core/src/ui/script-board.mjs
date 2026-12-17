@@ -567,14 +567,30 @@ async function loadMemberDetail(memberId, opts) {
       } else if (!isZeroQ) {
         const start = Number(poolObj.cycleStartMs) || 0;
         const resetIn = Number(poolObj.resetInMs);
-        const elapsed = start ? Date.now() - start : 0;
-        if (used > 0 && elapsed >= 12 * 3_600_000 && Number.isFinite(resetIn) && resetIn > 0) {
-          const projected = Math.round((used * (elapsed + resetIn) / elapsed) * 10) / 10;
-          if (projected > quotaPct) {
-            foot = lang === 'zh' ? '照现在的速度，重置前会用到约 ' + projected + '%，超出份额' : 'At this pace: about ' + projected + '% by the reset, over the share';
+        const nowMs = Date.now();
+        const elapsed = start ? nowMs - start : 0;
+        // Pace from the last three days (today included), not from the start of the week: a member who used a lot
+        // early on and then stopped was told they were heading over the share (owner, 2026-12-17). Until the week is
+        // three days old, the week so far is the window.
+        const usdKey = poolObj.poolKey === 'thirdParty' ? 'thirdPartyUsd' : 'geminiUsd';
+        const ratePct = Number(poolObj.ratePctPerUsd) || 0;
+        const days3 = Array.isArray(d.daily7d) ? d.daily7d.slice(-3) : [];
+        const winStart = days3.length === 3 ? Number(days3[0].dayStartMs) || 0 : 0;
+        const recent = ratePct > 0 && winStart > 0 && start > 0 && winStart >= start && winStart < nowMs;
+        const winMs = recent ? nowMs - winStart : elapsed;
+        const winPct = recent ? days3.reduce((s, x) => s + (Number(x[usdKey]) || 0), 0) * ratePct : used;
+        const basis = recent
+          ? (lang === 'zh' ? '按最近 3 天的节奏' : 'At the pace of the last 3 days')
+          : (lang === 'zh' ? '按本周目前的节奏' : 'At the pace so far this week');
+        if (used > 0 && winMs >= 12 * 3_600_000 && Number.isFinite(resetIn) && resetIn > 0) {
+          const projected = Math.round((used + winPct * resetIn / winMs) * 10) / 10;
+          if (recent && winPct < 0.05) {
+            foot = lang === 'zh' ? '最近 3 天几乎没用，照这样会停在约 ' + used + '%' : 'Hardly used in the last 3 days: set to stay near ' + used + '%';
+          } else if (projected > quotaPct) {
+            foot = lang === 'zh' ? basis + '，重置前大约到 ' + projected + '%，可能超出份额' : basis + ': about ' + projected + '% by the reset, may go over the share';
             footCls = ' is-warn';
           } else {
-            foot = lang === 'zh' ? '照现在的速度，重置前约用到 ' + projected + '%，在份额内' : 'At this pace: about ' + projected + '% by the reset, within the share';
+            foot = lang === 'zh' ? basis + '，重置前大约到 ' + projected + '%，在份额内' : basis + ': about ' + projected + '% by the reset, within the share';
           }
         } else if (used <= 0) {
           foot = lang === 'zh' ? '本周还没用' : 'Not used this week';

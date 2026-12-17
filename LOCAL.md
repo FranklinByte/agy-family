@@ -170,6 +170,11 @@ else's usage is missing; (2) after the first install, fixing things must not req
   rest is the reading's remaining. Always the current weekly cycle, whatever the period filter. The $ ribbon priced
   both pools together, so the Claude pool hardly showed (about $20 of $1000 while 60% of it was used). Without a
   pool reading, or outside subscription mode, the $ ribbon is still drawn.
+- **Pace line in the member panel** (本周额度 cards, `memberPoolCard` in `ui/script-board.mjs`, owner 2026-12-17): the
+  projection to the reset uses the last three days (today included, from `daily7d` per-pool $ × `ratePctPerUsd`), not
+  the average since the week began; until the week is three days old the week so far is the window. Nothing used in
+  those days → `最近 3 天几乎没用，照这样会停在约 X%`; over the share → `可能超出份额`. (The week average told lastboor,
+  who used everything in the first three days and then stopped, that he was heading to 28.4%.)
 - **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
   device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.
