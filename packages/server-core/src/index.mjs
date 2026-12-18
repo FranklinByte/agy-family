@@ -21,6 +21,7 @@ import { handleClientDownloadRoute, sharedClientBuilds } from './client-download
 import { ackNotices, listNotices, loadNoticeSummary, recordNoticeViews, resolveNoticeMember } from './notices.mjs';
 import { ensureSchema } from './schema.mjs';
 import { hideSeatHandOver } from './seat-transfer.mjs';
+import { quotaEvidenceSummary } from './stats/quota-audit.mjs';
 import {
   buildBoardCsv,
   buildBoardPayload,
@@ -195,6 +196,14 @@ export function createApp({
           payload.members = board.members.map(m => reports.has(m.id) ? {
             ...m, updateDeviceCount: reports.get(m.id).filter(d => ['blocked', 'update'].includes(d.status)).length,
           } : m);
+        }
+        // Unclaimed quota drops written down as evidence (quota-audit.mjs): the owner's board raises a banner.
+        if (access.viewer?.isAdmin) {
+          try {
+            payload.quotaEvidence = await quotaEvidenceSummary(db);
+          } catch {
+            // Optional.
+          }
         }
         // Risk flags are for the owner to look into, not something every visitor of the board sees.
         if (!access.viewer?.isAdmin) {

@@ -105,6 +105,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   <!-- Optional Single-Line Reconciliation Notice -->
   <div class="callout" role="status" id="noticeBanner"></div>
   <div class="callout" role="status" id="deviceHealthBanner"></div>
+  <div class="callout" role="status" id="quotaEvidenceBanner"></div>
   <div class="callout" role="status" id="coverageBanner"></div>
   <div class="callout" role="status" id="myStatusBanner"></div>
 

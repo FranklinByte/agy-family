@@ -12,7 +12,7 @@ import {
 import { buildFamilyFeed } from '../family-feed.mjs';
 import { ackNotices } from '../notices.mjs';
 import { deviceIpStatements } from '../device-ips.mjs';
-import { archiveQuotaReading, deviceAccountStatements, recordQuotaReadings } from '../stats/quota-audit.mjs';
+import { archiveQuotaReading, deviceAccountStatements, maybeRefreshQuotaEvidence, recordQuotaReadings } from '../stats/quota-audit.mjs';
 
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
@@ -1329,6 +1329,12 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       now,
       fetchFn,
     });
+
+    // Every sync may settle an unclaimed quota drop (a reading, or a device catching up): the records are refreshed
+    // every few minutes, after the response where the runtime allows it. Never fails the sync.
+    const evidenceRefresh = maybeRefreshQuotaEvidence(db, { settings, now, fetchFn });
+    if (defer) defer(evidenceRefresh);
+    else await evidenceRefresh;
 
     // Legacy uploaders withhold coverage after any incomplete ACK, even on their final batch.
     const finalBatch = body.incompleteSync === undefined

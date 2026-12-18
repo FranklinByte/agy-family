@@ -1,4 +1,4 @@
-// Unclaimed quota drops: stretches where Google's weekly quota fell but reported usage cannot account for it.
+// Unclaimed quota drops: stretches where Google's weekly quota fell while nobody reported any usage, and the records kept of them.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -36,11 +36,11 @@ async function addDevice(db, memberId, deviceId, platform, { lastSeenAt, through
 }
 
 // Neon at $3 / $15 per million input / output: 1M input + 200k output = $6.
-async function addUsage(db, memberId, deviceId, hourMs, scale = 1) {
+async function addUsage(db, memberId, deviceId, hourMs, scale = 1, model = 'Gemini 4 Neon') {
   await db.run(
     `INSERT INTO usage_buckets (member_id, device_id, bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, updated_at)
-     VALUES (?, ?, ?, 'cli', 'Gemini 4 Neon', ?, ?, 0, 0, 10, 0, ?)`,
-    [memberId, deviceId, hourMs, 1_000_000 * scale, 200_000 * scale, hourMs + H],
+     VALUES (?, ?, ?, 'cli', ?, ?, ?, 0, 0, 10, 0, ?)`,
+    [memberId, deviceId, hourMs, model, 1_000_000 * scale, 200_000 * scale, hourMs + H],
   );
 }
 
@@ -86,7 +86,7 @@ test('device account timeline: one row per run of the same state', async () => {
   assert.equal(last.status, 'verified');
 });
 
-test('a drop nobody reported is listed with each member\'s evidence; drops covered by reported usage are not', async () => {
+test('a drop nobody reported is listed with each member\'s evidence; drops while someone was using it are not', async () => {
   const db = await freshDb();
   await addMember(db, 'mA', 'Ann');
   await addMember(db, 'mB', 'Ben');
@@ -97,38 +97,41 @@ test('a drop nobody reported is listed with each member\'s evidence; drops cover
   await addDevice(db, 'mB', 'devBen0002', 'Windows', { lastSeenAt: late, throughAt: late });
   await addDevice(db, 'mC', 'devCho0003', 'Linux', { lastSeenAt: T0 + 1 * H, throughAt: T0 + 1 * H }); // went quiet early
   await addDevice(db, 'mO', 'devOwn0004', 'Windows', { lastSeenAt: late, throughAt: late });
-  // Ben was on another account during the second stretch.
-  await db.batch(deviceAccountStatements({ memberId: 'mB', deviceId: 'devBen0002', status: 'mismatch', now: T0 + 11 * H }));
-  await db.batch(deviceAccountStatements({ memberId: 'mB', deviceId: 'devBen0002', status: 'mismatch', now: T0 + 13 * H }));
+  // Ben was on another account during the unclaimed stretch.
+  await db.batch(deviceAccountStatements({ memberId: 'mB', deviceId: 'devBen0002', status: 'mismatch', now: T0 + 12 * H }));
+  await db.batch(deviceAccountStatements({ memberId: 'mB', deviceId: 'devBen0002', status: 'mismatch', now: T0 + 15 * H }));
 
-  // Three sessions by Ann that the quota follows ($6 per hour ≈ 0.6% each hour): these teach the rate.
+  // Three sessions by Ann, however much they took: someone was using it, so they are not judged.
   const readings = [];
   let pct = 95;
-  for (const startHour of [2, 5, 8]) {
+  for (const [startHour, fall] of [[2, 1.2], [5, 4], [8, 0.4]]) {
     readings.push([T0 + startHour * H, pct]);
     await addUsage(db, 'mA', 'devAnn0001', T0 + startHour * H);
     await addUsage(db, 'mA', 'devAnn0001', T0 + (startHour + 1) * H);
-    pct -= 1.2;
+    pct -= fall;
     readings.push([T0 + (startHour + 2) * H, pct]);
   }
-  // Hours 11–13: the quota falls 2.0% and nobody reported anything.
-  readings.push([T0 + 11 * H, pct]);
-  pct -= 2.0;
+  // Hours 13–15: the quota falls 2.0% and nobody reported anything from 11:00 on.
   readings.push([T0 + 13 * H, pct]);
+  pct -= 1.2;
+  readings.push([T0 + 14 * H, pct]);
+  pct -= 0.8;
+  readings.push([T0 + 15 * H, pct]);
   for (const [at, value] of readings) await recordQuotaReadings(db, quotaAt(at, Math.round(value * 10) / 10), { memberId: 'mA', now: at });
 
   const report = await computeUnclaimedDrops(db, { now: T0 + 40 * H, days: 3 });
   const gemini = report.pools.find((p) => p.key === 'gemini');
-  assert.equal(gemini.rate.basis, 'median');
-  assert.ok(Math.abs(gemini.rate.pctPerUsd - 0.1) < 0.001, 'about 1.2% per $12');
-  assert.equal(gemini.stretches.length, 1, 'only the unexplained stretch is listed');
+  assert.equal(gemini.stretches.length, 1, 'only the stretch nobody reported anything for');
 
   const s = gemini.stretches[0];
-  assert.deepEqual([s.start, s.end, s.dropPct, s.claimedUsd, s.unclaimedPct, s.status], [T0 + 11 * H, T0 + 13 * H, 2, 0, 2, 'unclaimed']);
-  assert.equal(s.startText, '12-13 19:00', 'times are Beijing time');
+  assert.deepEqual([s.start, s.end, s.dropPct, s.unclaimedPct, s.status], [T0 + 13 * H, T0 + 15 * H, 2, 2, 'unclaimed']);
+  assert.equal(s.startText, '12-13 21:00', 'times are Beijing time');
+  assert.equal(s.windowText, '12-13 19:00 – 12-13 23:15', 'from 2 h before to 15 min after');
+  assert.deepEqual(s.readings.map((r) => [r.text, r.pct, r.by]), [['12-13 21:00', 89.4, 'Ann'], ['12-13 22:00', 88.2, 'Ann'], ['12-13 23:00', 87.4, 'Ann']]);
   const kinds = Object.fromEntries(s.people.map((p) => [p.name, p.devices.map((d) => d.kind)]));
   assert.deepEqual(kinds, { Ann: ['clean'], Ben: ['other-account'], Cho: ['silent'], Owner: ['clean'] });
   assert.ok(s.people.find((p) => p.name === 'Cho').devices[0].text.includes('没有联络看板'));
+  assert.deepEqual(s.unaccounted, [{ name: 'Cho', tag: '#0003', kind: 'silent' }], 'the evidence names the one device that could still have been it');
 
   // The Claude pool never moved: nothing to report there.
   assert.deepEqual(report.pools.find((p) => p.key === 'thirdParty').stretches, []);
@@ -145,38 +148,37 @@ test('a stretch still waiting for a device to upload says so instead of accusing
   assert.equal(s.people[0].devices[0].kind, 'pending');
 });
 
-test('a drop far bigger than what was reported at the same time is listed too', async () => {
+test('usage up to 2 h before a drop claims it; usage that starts after the reading does not', async () => {
   const db = await freshDb();
   await addMember(db, 'mA', 'Ann');
   await addMember(db, 'mB', 'Ben');
   const late = T0 + 30 * H;
   await addDevice(db, 'mA', 'devAnn0001', 'macOS', { lastSeenAt: late, throughAt: late });
   await addDevice(db, 'mB', 'devBen0002', 'Windows', { lastSeenAt: late, throughAt: late });
-  // Three clean sessions teach about 0.1% per $1.
-  let pct = 95;
-  const readings = [];
-  for (const startHour of [1, 4, 7]) {
-    readings.push([T0 + startHour * H, pct]);
-    await addUsage(db, 'mA', 'devAnn0001', T0 + startHour * H, 2);
-    pct -= 1.2;
-    readings.push([T0 + (startHour + 1) * H, pct]);
+  const at = (h, m = 0) => T0 + h * H + m * 60_000;
+  await addUsage(db, 'mA', 'devAnn0001', at(10)); // Google shows it late, at 11:30–12:00
+  await addUsage(db, 'mB', 'devBen0002', at(16), 0.01); // a few cents, 1.5 h before a 1% drop: still not judged
+  await addUsage(db, 'mB', 'devBen0002', at(22)); // starts after the 21:40 reading: cannot be in it
+  for (const [t, pct] of [[at(11, 30), 90], [at(12), 87], [at(18, 20), 87], [at(18, 40), 86], [at(21), 86], [at(21, 40), 85]]) {
+    await recordQuotaReadings(db, quotaAt(t, pct), { now: t });
   }
-  // Hour 12: Ben reports $6 (about 0.6%) but the quota falls 3%.
-  readings.push([T0 + 12 * H, pct]);
-  await addUsage(db, 'mB', 'devBen0002', T0 + 12 * H);
-  pct -= 3;
-  readings.push([T0 + 13 * H, pct]);
-  for (const [at, value] of readings) await recordQuotaReadings(db, quotaAt(at, Math.round(value * 10) / 10), { now: at });
-
   const g = (await computeUnclaimedDrops(db, { now: T0 + 40 * H, days: 3 })).pools[0];
-  assert.equal(g.rate.basis, 'median');
-  assert.equal(g.stretches.length, 1);
-  const s = g.stretches[0];
-  assert.equal(s.dropPct, 3);
-  assert.ok(Math.abs(s.claimedPct - 0.6) < 0.05, 'Ben\'s reported share');
-  assert.ok(s.unclaimedPct >= 2.3 && s.unclaimedPct <= 2.5);
-  assert.equal(s.people.find((p) => p.name === 'Ben').devices[0].kind, 'reported');
-  assert.ok(g.cycle.claimedPct != null, 'the whole cycle is compared once the rate is measured');
+  assert.deepEqual(g.stretches.map((s) => [s.start, s.end, s.dropPct]), [[at(21), at(21, 40), 1]]);
+  assert.equal(g.stretches[0].people.find((p) => p.name === 'Ben').devices[0].kind, 'clean');
+});
+
+test('usage of a model the board cannot place claims drops in every pool', async () => {
+  const db = await freshDb();
+  await addMember(db, 'mA', 'Ann');
+  const late = T0 + 30 * H;
+  await addDevice(db, 'mA', 'devAnn0001', 'macOS', { lastSeenAt: late, throughAt: late });
+  await addUsage(db, 'mA', 'devAnn0001', T0 + 2 * H, 1, 'Mystery Model 9');
+  await addUsage(db, 'mA', 'devAnn0001', T0 + 8 * H, 1, 'Gemini 4 Neon');
+  const q = (t, claude) => ({ configured: true, source: 'sync', observedAt: t, gemini: { weeklyPct: 90, weeklyResetAt: RESET }, thirdParty: { weeklyPct: claude, weeklyResetAt: RESET } });
+  for (const [t, claude] of [[T0 + 2 * H, 80], [T0 + 3 * H, 79], [T0 + 8 * H, 79], [T0 + 9 * H, 78]]) await recordQuotaReadings(db, q(t, claude), { now: t });
+  const claude = (await computeUnclaimedDrops(db, { now: T0 + 40 * H, days: 3 })).pools.find((p) => p.key === 'thirdParty');
+  // The unknown model covers 02:00–03:00; Gemini usage does not explain a Claude drop.
+  assert.deepEqual(claude.stretches.map((s) => s.start), [T0 + 8 * H]);
 });
 
 test('the reading archive keeps every device\'s full-precision readings, all four pools, and exports them', async () => {

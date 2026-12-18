@@ -85,7 +85,7 @@ else's usage is missing; (2) after the first install, fixing things must not req
   mismatch, a replaced launcher, a disabled hook or one pointing elsewhere as `client.modified` / `hook.off`
   evidence (once a day per device). The owner's detailed report adds the stop list, figures, timing and the
   Desktop App hub facts. Someone who edits the client can also fake its report; the backstop stays Google's pool
-  figures (额度核对, which now also sums unclaimed drops by member: on another account / out of touch / reported /
+  figures (额度核对, which also sums the recorded unclaimed drops by member: on another account / out of touch /
   synced with no family use).
 - **本周期 = the weekly quota window** (`getPeriodWindow(..., { weeklyResetAt })`, `stats/board.mjs`): the board's
   default range since 2026-12-14 (owner's request — the page used to open on 今日, which looked like a reset at
@@ -97,16 +97,30 @@ else's usage is missing; (2) after the first install, fixing things must not req
   is archived in `quota_reading_log` (400 days; unchanged repeats from one device at most every 10 min; hand-typed
   figures excluded); 额度核对 → 导出读数存档 downloads the last 30 days as CSV (`GET /api/admin/quota-readings`).
   The board's sync interval was lowered to 60 s on 2026-12-13 so active devices read the quota every minute.
-- **Unclaimed quota drops** (`stats/quota-audit.mjs`, 家庭组管理 → 额度核对, `GET /api/admin/quota-audit`): every
-  accepted weekly-pool reading is stored (`quota_readings`, 35 days) and every device's account state over time
-  (`device_account_log`, 60 days). Each interval in which the pool fell is compared with the usage reported around
-  it (buckets touching the interval ±1 h count in full, erring towards "claimed"); neighbouring unexplained
-  intervals are joined, and a stretch with ≥ 0.05% unclaimed on full-precision readings (≥ 0.3% on readings
-  rounded to 0.1% by older clients), and more than half of its drop, is listed with what
-  every device was doing: reported usage, synced past it with nothing, on another account, silent, or not yet
-  synced (`waiting` for 24 h). The $→% rate is the median over ≥ 3 reported stretches; until then a rough average
-  of stretches that had reported usage, and the whole-cycle comparison is not shown. 复制证据 gives text for the
-  members' group. The 25% shares are still computed as before; nothing is taken away from anyone.
+- **Unclaimed quota drops = evidence** (`stats/quota-audit.mjs`, 家庭组管理 → 额度核对, `GET /api/admin/quota-audit`),
+  reworked 2026-12-18 for the owner's plan to seat a 6th Google-family member who must not use Antigravity (no client
+  for them; "上车不能用反重力，违者清退"): with every Antigravity user's devices on the client, quota that disappears
+  while nobody reports anything is someone using the family account without it.
+  - Rule, no $→% rate anywhere: an interval between two accepted readings (`quota_readings`, which only keeps new lows
+    within a reset window) is unclaimed only if **no usage at all** of that pool was reported for any hour touching
+    [drop start − 2 h, reading + 15 min) (`CLAIM_LOOKBACK_MS`, `CLOCK_SLACK_MS`), by anyone (removed or departed
+    members too; a model the board cannot place counts for every pool). Neighbouring unclaimed intervals join into a
+    stretch, listed from 0.05% (full precision) / 0.3% (0.1-rounded). Stretches where somebody was using the pool are
+    never judged: the old median-rate audit called four busy stretches "unclaimed" (rate 0.023 %/$ vs the board's
+    ~0.066; per-stretch drop/claim varies over 5×). Replayed on the live readings (12-14 … 12-18): 163 Gemini and 19 Claude drops,
+    every one had usage within ±30 min; 0 flagged.
+  - Why new lows only: devices send stale cached values, and Google's weekly figure sometimes creeps back up
+    (12-18 14:15 → 15:42: 17.83% → 18.20% with the 5 h pool unchanged). A drop in the new-lows series is quota spent;
+    drops hidden after such a rise are missed (conservative).
+  - Each stretch lists every member's devices (synced past it / on another account / out of touch / no client /
+    `waiting` while a device may still upload, 24 h) plus the readings and who read them, and `unaccounted`: the
+    devices or people that cannot be ruled out. Members who joined after the stretch are not listed.
+  - **Kept for good** in `quota_evidence` (no retention): recorded once when a stretch turns `unclaimed`, updated while
+    it grows, marked `cleared_at` / `claimed-later` (never deleted) if late usage explains it. A new record pushes
+    one webhook alert (`quota.unclaimed`, only if a webhook is set — none on the live board) and raises a red banner on
+    the owner's board (`payload.quotaEvidence`, admin only) with 查看证据 / 知道了 (`POST /api/admin/quota-evidence/ack`;
+    records stay). Refreshed after member syncs at most every 10 min (`maybeRefreshQuotaEvidence`, deferred) and on
+    every open of 额度核对. 复制证据 gives the text for the members' group. Nothing is taken from anyone's share.
 - **Family notices** (`packages/server-core/src/notices.mjs`, `ui/script-notices.mjs`, `ui/styles-notices.mjs`):
   the admin posts plain-text notices under 家庭组管理 → 公告管理 (`/api/admin/notices`); everyone who can open the
   board reads them from the 公告 button or at `/notices` (`GET /api/notices`, same access rule as the board).

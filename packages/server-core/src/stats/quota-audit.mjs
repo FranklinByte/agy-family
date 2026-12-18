@@ -1,20 +1,24 @@
 // Unclaimed quota drops (family branch), for the owner: stretches of time in which Google's weekly quota for the
-// family account went down noticeably but the usage the members' devices reported cannot account for it.
+// family account went down noticeably while nobody reported any usage at all (see CLAIM_LOOKBACK_MS for the rule).
+// With every member's devices running the client, that is someone using the family account without it.
 //
 // The board does not hand that consumption to anyone (the 25% shares are still worked out as before); it lists each
-// such stretch with the evidence the members can discuss: the quota readings before and after, what every member
-// reported for that time, and what every device was doing (synced past it with nothing to report, signed in to
-// another account, or not synced since). Nothing here is shown on the public board.
+// such stretch with the evidence the members can discuss: the quota readings and who read them, the window in which
+// nothing was reported, and what every device was doing (synced past it with nothing to report, signed in to
+// another account, or not synced since). Each one is also written down for good (quota_evidence). Nothing here is
+// shown on the public board.
 //
 // Inputs, all recorded by the board itself:
-//   quota_readings      every accepted reading of the weekly pools, one series (deduplicated, kept 400 days)
+//   quota_readings      every accepted reading of the weekly pools, one series that only records new lows within a
+//                       reset window (devices send stale cached values, and Google's weekly figure sometimes creeps
+//                       back up): so a drop in it is always quota really spent (kept 400 days)
 //   quota_reading_log   the archive: every reading every device sent, all four pools, full precision (400 days)
 //   device_account_log  per device, which account state its syncs reported and from when to when (kept 60 days)
 //   usage_buckets       hourly usage per device and model (already there)
 
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
-import { computeBucketCostParts } from './pricing-format.mjs';
 import { classifyQuotaPoolForModel } from './quota-reconcile.mjs';
+import { sendDedupedAlert } from '../webhooks.mjs';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -142,8 +146,9 @@ export const CREATE_DEVICE_ACCOUNT_LOG_SQL = `CREATE TABLE IF NOT EXISTS device_
 const sameReset = (a, b) => (!a && !b) || (Boolean(a) && Boolean(b) && Math.abs(a - b) <= RESET_TOLERANCE);
 
 /**
- * Stores the weekly pool readings of an accepted master quota. Within one reset window the remaining share only
- * goes down; a higher value is a stale or rounded reading from a slower device and is skipped.
+ * Stores the weekly pool readings of an accepted master quota. Within one reset window only new lows are kept: a
+ * higher value is a stale or rounded reading from a slower device, or Google's figure creeping back up (seen on
+ * 12-18: 17.83% → 18.20% with nobody using it), and is skipped either way.
  */
 export async function recordQuotaReadings(db, quota, { memberId = null, now = Date.now() } = {}) {
   if (!quota?.configured || quota.source === 'manual') return;
@@ -196,34 +201,31 @@ export function deviceAccountStatements({ memberId, deviceId, status, now = Date
   ];
 }
 
-function median(values) {
-  const v = values.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
-  if (!v.length) return null;
-  const mid = Math.floor(v.length / 2);
-  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
-}
-
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 const round4 = (n) => Math.round((Number(n) || 0) * 10_000) / 10_000;
 
-/**
- * Usage (USD) of one pool that could belong to (start, end]. Readings lag the usage behind them and usage is
- * stored per hour, so every bucket whose hour touches the stretch widened by an hour on each side counts in full:
- * this errs towards "claimed", never towards accusing someone.
- */
-function claimedIn(buckets, start, end) {
+// The rule (no conversion between dollars and quota anywhere): a drop is unclaimed only when nobody reported any
+// usage of that pool from CLAIM_LOOKBACK_MS before the drop began until CLOCK_SLACK_MS after the reading that showed
+// it. Google's reading trails the usage behind it (by up to about an hour), the devices' clocks differ by minutes,
+// and usage is stored per hour, so every hour that touches that window counts. Usage after the window cannot be in
+// the reading. A stretch in which somebody was using the pool is never judged, however big the drop: how much quota
+// a dollar takes varies several-fold from one stretch to the next, too much to accuse anyone with. Checked against
+// two weeks of the family's readings (Gemini and Claude): every drop had usage within half an hour of it.
+export const CLAIM_LOOKBACK_MS = 2 * HOUR;
+export const CLOCK_SLACK_MS = 15 * MIN;
+
+/** Whether anything of one pool was reported for an hour touching [from, to), by member and by device. */
+function claimedIn(buckets, from, to) {
   const byMember = new Map();
   const byDevice = new Map();
   let total = 0;
-  const from = start - HOUR;
-  const to = end + HOUR;
   for (const b of buckets) {
     if (b.hour + HOUR <= from || b.hour >= to) continue;
-    total += b.usd;
-    byMember.set(b.memberId, (byMember.get(b.memberId) || 0) + b.usd);
+    total += b.weight;
+    byMember.set(b.memberId, (byMember.get(b.memberId) || 0) + b.weight);
     const dk = b.memberId + '\u0000' + b.deviceId;
-    byDevice.set(dk, (byDevice.get(dk) || 0) + b.usd);
+    byDevice.set(dk, (byDevice.get(dk) || 0) + b.weight);
   }
   return { total, byMember, byDevice };
 }
@@ -244,42 +246,10 @@ function declineIntervals(readings) {
 }
 
 /**
- * Consecutive readings of one reset window, grouped into stretches of continuous decline (one stretch per
- * "someone was using it" period). Each stretch: { start, end, startPct, endPct, drop, startBy, endBy }.
- */
-function declineStretches(readings) {
-  const out = [];
-  let cur = null;
-  for (let i = 1; i < readings.length; i++) {
-    const a = readings[i - 1];
-    const b = readings[i];
-    if (!sameReset(a.resetAt, b.resetAt)) {
-      cur = null;
-      continue;
-    }
-    const drop = a.pct - b.pct;
-    if (drop > 0.0001) {
-      if (!cur) {
-        cur = { start: a.at, end: b.at, startPct: a.pct, endPct: b.pct, startBy: a.memberId, endBy: b.memberId, resetAt: b.resetAt };
-        out.push(cur);
-      } else {
-        cur.end = b.at;
-        cur.endPct = b.pct;
-        cur.endBy = b.memberId;
-      }
-      cur.drop = round4(cur.startPct - cur.endPct);
-    } else {
-      cur = null;
-    }
-  }
-  return out;
-}
-
-/**
  * Across every unclaimed stretch (all pools), where each member's devices were: on another account, out of touch,
- * reporting usage, or synced past it with no family usage (which clears them for that stretch). A member who keeps
- * being "on another account" or "out of touch" exactly when quota disappears is the pattern worth a conversation;
- * the per-stretch details stay the evidence.
+ * or synced past it with no family usage (which clears them for that stretch). A member who keeps being "on another
+ * account" or "out of touch" exactly when quota disappears is the pattern worth a conversation; the per-stretch
+ * details stay the evidence.
  */
 export function summarizeByMember(members, pools) {
   const out = members.map((m) => ({
@@ -307,7 +277,8 @@ export function summarizeByMember(members, pools) {
           row.otherAccount.n++;
           row.otherAccount.pct += Number(st.unclaimedPct) || 0;
         }
-        if (kinds.has('silent') || kinds.has('unsynced')) {
+        // No device at all counts as out of touch: the board knows nothing about what they did.
+        if (kinds.has('silent') || kinds.has('unsynced') || !person.devices.length) {
           row.silent.n++;
           row.silent.pct += Number(st.unclaimedPct) || 0;
         }
@@ -324,35 +295,30 @@ export function summarizeByMember(members, pools) {
   return out;
 }
 
-function deviceNote({ device, usd, pctPerUsd, accountRows, start, end, now, zh }) {
+function deviceNote({ device, accountRows, from, to, now, zh }) {
   const tag = '#' + String(device.device_id || '').slice(-4);
   const through = Number(device.through_at) || 0;
   const seen = Number(device.last_seen_at) || 0;
-  const during = accountRows.filter((r) => r.last_at >= start - 15 * MIN && r.first_at <= end + 15 * MIN);
+  const during = accountRows.filter((r) => r.last_at >= from - 15 * MIN && r.first_at <= to);
   const mismatch = during.some((r) => r.status === 'mismatch');
   const verified = during.some((r) => r.status === 'verified');
   let kind;
   let text;
-  if (usd > 0.005) {
-    kind = 'reported';
-    text = zh
-      ? '期间上报 $' + round2(usd) + (pctPerUsd ? '（约 ' + round2(usd * pctPerUsd) + '% 额度）' : '')
-      : 'reported $' + round2(usd) + (pctPerUsd ? ' (about ' + round2(usd * pctPerUsd) + '%)' : '');
-  } else if (mismatch && !verified) {
+  if (mismatch && !verified) {
     kind = 'other-account';
-    text = zh ? '这段时间登录的是非家庭组账号（用量不计入）' : 'signed in to a non-family account at the time';
-  } else if (through >= end) {
+    text = zh ? '这段时间登录的是非家庭组账号（它的用量不算家庭额度）' : 'signed in to a non-family account at the time';
+  } else if (through >= to) {
     kind = 'clean';
-    text = zh ? '已同步到这段之后，期间没有家庭组账号的用量' : 'synced past this stretch with no family-account usage in it';
-  } else if (seen && seen < start) {
+    text = zh ? '已同步过这段时间，期间没有用家庭组账号' : 'synced past this stretch with no family-account usage in it';
+  } else if (seen && seen < from) {
     kind = 'silent';
     text = zh
       ? '这段时间没有联络看板（最后一次 ' + fmtTime(seen) + '）'
       : 'not in touch with the board at the time (last seen ' + fmtTime(seen) + ')';
   } else {
-    kind = now - end < SYNC_GRACE_MS ? 'pending' : 'unsynced';
+    kind = now - to < SYNC_GRACE_MS ? 'pending' : 'unsynced';
     text = zh
-      ? '还没同步到这段之后（最后同步到 ' + (through ? fmtTime(through) : '从未') + '），这段的用量可能还没传上来'
+      ? '还没同步过这段时间（最后同步到 ' + (through ? fmtTime(through) : '从未') + '），这段的用量可能还没传上来'
       : 'has not synced past this stretch yet (synced up to ' + (through ? fmtTime(through) : 'never') + ')';
   }
   if (!during.length && kind === 'clean') {
@@ -368,31 +334,43 @@ function fmtTime(ms) {
   return p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
 }
 
+// A long stretch keeps its first and last readings and an even spread in between.
+const STRETCH_READINGS_SHOWN = 12;
+function spread(list, n) {
+  if (list.length <= n) return list;
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(list[Math.round((i * (list.length - 1)) / (n - 1))]);
+  return out;
+}
+
 /**
- * The owner's report. `lang` only picks the wording of the device notes.
- * Returns { generatedAt, minUnclaimedPct, pools: [{ key, label, readings, from, rate, cycle, stretches }] } where
- * `stretches` lists, newest first, the stretches with an unclaimed part of at least MIN_UNCLAIMED_PCT.
+ * The owner's report over the last `days`. `lang` only picks the wording of the device notes.
+ * Returns { generatedAt, since, rule, pools: [{ key, label, readings, from, stretches }], members } where `stretches`
+ * lists, newest first, the unclaimed stretches of at least MIN_UNCLAIMED_PCT (MIN_UNCLAIMED_PCT_FINE for
+ * full-precision readings): `waiting` while a device may still upload usage for it, `unclaimed` once every device
+ * has had the chance.
  */
 export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(), lang = 'zh', days = 14 } = {}) {
+  void settings;
   const zh = lang !== 'en';
   const since = now - days * DAY;
-  // The owner last, as everywhere on the board.
-  // Members who handed their seat on (seat-transfer.mjs) within the window count too, for what they used before
-  // leaving: without them their hours would look unclaimed. They are only listed for stretches that began before.
+  // The owner last, as everywhere on the board. Members who handed their seat on (seat-transfer.mjs) within the
+  // window are listed for the stretches that began before they left.
   const members = (await db.all(
-    "SELECT id, name, role, active, left_at FROM members WHERE active = 1 OR (left_at IS NOT NULL AND left_at >= ?) ORDER BY (role = 'manager') ASC, created_at ASC",
+    "SELECT id, name, role, active, left_at, created_at FROM members WHERE active = 1 OR (left_at IS NOT NULL AND left_at >= ?) ORDER BY (role = 'manager') ASC, created_at ASC",
     [since - DAY],
-  ).catch(() => db.all("SELECT id, name, role FROM members WHERE active = 1 ORDER BY (role = 'manager') ASC, created_at ASC"))) || [];
-  const nameOf = new Map(members.map((m) => [m.id, m.name]));
+  ).catch(() => db.all("SELECT id, name, role, created_at FROM members WHERE active = 1 ORDER BY (role = 'manager') ASC, created_at ASC"))) || [];
+  const nameOf = new Map(((await db.all('SELECT id, name FROM members').catch(() => [])) || []).map((m) => [m.id, m.name]));
   const devices = (await db.all(
     `SELECT d.member_id, d.device_id, d.platform, d.last_seen_at, c.through_at FROM member_devices d
      LEFT JOIN device_sync_coverage c ON c.member_id = d.member_id AND c.device_id = d.device_id`,
   )) || [];
   const accountLog = (await db.all('SELECT member_id, device_id, status, first_at, last_at FROM device_account_log WHERE last_at >= ?', [since - DAY]).catch(() => [])) || [];
+  // Everyone's usage counts as a claim, whoever reported it (a removed member's too): this errs towards "claimed".
   const rawBuckets = (await db.all(
-    `SELECT member_id, device_id, bucket_hour_ms, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd
+    `SELECT member_id, device_id, bucket_hour_ms, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps
      FROM usage_buckets WHERE bucket_hour_ms >= ?`,
-    [since - HOUR],
+    [since - DAY],
   )) || [];
 
   const pools = [];
@@ -405,47 +383,26 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
     }));
     const buckets = [];
     for (const b of rawBuckets) {
-      if (!nameOf.has(b.member_id)) continue;
-      if (classifyQuotaPoolForModel(normalizeModelName(b.model)) !== pool.key) continue;
-      const parts = computeBucketCostParts(b, settings);
-      const usd = parts.inputUsd + parts.outputUsd + parts.cacheReadUsd;
-      if (usd > 0) buckets.push({ memberId: b.member_id, deviceId: b.device_id || '', hour: Number(b.bucket_hour_ms), usd });
+      // A model the board cannot place counts for every pool.
+      const fam = classifyQuotaPoolForModel(normalizeModelName(b.model));
+      if (fam && fam !== pool.key) continue;
+      const weight = (Number(b.steps) || 0) + (Number(b.input_tokens) || 0) + (Number(b.output_tokens) || 0) +
+        (Number(b.cache_read_tokens) || 0) + (Number(b.thinking_tokens) || 0);
+      if (weight > 0) buckets.push({ memberId: b.member_id, deviceId: b.device_id || '', hour: Number(b.bucket_hour_ms), weight });
     }
-    const stretches = declineStretches(readings).map((x) => ({ ...x, claimed: claimedIn(buckets, x.start, x.end) }));
 
-    // How much quota a dollar of reported usage takes. Only stretches that had reported usage teach it: a stretch
-    // nobody reported anything for would otherwise be "explained" by everyone else's usage.
-    const taught = stretches.filter((x) => x.claimed.total > 0);
-    // Full-precision stretches are usable from much smaller sessions.
-    const samples = taught
-      .filter((x) => (isFinePct(x.startPct) || isFinePct(x.endPct) ? x.drop >= 0.05 && x.claimed.total >= 0.5 : x.drop >= 0.3 && x.claimed.total >= 3))
-      .map((x) => x.drop / x.claimed.total);
-    let rate = null;
-    if (samples.length >= 3) {
-      rate = { pctPerUsd: median(samples), basis: 'median', samples: samples.length };
-    } else if (taught.length) {
-      const drop = taught.reduce((sum, x) => sum + x.drop, 0);
-      const usd = taught.reduce((sum, x) => sum + x.claimed.total, 0);
-      if (drop > 0 && usd > 0) rate = { pctPerUsd: drop / usd, basis: 'average', samples: taught.length };
-    }
-    const k = rate ? rate.pctPerUsd : null;
-
-    // Judge each interval between two readings, then join neighbouring unexplained ones into one stretch.
-    const intervals = declineIntervals(readings).map((x) => {
-      const claimed = claimedIn(buckets, x.start, x.end);
-      const expected = k ? claimed.total * k : 0;
-      return { ...x, unexplained: expected < x.drop * 0.5 };
-    });
+    // Judge each interval between two readings, then join neighbouring unclaimed ones into one stretch.
     const groups = [];
-    for (const x of intervals) {
+    for (const x of declineIntervals(readings)) {
+      if (claimedIn(buckets, x.start - CLAIM_LOOKBACK_MS, x.end + CLOCK_SLACK_MS).total > 0) continue;
       const last = groups[groups.length - 1];
-      if (x.unexplained && last && last.lastIndex === x.index - 1 && sameReset(last.resetAt, x.resetAt)) {
+      if (last && last.lastIndex === x.index - 1 && sameReset(last.resetAt, x.resetAt)) {
         last.end = x.end;
         last.endPct = x.endPct;
         last.endBy = x.endBy;
         last.lastIndex = x.index;
-      } else if (x.unexplained) {
-        groups.push({ start: x.start, end: x.end, startPct: x.startPct, endPct: x.endPct, startBy: x.startBy, endBy: x.endBy, resetAt: x.resetAt, lastIndex: x.index });
+      } else {
+        groups.push({ start: x.start, end: x.end, startPct: x.startPct, endPct: x.endPct, startBy: x.startBy, endBy: x.endBy, resetAt: x.resetAt, firstIndex: x.index - 1, lastIndex: x.index });
       }
     }
 
@@ -453,27 +410,33 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
     for (const g of groups) {
       const fine = isFinePct(g.startPct) || isFinePct(g.endPct);
       const drop = fine ? round4(g.startPct - g.endPct) : round1(g.startPct - g.endPct);
-      const claimed = claimedIn(buckets, g.start, g.end);
-      const claimedPct = k ? claimed.total * k : 0;
-      const unclaimed = fine ? round4(drop - claimedPct) : round1(drop - claimedPct);
-      if (unclaimed < (fine ? MIN_UNCLAIMED_PCT_FINE : MIN_UNCLAIMED_PCT) || unclaimed < drop * 0.5) continue;
-      const people = members.filter((m) => !m.left_at || Number(m.left_at) > g.start).map((m) => {
-        const mine = devices.filter((d) => d.member_id === m.id);
-        const notes = mine.map((d) => deviceNote({
-          device: d,
-          usd: claimed.byDevice.get(m.id + '\u0000' + d.device_id) || 0,
-          pctPerUsd: k,
-          accountRows: accountLog.filter((r) => r.member_id === m.id && r.device_id === d.device_id),
-          start: g.start,
-          end: g.end,
-          now,
-          zh,
-        }));
-        const usd = claimed.byMember.get(m.id) || 0;
-        return { memberId: m.id, name: m.name, role: m.role, ...(m.left_at ? { leftAt: Number(m.left_at) } : {}), usd: round2(usd), pct: k ? round2(usd * k) : null, devices: notes };
-      });
+      if (drop < (fine ? MIN_UNCLAIMED_PCT_FINE : MIN_UNCLAIMED_PCT)) continue;
+      const from = g.start - CLAIM_LOOKBACK_MS;
+      const to = g.end + CLOCK_SLACK_MS;
+      const people = members
+        .filter((m) => (!m.left_at || Number(m.left_at) > g.start) && (!m.created_at || Number(m.created_at) <= g.end))
+        .map((m) => {
+          const notes = devices.filter((d) => d.member_id === m.id).map((d) => deviceNote({
+            device: d,
+            accountRows: accountLog.filter((r) => r.member_id === m.id && r.device_id === d.device_id),
+            from,
+            to,
+            now,
+            zh,
+          }));
+          return { memberId: m.id, name: m.name, role: m.role, ...(m.left_at ? { leftAt: Number(m.left_at) } : {}), devices: notes };
+        });
       const open = people.some((p) => p.devices.some((d) => d.kind === 'pending'));
+      // Devices that could still have been the ones using it: the evidence says so plainly.
+      const unaccounted = [];
+      for (const p of people) {
+        for (const d of p.devices) if (d.kind === 'silent' || d.kind === 'unsynced') unaccounted.push({ name: p.name, tag: d.tag, kind: d.kind });
+        if (!p.devices.length) unaccounted.push({ name: p.name, tag: '', kind: 'no-device' });
+      }
       flagged.push({
+        id: pool.reading + ':' + g.start,
+        pool: pool.key,
+        label: pool.label,
         start: g.start,
         end: g.end,
         startText: fmtTime(g.start),
@@ -481,31 +444,178 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
         startPct: g.startPct,
         endPct: g.endPct,
         dropPct: drop,
-        claimedUsd: round2(claimed.total),
-        claimedPct: round2(claimedPct),
-        unclaimedPct: unclaimed,
+        // All of it: nothing was reported around it.
+        unclaimedPct: drop,
+        windowStart: from,
+        windowEnd: to,
+        windowText: fmtTime(from) + ' – ' + fmtTime(to),
         readBy: [nameOf.get(g.startBy) || '', nameOf.get(g.endBy) || ''],
-        // `waiting`: a device may still upload usage for this stretch; `unclaimed`: everyone has had the chance.
+        readings: spread(readings.slice(g.firstIndex, g.lastIndex + 1), STRETCH_READINGS_SHOWN)
+          .map((r) => ({ at: r.at, text: fmtTime(r.at), pct: r.pct, by: nameOf.get(r.memberId) || '' })),
         status: open ? 'waiting' : 'unclaimed',
+        unaccounted,
         people,
       });
     }
 
-    const cycleResetAt = readings.length ? readings[readings.length - 1].resetAt : null;
-    const inCycle = stretches.filter((s) => sameReset(s.resetAt, cycleResetAt));
-    const cycleDrop = round4(inCycle.reduce((sum, x) => sum + x.drop, 0));
-    // Comparing the whole cycle needs a rate measured on its own (median of reported stretches), not one derived
-    // from the same totals.
-    const cycleClaimed = rate && rate.basis === 'median' ? round1(inCycle.reduce((sum, x) => sum + x.claimed.total, 0) * k) : null;
     pools.push({
       key: pool.key,
       label: pool.label,
       readings: readings.length,
       from: readings.length ? readings[0].at : null,
-      rate: rate ? { pctPerUsd: Math.round(rate.pctPerUsd * 10_000) / 10_000, basis: rate.basis, samples: rate.samples } : null,
-      cycle: { resetAt: cycleResetAt, dropPct: cycleDrop, claimedPct: cycleClaimed },
       stretches: flagged.reverse(),
     });
   }
-  return { generatedAt: now, minUnclaimedPct: MIN_UNCLAIMED_PCT, minUnclaimedPctFine: MIN_UNCLAIMED_PCT_FINE, pools, members: summarizeByMember(members, pools) };
+  return {
+    generatedAt: now,
+    since,
+    rule: { lookbackMin: CLAIM_LOOKBACK_MS / MIN, slackMin: CLOCK_SLACK_MS / MIN, graceHours: SYNC_GRACE_MS / HOUR, days },
+    minUnclaimedPct: MIN_UNCLAIMED_PCT,
+    minUnclaimedPctFine: MIN_UNCLAIMED_PCT_FINE,
+    pools,
+    members: summarizeByMember(members, pools),
+  };
+}
+
+// --- Permanent evidence -------------------------------------------------------------------------------------------
+// Every stretch that ends up unclaimed is written down once with everything shown for it, and kept for good (no
+// retention): a family member asked to leave over it can be shown exactly what the board saw. While a stretch is
+// still inside the report window it is kept up to date (it may grow with the next reading); if late usage makes it
+// claimed after all, the record stays but is marked cleared, with the reason.
+
+export const CREATE_QUOTA_EVIDENCE_SQL = `CREATE TABLE IF NOT EXISTS quota_evidence (
+  id TEXT PRIMARY KEY,
+  pool TEXT NOT NULL,
+  start_at INTEGER NOT NULL,
+  end_at INTEGER NOT NULL,
+  drop_pct REAL NOT NULL,
+  evidence_json TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  acked_at INTEGER,
+  cleared_at INTEGER,
+  cleared_reason TEXT
+)`;
+
+// Refreshing the report on every sync would be wasteful: members sync every minute.
+export const EVIDENCE_REFRESH_EVERY_MS = 10 * MIN;
+const lastRefreshByDb = new WeakMap();
+
+function evidenceRow(r) {
+  let evidence = {};
+  try {
+    evidence = JSON.parse(r.evidence_json || '{}');
+  } catch {
+    // A damaged record still shows its numbers.
+  }
+  return {
+    id: r.id,
+    pool: r.pool,
+    start: Number(r.start_at),
+    end: Number(r.end_at),
+    dropPct: Number(r.drop_pct),
+    recordedAt: Number(r.recorded_at),
+    recordedText: fmtTime(r.recorded_at),
+    updatedAt: Number(r.updated_at),
+    ackedAt: Number(r.acked_at) || null,
+    clearedAt: Number(r.cleared_at) || null,
+    clearedReason: r.cleared_reason || '',
+    evidence,
+  };
+}
+
+/** Every record, newest first. */
+export async function listQuotaEvidence(db) {
+  const rows = (await db.all('SELECT * FROM quota_evidence ORDER BY start_at DESC').catch(() => [])) || [];
+  return rows.map(evidenceRow);
+}
+
+/** For the owner's board: how many records nobody has looked at yet, and the newest of them. */
+export async function quotaEvidenceSummary(db) {
+  const open = (await db.all('SELECT * FROM quota_evidence WHERE cleared_at IS NULL AND acked_at IS NULL ORDER BY start_at DESC').catch(() => [])) || [];
+  if (!open.length) return { open: 0, latest: null };
+  const latest = evidenceRow(open[0]);
+  return {
+    open: open.length,
+    latest: { id: latest.id, label: latest.evidence.label || '', startText: latest.evidence.startText || '', endText: latest.evidence.endText || '', dropPct: latest.dropPct },
+  };
+}
+
+/** Marks every open record as seen (the banner on the owner's board goes away; the records stay). */
+export async function ackQuotaEvidence(db, { now = Date.now() } = {}) {
+  await db.run('UPDATE quota_evidence SET acked_at = ? WHERE acked_at IS NULL', [now]);
+}
+
+async function storeQuotaEvidence(db, report, { settings = {}, now, fetchFn }) {
+  const live = new Set();
+  const flagged = [];
+  for (const pool of report.pools) {
+    for (const s of pool.stretches) {
+      live.add(s.id);
+      if (s.status === 'unclaimed') flagged.push(s);
+    }
+  }
+  const existing = new Map(((await db.all('SELECT id, end_at, drop_pct, cleared_at FROM quota_evidence WHERE start_at >= ?', [report.since])) || [])
+    .map((r) => [r.id, r]));
+  for (const s of flagged) {
+    const json = JSON.stringify({ ...s, recordedRule: report.rule });
+    const row = existing.get(s.id);
+    if (!row) {
+      await db.run(
+        'INSERT OR IGNORE INTO quota_evidence (id, pool, start_at, end_at, drop_pct, evidence_json, recorded_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [s.id, s.pool, s.start, s.end, s.dropPct, json, now, now],
+      );
+      const title = '[' + (settings.boardTitle || 'agy-family') + '] 发现没人认领的额度下降';
+      const message = s.label + ' 周额度 ' + s.startText + ' – ' + s.endText + ' 从 ' + s.startPct + '% 掉到 ' + s.endPct + '%（-' + s.dropPct +
+        '%），' + s.windowText + ' 所有车友都没有上报用量。已自动存证，在看板的家庭组管理里查看。';
+      try {
+        await sendDedupedAlert({ db, alertKey: 'quota-evidence:' + s.id, kind: 'quota.unclaimed', title, message, settings, payload: { id: s.id, pool: s.pool, dropPct: s.dropPct }, now, fetchFn });
+      } catch {
+        // The record is what matters; a failed push is not retried.
+      }
+    } else if (row.cleared_at || Number(row.end_at) !== s.end || Number(row.drop_pct) !== s.dropPct) {
+      await db.run(
+        'UPDATE quota_evidence SET end_at = ?, drop_pct = ?, evidence_json = ?, updated_at = ?, cleared_at = NULL, cleared_reason = NULL WHERE id = ?',
+        [s.end, s.dropPct, json, now, s.id],
+      );
+    }
+  }
+  for (const [id, row] of existing) {
+    if (row.cleared_at || live.has(id)) continue;
+    await db.run('UPDATE quota_evidence SET cleared_at = ?, cleared_reason = ? WHERE id = ?', [now, 'claimed-later', id]);
+  }
+}
+
+/**
+ * Works out the report, writes down any new unclaimed stretch (and tells the owner through the board's webhook, if
+ * one is set), and returns the report with every record attached as `evidence` and the per-member summary taken
+ * from the records that stand.
+ */
+export async function refreshQuotaEvidence(db, { settings = {}, now = Date.now(), lang = 'zh', fetchFn = globalThis.fetch } = {}) {
+  const report = await computeUnclaimedDrops(db, { settings, now, lang });
+  await storeQuotaEvidence(db, report, { settings, now, fetchFn });
+  lastRefreshByDb.set(db, now);
+  const evidence = await listQuotaEvidence(db);
+  const standing = evidence.filter((e) => !e.clearedAt);
+  const people = new Map();
+  for (const e of standing) for (const p of e.evidence.people || []) if (!people.has(p.memberId)) people.set(p.memberId, { id: p.memberId, name: p.name, role: p.role });
+  const owners = [...people.values()].sort((a, b) => (a.role === 'manager') - (b.role === 'manager'));
+  return {
+    ...report,
+    evidence,
+    members: summarizeByMember(owners, [{ stretches: standing.map((e) => ({ ...e.evidence, status: 'unclaimed', unclaimedPct: e.dropPct })) }]),
+  };
+}
+
+/** After a sync: refreshes the records at most every EVIDENCE_REFRESH_EVERY_MS. Never throws. */
+export async function maybeRefreshQuotaEvidence(db, { settings = {}, now = Date.now(), fetchFn = globalThis.fetch } = {}) {
+  const last = lastRefreshByDb.get(db) || 0;
+  if (now - last < EVIDENCE_REFRESH_EVERY_MS && now >= last) return false;
+  lastRefreshByDb.set(db, now);
+  try {
+    await refreshQuotaEvidence(db, { settings, now, fetchFn });
+    return true;
+  } catch {
+    return false;
+  }
 }

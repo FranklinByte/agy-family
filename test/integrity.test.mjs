@@ -116,17 +116,19 @@ test('a modified client or a switched-off hook becomes evidence on the board, on
 });
 
 test('unclaimed drops are summed up per member by where their devices were', () => {
-  const members = [{ id: 'a', name: 'Ann', role: 'member' }, { id: 'b', name: 'Bob', role: 'member' }];
+  const members = [{ id: 'a', name: 'Ann', role: 'member' }, { id: 'b', name: 'Bob', role: 'member' }, { id: 'c', name: 'Cho', role: 'member' }];
   const person = (memberId, name, kinds) => ({ memberId, name, devices: kinds.map((kind) => ({ kind })) });
   const pools = [
     { stretches: [
-      { status: 'unclaimed', unclaimedPct: 4, people: [person('a', 'Ann', ['other-account']), person('b', 'Bob', ['clean'])] },
+      { status: 'unclaimed', unclaimedPct: 4, people: [person('a', 'Ann', ['other-account']), person('b', 'Bob', ['clean']), person('c', 'Cho', [])] },
       { status: 'unclaimed', unclaimedPct: 6, people: [person('a', 'Ann', ['other-account', 'clean']), person('b', 'Bob', ['silent'])] },
       { status: 'waiting', unclaimedPct: 9, people: [person('a', 'Ann', ['other-account']), person('b', 'Bob', ['pending'])] },
     ] },
     { stretches: [{ status: 'unclaimed', unclaimedPct: 1.5, people: [person('a', 'Ann', ['reported']), person('b', 'Bob', ['clean'])] }] },
   ];
-  const [ann, bob] = summarizeByMember(members, pools);
+  const [ann, bob, cho] = summarizeByMember(members, pools);
   assert.deepEqual(ann, { memberId: 'a', name: 'Ann', role: 'member', stretches: 3, unclaimedPct: 11.5, otherAccount: { n: 2, pct: 10 }, silent: { n: 0, pct: 0 }, reported: 1, clean: 0 });
   assert.deepEqual(bob, { memberId: 'b', name: 'Bob', role: 'member', stretches: 3, unclaimedPct: 11.5, otherAccount: { n: 0, pct: 0 }, silent: { n: 1, pct: 6 }, reported: 0, clean: 2 });
+  // Without any device the board knows nothing about what they did: out of touch.
+  assert.deepEqual([cho.stretches, cho.silent, cho.clean], [1, { n: 1, pct: 4 }, 0]);
 });

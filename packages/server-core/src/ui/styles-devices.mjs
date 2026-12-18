@@ -60,6 +60,9 @@ export const STYLES_DEVICES = `
   .qa-member-table tr.is-flag td:first-child { color: var(--warn); font-weight: 600; }
   .qa-item summary { cursor: pointer; font-size: 12.5px; color: var(--ink); }
   .qa-item.is-waiting { opacity: 0.8; }
+  .qa-item.is-cleared { opacity: 0.6; }
+  .qa-solid { color: var(--good); font-weight: 600; }
+  .qa-open { color: var(--warn); font-weight: 600; }
   .qa-body { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
   .qa-person { width: 100%; }
   .qa-name { font-size: 12px; font-weight: 600; color: var(--ink); }

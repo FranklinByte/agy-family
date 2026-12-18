@@ -7,7 +7,7 @@ import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { sharedClientBuilds } from '../client-download.mjs';
 import { DIAG_REQUEST_MAX_AGE_MS, loadDeviceDiagnostics, sanitizeDeviceDiag, sanitizeDiagReport } from '../device-diag.mjs';
 import { loadDeviceIpHistory } from '../device-ips.mjs';
-import { archiveQuotaReading, computeUnclaimedDrops, loadQuotaReadingLog, recordQuotaReadings } from '../stats/quota-audit.mjs';
+import { ackQuotaEvidence, archiveQuotaReading, loadQuotaReadingLog, recordQuotaReadings, refreshQuotaEvidence } from '../stats/quota-audit.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
@@ -982,11 +982,18 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     return adminJsonRes({ ok: true, deleted: id });
   }
 
-  // Stretches where the family quota went down but the reported usage cannot account for it, with evidence.
+  // Stretches where the family quota went down while nobody reported any usage, with the evidence; writes down any
+  // new one for good (quota-audit.mjs) and returns every record kept so far.
   if (request.method === 'GET' && path === '/api/admin/quota-audit') {
     const settings = await loadSettings(db, envDefaults);
     const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
-    return adminJsonRes(await computeUnclaimedDrops(db, { settings, now, lang }));
+    return adminJsonRes(await refreshQuotaEvidence(db, { settings, now, lang, fetchFn }));
+  }
+
+  // The owner has seen the records: the banner on their board goes away, the records stay.
+  if (request.method === 'POST' && path === '/api/admin/quota-evidence/ack') {
+    await ackQuotaEvidence(db, { now });
+    return adminJsonRes({ ok: true });
   }
 
   // The quota reading archive, for export (the page turns it into a CSV file).

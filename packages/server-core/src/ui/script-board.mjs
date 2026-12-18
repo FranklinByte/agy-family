@@ -1862,6 +1862,7 @@ function renderBoard(d) {
   }
   try { renderNoticeSummary(d.notices); } catch {}
   try { renderDeviceHealthBanner(d); } catch {}
+  try { renderQuotaEvidenceBanner(d); } catch {}
   const title = d.boardTitle || 'Antigravity 家庭组';
   document.getElementById('boardTitle').textContent = title;
   document.title = title;
