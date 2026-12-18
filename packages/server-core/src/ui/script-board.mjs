@@ -1532,8 +1532,13 @@ function renderMemberRows(d) {
         ? (lang === 'zh' ? '已消耗总池 ' + pUsed + '% / 限额 ' + qPct + '%（超额 +' + overDiff + '%）' : 'Used ' + pUsed + '% of pool / ' + qPct + '% limit (+' + overDiff + '%)')
         : (lang === 'zh' ? '已消耗总池 ' + pUsed + '% / 限额 ' + qPct + '%（达个人限额 ' + qUsed + '%）' : 'Used ' + pUsed + '% of pool / ' + qPct + '% limit (' + qUsed + '%)');
     } else if (memberCount <= 1) {
-      meterLeft = '<span class="meter-pct mono" style="color:var(--good)">' + (lang === 'zh' ? '份额 100%' : '100%') + '</span>';
-      meterRight = '<span class="meter-cap">' + (lang === 'zh' ? '单成员独享' : 'Solo') + '</span>';
+      // Alone on the board so far: a share the owner set (50% while the second seat is still empty) is what they
+      // get, not the whole pool.
+      const pinnedShare = !m.isAutoQuota && qPct > 0 && qPct < 100;
+      meterLeft = '<span class="meter-pct mono" style="color:var(--good)">' + (lang === 'zh' ? '份额 ' : 'Share ') + (pinnedShare ? qPct : 100) + '%</span>';
+      meterRight = '<span class="meter-cap">' + (pinnedShare
+        ? (lang === 'zh' ? '其余 ' + (Math.round((100 - qPct) * 10) / 10) + '% 待分配' : (Math.round((100 - qPct) * 10) / 10) + '% unassigned')
+        : (lang === 'zh' ? '单成员独享' : 'Solo')) + '</span>';
     } else {
       meterLeft = '<span class="meter-pct mono ' + esc(qStatus) + '">' + (m.usedUsd > 0 ? (lang === 'zh' ? '占 ' : 'Share ') + fmtPct(m.sharePct, m.usedUsd) : '0%') + '</span>';
       meterRight = '<span class="meter-cap mono">' + (lang === 'zh' ? '目标 ' : 'Target ') + qPct + '%' + esc(quotaSuffix) + '</span>';
