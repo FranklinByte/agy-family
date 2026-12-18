@@ -95,6 +95,19 @@ async function loadActiveVersionBlockedKeys(db, effectiveMin, memberId = null) {
   return activeKeys;
 }
 
+// The weekly pools' readings of the last 8 days, for splitting each pool by time (quota-timeline.mjs). Null when the
+// table is not there (a database without the quota archive): the split then falls back to the cycle's usage share.
+async function loadWeeklyPoolReadings(db, now) {
+  try {
+    return await db.all(
+      "SELECT pool, observed_at, remaining_pct, reset_at FROM quota_readings WHERE observed_at >= ? AND pool IN ('gemini-weekly', '3p-weekly') ORDER BY observed_at ASC",
+      [now - 8 * DAY_MS],
+    );
+  } catch {
+    return null;
+  }
+}
+
 function isVersionBlockedEventActive(ev, activeKeys) {
   if (!ev || ev.kind !== 'version.blocked') return true;
   if (!activeKeys || activeKeys.size === 0) return false;
@@ -490,6 +503,7 @@ export async function buildBoardPayload(
           membersRaw,
           devices: knownDeviceRows,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
+          readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
           quotasMap,
           settings,
           now,
@@ -1168,6 +1182,7 @@ export async function buildMemberDetailPayload(
           membersRaw: activeMembers,
           devices: allDevices,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
+          readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
           quotasMap,
           settings,
           now,

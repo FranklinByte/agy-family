@@ -191,6 +191,17 @@ else's usage is missing; (2) after the first install, fixing things must not req
   hid the member's bars (a new board's first member) and showed 个人份额待核对. The public "家庭额度待核对" banner
   is gone too; unreported quota is checked in the owner's 额度核对. (Client-side `/family` text and webhook alerts
   still use the window-level `pending` wording; changing those needs a client release.)
+- **Weekly pools split by time** (`stats/quota-timeline.mjs`, owner 2026-12-19 "现在就改"): each stretch between two
+  readings of a weekly pool (`quota_readings`) is charged to whoever used that pool in it, by their usage then (an
+  hourly bucket counts by the part of its hour inside the stretch); a stretch with no usage takes the hour before it
+  and the 15 minutes after it, else it is charged to nobody (`unreportedPct`, the grey 没人上报 in the tank). It
+  replaced "pool used × your share of the cycle's usage", which kept charging members who had stopped: ergou060606 was
+  idle from 12-17 20:00 and went 25.1% → 26.7% (locked) while the pool fell faster than the others' reported usage
+  (on 12-19 the split by time gives him 24.3%). The pool rate per dollar leaves out the unreported part. Without
+  readings (worker, old databases) or when the readings sit more than 2 points below the current figure, the old
+  split is used. The member panel's 核对明细 shows 只有你在用时 / 和别人同时在用时. Measured the same week: per
+  reference dollar, Carbon took about twice the pool Neon did, at models.dev's $4/$20 for Carbon (upstream #30's price,
+  which the board already had through models.dev); per-model weights from the readings are not applied (yet).
 - **Pace line in the member panel** (本周额度 cards, `memberPoolCard` in `ui/script-board.mjs`, owner 2026-12-17): the
   projection to the reset uses the last three days (today included, from `daily7d` per-pool $ × `ratePctPerUsd`), not
   the average since the week began; until the week is three days old the week so far is the window. Nothing used in

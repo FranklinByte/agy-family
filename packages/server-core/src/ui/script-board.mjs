@@ -945,6 +945,30 @@ async function loadMemberDetail(memberId, opts) {
           body = lang === 'zh' ? '暂无数据' : 'No data';
         } else if (poolObj.status === 'pending') {
           body = lang === 'zh' ? '主号已有消耗，但还没有成员上报对应用量，等同步后再分摊' : 'Waiting for reported usage before splitting';
+        } else if (a.method === 'timeline') {
+          // Split by time: each drop of the pool goes to whoever was using it when it happened.
+          const parts = [];
+          if (a.soloPct > 0) {
+            parts.push(lang === 'zh' ? '只有你在用时池子掉的 ' + a.soloPct + '%' : a.soloPct + '% lost while only you were using it');
+          }
+          if (a.sharedPct > 0) {
+            parts.push(lang === 'zh' ? '和别人同时在用时按用量分到 ' + a.sharedPct + '%' : a.sharedPct + '% as your part of what was lost while others used it too');
+          }
+          if (a.afterPct > 0) {
+            parts.push(lang === 'zh'
+              ? '读数之后又用了 ' + fmtUsd(a.afterUsd) + '，按每 $1 ≈ ' + poolObj.ratePctPerUsd + '% 折算 ' + a.afterPct + '%'
+              : 'after the reading ' + fmtUsd(a.afterUsd) + ' at ' + poolObj.ratePctPerUsd + '%/$ = ' + a.afterPct + '%');
+          }
+          const head = lang === 'zh'
+            ? '主号本周已用 ' + a.poolConsumedPct + '%' + (a.readingAt ? '（' + fmtDayTime(a.readingAt) + ' 读数）' : '') + '，按时段分：池子每掉一段，算给那段时间里在用的人'
+            : 'Pool used ' + a.poolConsumedPct + '%' + (a.readingAt ? ' (read ' + fmtDayTime(a.readingAt) + ')' : '') + ', split by time: each drop goes to whoever was using the pool then';
+          if (!parts.length) {
+            body = head + (lang === 'zh'
+              ? (a.memberAmount > 0 ? '；你用的时段里池子没有往下掉，你是 0%' : '；本周你没有用这类额度，你是 0%')
+              : (a.memberAmount > 0 ? '; the pool did not go down while you used it: 0%' : '; you did not use this pool this week: 0%'));
+          } else {
+            body = head + (lang === 'zh' ? '。你：' : '. You: ') + parts.join(lang === 'zh' ? '，加上 ' : ', plus ') + (lang === 'zh' ? '，合计 ≈ ' : ', total ≈ ') + used + '%';
+          }
         } else if (!(a.familyAmount > 0) && !(a.afterPct > 0)) {
           body = lang === 'zh' ? '本周全组还没有这类用量，你是 0%' : 'No usage in this pool this week: 0%';
         } else {

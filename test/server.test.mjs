@@ -2392,6 +2392,9 @@ test('quota sync hardening: stale/partial upsert guard, fresh equal-% confirmati
   now += 5 * 60_000;
   webhooks.length = 0;
   const hourMs = Math.floor(now / 3_600_000) * 3_600_000;
+  // The Claude pool was already at 80% at 10:00: Alice and Bob used it then too (same split), synced only now. (The
+  // board splits each pool by time: a drop before anyone's usage would be charged to nobody.)
+  const earlierHourMs = Math.floor(Date.UTC(2026, 11, 2, 9, 0, 0) / 3_600_000) * 3_600_000;
   await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${alice.token}` },
@@ -2399,6 +2402,7 @@ test('quota sync hardening: stale/partial upsert guard, fresh equal-% confirmati
       deviceId: 'alice_dev',
       account: { emailHash: aliceHash, source: 'cli-token' },
       buckets: [
+        { hourMs: earlierHourMs, source: 'cli', model: 'Claude Opus 5.5', inputTokens: 60_000, outputTokens: 12_000, cacheReadTokens: 0, thinkingTokens: 100_000, steps: 20 },
         {
           hourMs,
           source: 'cli',
@@ -2420,6 +2424,7 @@ test('quota sync hardening: stale/partial upsert guard, fresh equal-% confirmati
       deviceId: 'bob_dev',
       account: { emailHash: bobHash, source: 'cli-token' },
       buckets: [
+        { hourMs: earlierHourMs, source: 'cli', model: 'Claude Opus 5.5', inputTokens: 40_000, outputTokens: 8_000, cacheReadTokens: 0, thinkingTokens: 0, steps: 10 },
         {
           hourMs,
           source: 'cli',
@@ -3911,13 +3916,17 @@ test('quota sync accuracy v0.6.50: verified member snapshot survives later misma
   const weightedBoard = await (await req('/api/board?period=7d')).json();
   const xyRow = weightedBoard.members.find((m) => m.id === xy.member.id);
   const lkjRow = weightedBoard.members.find((m) => m.id === lkj.member.id);
-  // Claude pool (40% consumed): xy $8 vs lkj $2 -> 80% / 20% -> xy 32% pool (64% of 50% share), lkj 8% pool (16%)
+  // Claude pool (40% consumed): the first 16.5% went (12-03 → 12-04) before anyone reported any usage, so it is charged
+  // to nobody (family branch: split by time). The 23.5% after it: xy $8 vs lkj $2 -> 80% / 20% -> xy 18.8% pool
+  // (37.6% of the 50% share), lkj 4.7% (9.4%).
   assert.equal(xyRow.subscriptionUsage.thirdParty.basis, 'usd');
-  assert.equal(xyRow.subscriptionUsage.thirdParty.memberPoolPct, 32);
-  assert.equal(xyRow.subscriptionUsage.thirdParty.quotaUsedPct, 64);
-  assert.equal(lkjRow.subscriptionUsage.thirdParty.memberPoolPct, 8);
-  assert.equal(lkjRow.subscriptionUsage.thirdParty.quotaUsedPct, 16);
-  // Gemini pool (20% consumed): xy $3 (Neon) vs lkj $1 (Flash) -> 75% / 25% -> xy 15% pool (30%), lkj 5% pool (10%)
+  assert.equal(xyRow.subscriptionUsage.thirdParty.unreportedPct, 16.5);
+  assert.equal(xyRow.subscriptionUsage.thirdParty.memberPoolPct, 18.8);
+  assert.equal(xyRow.subscriptionUsage.thirdParty.quotaUsedPct, 37.6);
+  assert.equal(lkjRow.subscriptionUsage.thirdParty.memberPoolPct, 4.7);
+  assert.equal(lkjRow.subscriptionUsage.thirdParty.quotaUsedPct, 9.4);
+  // Gemini pool (20% consumed): its readings (0.4% left on 12-04) do not fit the current 80%, so it is split by the
+  // cycle's usage: xy $3 (Neon) vs lkj $1 (Flash) -> 75% / 25% -> xy 15% pool (30%), lkj 5% pool (10%)
   assert.equal(xyRow.subscriptionUsage.gemini.basis, 'usd');
   assert.equal(xyRow.subscriptionUsage.gemini.memberPoolPct, 15);
   assert.equal(xyRow.subscriptionUsage.gemini.quotaUsedPct, 30);

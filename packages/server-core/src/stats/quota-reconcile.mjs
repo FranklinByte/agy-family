@@ -3,6 +3,7 @@
 
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { assessQuotaWindows } from '../usage-coverage.mjs';
+import { attributePoolByTime } from './quota-timeline.mjs';
 import { computeBucketCostParts, DAY_MS, HOUR_MS, roundPct, roundUsd } from './pricing-format.mjs';
 
 const QUOTA_EPOCH_SENTINEL_MS = 86_400_000;
@@ -671,14 +672,25 @@ export function poolPctPerUsd(poolKey, consumedPct, usd) {
 
 export function computeSubscriptionQuotaAllocation({
   masterSubscriptionQuota, buckets = [], membersRaw = [], devices = [], changes = [], quotasMap = new Map(), settings = {}, now = Date.now(),
+  readings = null,
 } = {}) {
   const members = membersRaw.filter((m) => m && (m.active === undefined || m.active));
   const costOf = (b) => {
     const parts = computeBucketCostParts(b, settings);
     return parts.inputUsd + parts.outputUsd + parts.cacheReadUsd;
   };
-  const windows = assessQuotaWindows({ quota: masterSubscriptionQuota, changes, devices, members, buckets, now, quotasMap,
-    classify: (model) => classifyQuotaPoolForModel(normalizeModelName(model)), costOf });
+  const classify = (model) => classifyQuotaPoolForModel(normalizeModelName(model));
+  const windows = assessQuotaWindows({ quota: masterSubscriptionQuota, changes, devices, members, buckets, now, quotasMap, classify, costOf });
+  // With the pool's readings at hand, each weekly pool is split by time (quota-timeline.mjs): every drop goes to whoever
+  // was using the pool when it happened, and a drop with nobody using it goes to nobody. Without them (older databases,
+  // callers that pass none) the split is the whole cycle's usage share, as before.
+  const timelines = {};
+  if (Array.isArray(readings)) {
+    const memberIds = new Set(members.map((m) => m.id));
+    for (const [family, key] of [['gemini', 'gemini-weekly'], ['thirdParty', '3p-weekly']]) {
+      if (windows[key]) timelines[key] = attributePoolByTime({ info: windows[key].info, readings, buckets, family, classify, costOf, memberIds });
+    }
+  }
   const quotaWindows = Object.values(windows).map((w) => w.info);
   const active = members.length > 0 && quotaWindows.length > 0;
   const weekly = ['gemini-weekly', '3p-weekly'].map((key) => windows[key]?.info).filter(Boolean);
@@ -715,9 +727,15 @@ export function computeSubscriptionQuotaAllocation({
       // what was used, not on when Google's figure catches up. Once the reading moves past it, it is attributed above.
       const after = w.after || { usage: new Map(), usd: 0, steps: 0 };
       const memberAfter = after.usage.get(m.id) || { usd: 0, steps: 0 };
-      const ratePctPerUsd = poolPctPerUsd(poolKey, consumed, denom.usd || 0);
+      const timeline = timelines[key] || null;
+      const memberTimeline = timeline ? timeline.byMember.get(m.id) || null : null;
+      const unreportedPct = timeline ? timeline.unattributedPct : unattributedEmpty ? consumed : 0;
+      // The rate of the pool per reference dollar leaves out what nobody reported.
+      const ratePctPerUsd = poolPctPerUsd(poolKey, Math.max(0, consumed - unreportedPct), denom.usd || 0);
       const pendingPct = memberAfter.usd > 0 ? memberAfter.usd * ratePctPerUsd : 0;
-      const memberPoolPct = unattributedEmpty ? roundPct(pendingPct) : roundPct(consumed * weight + pendingPct);
+      const memberPoolPct = timeline
+        ? roundPct((memberTimeline?.pct || 0) + pendingPct)
+        : unattributedEmpty ? roundPct(pendingPct) : roundPct(consumed * weight + pendingPct);
       const quotaUsedPct = isZeroQuota
         ? (memberPoolPct > 0 ? roundPct(Math.max(100.1, 100 + memberPoolPct)) : 0)
         : roundPct((memberPoolPct / quota) * 100);
@@ -744,9 +762,11 @@ export function computeSubscriptionQuotaAllocation({
       // Part of memberPoolPct used by whoever handed this member their seat this week (seat-transfer.mjs).
       const carried = memberUsage.carried || null;
       const carriedAfterUsd = Number(memberAfter.carriedUsd) || 0;
-      const inheritedPct = unattributedEmpty || (!carried && !carriedAfterUsd)
-        ? 0
-        : roundPct((carried && hasUsage ? consumed * ((carried[basis] || 0) / denom[basis]) : 0) + carriedAfterUsd * ratePctPerUsd);
+      const inheritedPct = timeline
+        ? roundPct((memberTimeline?.carriedPct || 0) + carriedAfterUsd * ratePctPerUsd)
+        : unattributedEmpty || (!carried && !carriedAfterUsd)
+          ? 0
+          : roundPct((carried && hasUsage ? consumed * ((carried[basis] || 0) / denom[basis]) : 0) + carriedAfterUsd * ratePctPerUsd);
       const inherited = inheritedPct > 0
         ? { pct: inheritedPct, from: [...new Set([...(carried?.from || []), ...(memberAfter.carriedFrom || [])])] }
         : null;
@@ -759,13 +779,21 @@ export function computeSubscriptionQuotaAllocation({
       return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, pendingUsd: roundUsd(memberAfter.usd), pendingPct: roundPct(pendingPct), budget, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
         memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis, inherited,
-        unreportedPct: unattributedEmpty ? consumed : 0,
+        unreportedPct,
         memberUsd: roundUsd(cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
         // Pool % per reference USD this cycle: lets the member panel turn a day's usage into a share of the pool.
         ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,
-        // The figures behind memberPoolPct, so a member can check the sum on the board:
-        // pool used (owner's reading) × the member's share of reported usage, plus usage after that reading at the rate.
+        // The figures behind memberPoolPct, so a member can check the sum on the board. By time: what the pool lost
+        // while they were the only one using it, plus their part of what it lost while others used it too, plus usage
+        // after the reading at the rate. (Without readings: pool used × their share of the cycle's usage, plus that.)
         audit: {
+          method: timeline ? 'timeline' : 'cycle-share',
+          ...(timeline ? {
+            soloPct: memberTimeline?.soloPct || 0,
+            sharedPct: memberTimeline?.sharedPct || 0,
+            activeDropPct: memberTimeline?.activeDropPct || 0,
+            unreportedPct,
+          } : {}),
           readingAt: info.observedAt || null,
           poolConsumedPct: consumed,
           basis,
