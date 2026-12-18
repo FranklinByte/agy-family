@@ -234,6 +234,40 @@ else's usage is missing; (2) after the first install, fixing things must not req
   on another account had been recorded as excluded non-family usage; without taking it back out, the recount would
   undercount those hours by the copy (seen live on the canary machine with 1.0.14, fixed in 1.0.15). A recount the
   board cannot vouch for yet (build fingerprint not learned right after a publish) stays open and is retried.
+- **T3 Code** (1.0.16, 2026-12-18/19; checked on this PC with T3 Code 0.1.16 / agy 1.6.0 and a member's real use):
+  T3 Code (pingdotgg/t3code) runs the official Antigravity ACP agent with its own app-data and config folder per sign-in
+  (`~/.t3/{userdata,dev}/providers/antigravity/<64 hex>/`, or under `T3CODE_HOME`). Usage there was already counted
+  (source `t3code`, token-verified per folder). Three fixes:
+  - **Guard hook**: that agent reads `hooks.json` from its own `config/`, not `~/.gemini/config` (T3 links our skill in but
+    not the hooks), so the guard never ran in T3. `syncHostedHookConfigs` (`packages/cli/src/hook.mjs`,
+    `t3-agent-dirs.mjs`) mirrors our entry into every such folder on install, update and every background sync, and
+    removes it with ours; other hooks and unreadable files are left alone. Self-check `t3: { dirs, hooked }`, shown
+    under 设备状态.
+  - **Account in T3**: the hook payload has no e-mail but its `transcriptPath` lies in that folder
+    (`hostedAppDataDirFromPayload`); the guard reads that folder's sign-in (`inspectHostedRootAuth`) instead of the
+    machine's desktop/CLI account (a member's native CLI was on another account, so a lock would have let him through).
+  - **Forks billed twice** (upstream #26): a fork copies its parent's whole database. `reconcileHostedSource` in
+    `scanner.mjs` (ported from upstream, Orca/T3/ACP, `SCAN_CACHE_VERSION` 7) bills each step once. Measured on a real
+    T3 fork: 1.0.15 counted 5 steps / 67,258 tokens, the fix 3 / 41,070. Counting revision 2 (`COUNTING_REV`,
+    `SERVER_COUNTING_REV`) lets every device recount once; the Side Question ledger correction stays a revision-1 matter
+    (`NATIVE_COPY_REV`) so a device already on 1 does not subtract it again.
+- **Quota only through the official agy** (1.0.16): the client used to read the quota on every sync by calling Google's
+  internal Cloud Code endpoints (`v1internal:retrieveUserQuotaSummary` …) with the local Antigravity sign-in and the
+  bundled OAuth client — using Antigravity's credentials in third-party software, the same calls T3 Code had to remove;
+  a member's own AI flagged it (2026-12-18). Upstream dropped it in 0.7.13. Now `buildSyncPayload` only reaches
+  `cloud-quota.mjs` with an injected transport (tests); the CLI and the background sync use `probeLiveQuotaViaAgyCli`
+  (official agy, no prompt) and the status line. Members' devices therefore read far less often; the families' readings
+  come from the server reader below.
+- **Server quota reader** (`scripts/server-quota-reader.mjs`, on bero since 2026-12-19, owner's idea): each family's
+  master account (which nobody uses for Antigravity) is signed in once to the official agy on the board's server; every
+  10 minutes `agy usage --json` (no prompt, 0 tokens) is relayed to that board as the master reading
+  (`POST /api/admin/master-quota`, source `server-agy`, the e-mail hash checked against the board's manager). No Google
+  credential passes through our code. Setup: system user `agyquota`, agy in `/var/lib/agy-quota/bin`, one HOME per family
+  (`/var/lib/agy-quota/{one,two}`), env `/etc/agy-quota/{one,two}.env`, units `agy-quota-reader@{one,two}.timer`.
+  agy goes out through `agy-quota-proxy` (Xray, 127.0.0.1:1091, the owner's Japan Shadowsocks node, config
+  `/etc/xray/agy-quota-proxy.json`, never in git): the server is in Germany, the families use it from Japan. To sign a
+  master in again: `runuser -u agyquota -- env HOME=/var/lib/agy-quota/<one|two> HTTPS_PROXY=http://127.0.0.1:1091
+  /var/lib/agy-quota/bin/agy login --no-browser` (the owner opens the URL and pastes the code).
 - **OAuth client**: not in git. Release tarballs bundle it from the git-ignored
   `packages/core/src/oauth-client.json`.
 

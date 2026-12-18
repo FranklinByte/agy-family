@@ -18,6 +18,7 @@ import { recentErrorsForDiag } from './error-log.mjs';
 import { guardSummary } from './guard-log.mjs';
 import { managedAppDir, managedLauncherPath, readManagedState } from './managed-install.mjs';
 import { isAutoUpdateEnabled, readUpdateChannel, readUpdateState } from './self-update.mjs';
+import { t3AgentConfigDirs } from './t3-agent-dirs.mjs';
 
 const RESEND_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -74,6 +75,24 @@ export function collectCodeIntegrity(home = homedir()) {
     }
   } catch {
     // No hooks file: reported by the hook flag already.
+  }
+  // T3 Code's agent folders (t3-agent-dirs.mjs): how many there are and how many carry our hook.
+  try {
+    const dirs = t3AgentConfigDirs({ home });
+    if (dirs.length) {
+      let hooked = 0;
+      for (const dir of dirs) {
+        try {
+          const h = JSON.parse(readFileSync(join(dir, 'hooks.json'), 'utf8').replace(/^\uFEFF/, ''));
+          if (h?.['agy-family'] && typeof h['agy-family'] === 'object') hooked += 1;
+        } catch {
+          // No hooks.json there yet.
+        }
+      }
+      out.t3 = { dirs: dirs.length, hooked };
+    }
+  } catch {
+    // Left out.
   }
   return out;
 }

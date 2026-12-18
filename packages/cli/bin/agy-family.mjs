@@ -27,7 +27,6 @@ import {
   normalizeSha256Hex,
   probeLiveQuotaViaAgyCli,
   pushMasterQuotaToServer,
-  syncPersonalAccountQuota,
   noteAutoSyncCompleted,
   readLocalActiveEmailHint,
   rememberServerSyncInterval,
@@ -291,19 +290,9 @@ async function runMasterQuotaSync({
   const targetKey = adminKeyOverride || savedBoardCredentials(targetUrl, { host, home }).adminKey;
   if (!mCfg || !targetUrl || !targetKey) return null;
 
+  // Through the official agy only (see buildSyncPayload): no Cloud Code calls with the local sign-in.
   if (!noProbe) {
-    let personal = { captured: false, reason: 'skipped' };
-    try {
-      personal = await syncPersonalAccountQuota({
-        home,
-        expectedEmailHash: mCfg.emailHash || '',
-        force: refresh,
-      });
-    } catch {
-      personal = { captured: false, reason: 'network' };
-    }
-    const haveFresh = personal.captured || personal.reason === 'cache-fresh';
-    if (!haveFresh) {
+    {
       try {
         const probeRes = await probeLiveQuotaViaAgyCli({
           home,
@@ -319,8 +308,6 @@ async function runMasterQuotaSync({
           }
         }
       } catch {}
-    } else if (!quiet && refresh && personal.captured) {
-      console.log('✓ Fetched live master subscription quota via Cloud Code.');
     }
   }
 
@@ -376,25 +363,9 @@ async function uploadUsage({
   }
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId || '', persist: !dryRun });
   if (!dryRun && cfg.url && cfg.token) await maybeRefreshSyncBinding(cfg, home, deviceId);
+  // Through the official agy only (see buildSyncPayload): no Cloud Code calls with the local sign-in.
   if (!dryRun && !noProbe) {
-    let personal = { captured: false, reason: 'skipped' };
-    try {
-      personal = await syncPersonalAccountQuota({
-        home,
-        expectedEmailHash: cfg.expectedEmailHash || '',
-        force: forceQuota,
-      });
-    } catch {
-      personal = { captured: false, reason: 'network' };
-    }
-    if (!quiet && forceQuota) {
-      if (personal.captured) console.log('✓ Fetched personal subscription quota via Cloud Code.');
-      else if (personal.reason && personal.reason !== 'cache-fresh') {
-        console.log(`ℹ Cloud Code quota skipped (${personal.reason}).`);
-      }
-    }
-    const haveFresh = personal.captured || personal.reason === 'cache-fresh';
-    if (!dryRun && !haveFresh && cfg?.url && cfg?.token) {
+    if (cfg?.url && cfg?.token) {
       try {
         const pRes = await probeLiveQuotaViaAgyCli({
           home,

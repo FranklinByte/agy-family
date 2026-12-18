@@ -13,7 +13,9 @@ import { isHostedUsageSource } from './usage-sources.mjs';
 import { readSqliteFileWithWal } from './wal.mjs';
 
 // Version 6 adds context compaction / summarization steps (`step_type = 23`) on top of v5 metadata fingerprints.
-export const SCAN_CACHE_VERSION = 6;
+// Version 7 (family 1.0.16, from upstream #26) adds step fingerprints and fork reconciliation for every hosted source
+// (`orca`, `t3code`, `acp`): a T3 Code fork copies its parent's whole database, which was billed again.
+export const SCAN_CACHE_VERSION = 7;
 
 // Include main model turns (`step_type = 15`) and context compaction/summarization LLM calls (`step_type = 23`)
 // across completed (3), context-compacted/cleared (5), cancelled (6), and error-with-usage (7) statuses.
@@ -142,16 +144,21 @@ function sessionKey(source, file, rootId = '') {
   return source + (rootId ? ':' + rootId : '') + ':' + file;
 }
 
-// Keep billing sources and session watermarks stable across Orca moves and forks.
-function reconcileOrcaSteps(files, previous, roots) {
-  if (!files.some((file) => file.source === 'orca')) return;
+// Keep billing sources and session watermarks stable across hosted moves and forks (upstream #26: Orca, T3 Code and
+// standalone ACP). `allowedSources` are the sources whose copies of a step may own it.
+function reconcileHostedSource(hostedSource, allowedSources, files, previous, roots) {
+  const hostedFiles = files.filter((file) => file.source === hostedSource);
+  if (!hostedFiles.length) return;
   const origin = new Map();
   const live = new Set();
   const legacy = new Map();
-  const activeSessions = new Set(files.map(({ record }) => record.watermark || record.session));
+  const activeSessions = new Set(
+    files.filter((file) => allowedSources.has(file.source)).map(({ record }) => record.watermark || record.session),
+  );
   const rootByDir = new Map(roots.map((root) => [root.dir, root]));
+  const previousSessions = new Set();
 
-  // v3/v4 have no metadata digest. Match the complete numeric tuple and its
+  // v3/v4 (and pre-v7 t3code/acp) have no metadata digest. Match the complete numeric tuple and its
   // occurrence count across files, retaining ambiguity when two sessions match.
   function visit(record, callback, numeric = false) {
     const repeats = new Map();
@@ -167,34 +174,60 @@ function reconcileOrcaSteps(files, previous, roots) {
   }
 
   // Recover the original source and watermark from local history before choosing
-  // which physical copy contributes a row. Native databases take precedence.
+  // which physical copy contributes a row. Native databases take precedence when allowed.
   for (const [path, record] of Object.entries(previous)) {
     if (!Array.isArray(record?.entries)) continue;
     const root = rootByDir.get(dirname(path));
     const numeric = !record.fingerprints?.length;
     visit(record, (entry, key, index) => {
-      if (!['desktop', 'cli', 'orca'].includes(entry.source)) return;
+      if (!allowedSources.has(entry.source)) return;
       const session = record.stepSessions?.[index] || record.watermark || record.session ||
         sessionKey(root?.source || entry.source, basename(path), root?.rootId);
+      previousSessions.add(session);
       const owner = { source: entry.source, session };
       if (numeric) {
-        if (activeSessions.has(session)) return; // The live native DB supplies exact fingerprints below.
+        if (activeSessions.has(session)) return; // The live DB supplies exact fingerprints below.
         const earlier = legacy.get(key);
         legacy.set(key, earlier === undefined || earlier?.session === session ? owner : null);
-      } else if (!origin.has(key) || entry.source !== 'orca') {
+      } else if (!origin.has(key) || entry.source !== hostedSource) {
         origin.set(key, owner);
       }
     }, numeric);
   }
   for (const file of files) {
-    if (!['desktop', 'cli'].includes(file.source)) continue;
+    if (file.source === hostedSource || !allowedSources.has(file.source)) continue;
     visit(file.record, (entry, key) => {
       origin.set(key, { source: entry.source, session: file.record.session });
       live.add(key);
     });
   }
-  for (const file of files) {
-    if (file.source !== 'orca') continue;
+
+  function earliestStepTs(record) {
+    let minTs = Infinity;
+    for (const e of record?.entries || []) {
+      if (e && Number.isFinite(e.ts) && e.ts > 0 && e.ts < minTs) minTs = e.ts;
+    }
+    return minTs;
+  }
+
+  // Process previously tracked or older/smaller parent DBs before newly forked copies so cold rescans attribute
+  // shared steps to the parent session deterministically (including on Linux filesystems where birthtimeMs is 0).
+  const orderedHosted = [...hostedFiles].sort((a, b) => {
+    const aKnown = previousSessions.has(a.record.watermark || a.record.session) ? 0 : 1;
+    const bKnown = previousSessions.has(b.record.watermark || b.record.session) ? 0 : 1;
+    if (aKnown !== bKnown) return aKnown - bKnown;
+    if (a.birthtimeMs > 0 && b.birthtimeMs > 0 && a.birthtimeMs !== b.birthtimeMs) return a.birthtimeMs - b.birthtimeMs;
+    const aFirst = earliestStepTs(a.record);
+    const bFirst = earliestStepTs(b.record);
+    if (aFirst !== bFirst) return aFirst - bFirst;
+    if (a.record.entries.length !== b.record.entries.length) return a.record.entries.length - b.record.entries.length;
+    const aMtime = a.mtimeMs || 0;
+    const bMtime = b.mtimeMs || 0;
+    if (aMtime !== bMtime) return aMtime - bMtime;
+    return String(a.record.session || '').localeCompare(String(b.record.session || ''));
+  });
+
+  for (const file of orderedHosted) {
     const { record } = file;
     const legacyOwners = [];
     if (legacy.size) visit(record, (_, key, i) => { legacyOwners[i] = legacy.get(key); }, true);
@@ -228,6 +261,12 @@ function reconcileOrcaSteps(files, previous, roots) {
     else delete record.stepSessions;
     if (record.fingerprints?.length) file.counted = counted;
   }
+}
+
+function reconcileHostedSteps(files, previous, roots) {
+  reconcileHostedSource('orca', new Set(['desktop', 'cli', 'orca']), files, previous, roots);
+  reconcileHostedSource('t3code', new Set(['t3code']), files, previous, roots);
+  reconcileHostedSource('acp', new Set(['acp']), files, previous, roots);
 }
 
 // A native conversation can start as a byte-for-byte copy of another: a Side Question (侧边提问) copies its parent's
@@ -492,6 +531,8 @@ export async function scanLocalUsage({
         if (err.code !== 'ENOENT') complete = false;
       }
 
+      // `born` orders native copies (dedupeNativeCopies); birthtimeMs / mtimeMs order hosted forks.
+      const fileTimes = { born: stat.birthtimeMs, birthtimeMs: stat.birthtimeMs > 0 ? stat.birthtimeMs : 0, mtimeMs: stat.mtimeMs };
       const cached = prevCache[fullPath];
       if (
         !forceRead && cached &&
@@ -502,11 +543,11 @@ export async function scanLocalUsage({
         (cached.walSize ?? 0) === walSize &&
         Array.isArray(cached.entries)
       ) {
-        const record = source === 'orca' ? { ...cached, entries: [...cached.entries] } : cached;
+        const record = isHostedUsageSource(source) ? { ...cached, entries: [...cached.entries] } : cached;
         nextCache[fullPath] = record;
         cachedDbs += 1;
         record.session = sessionKey(source, file, rootId);
-        filesRead.push({ source, file, rootId, record, born: stat.birthtimeMs });
+        filesRead.push({ source, file, rootId, record, ...fileTimes });
         continue;
       }
 
@@ -521,9 +562,7 @@ export async function scanLocalUsage({
           const parsed = parseStepUsageMetadata(blob, { source, onUnreadable: () => { readOk = false; complete = false; } });
           if (parsed) {
             dbEntries.push(parsed);
-            if (source === 'orca' || source === 'cli' || source === 'desktop') {
-              fingerprints.push(createHash('sha256').update(blob).digest('base64url').slice(0, 22));
-            }
+            fingerprints.push(createHash('sha256').update(blob).digest('base64url').slice(0, 22));
           }
         }
       } catch {
@@ -534,7 +573,7 @@ export async function scanLocalUsage({
           const record = { ...cached, entries: [...cached.entries] };
           nextCache[fullPath] = record;
           record.session = sessionKey(source, file, rootId);
-          filesRead.push({ source, file, rootId, record, born: stat.birthtimeMs });
+          filesRead.push({ source, file, rootId, record, ...fileTimes });
           continue;
         }
       }
@@ -544,13 +583,13 @@ export async function scanLocalUsage({
         ...(cached?.watermark ? { watermark: cached.watermark } : {}) };
       if (readOk) nextCache[fullPath] = record;
       record.session = sessionKey(source, file, rootId);
-      filesRead.push({ source, file, rootId, record, born: stat.birthtimeMs });
+      filesRead.push({ source, file, rootId, record, ...fileTimes });
     }
   }
 
-  reconcileOrcaSteps(filesRead, prevCache, targetRoots);
+  reconcileHostedSteps(filesRead, prevCache, targetRoots);
   const copiedSteps = dedupeNativeCopies(filesRead);
-  // Replay can revisit precisely the steps counted for billing, including Orca copy deduplication.
+  // Replay can revisit precisely the steps counted for billing, including hosted fork deduplication.
   // Digests are already in the scanner cache; no additional per-step index is persisted here.
   function visitCountedSteps(visit) {
     const counted = (entry, session, file, fingerprint) => {

@@ -127,6 +127,20 @@ function renderDeviceHealthBanner(d) {
     '<div class="notice-banner-actions"><button type="button" class="btn btn-sm" data-device-open>' + esc(lang === 'zh' ? '查看并提醒' : 'Review') + '</button></div>';
 }
 
+// T3 Code runs Antigravity with a config folder per sign-in; the client copies the guard hook into each (1.0.16 on).
+function deviceT3Note(diag) {
+  const t3 = diag && diag.t3;
+  if (!t3 || !(Number(t3.dirs) > 0)) return '';
+  const dirs = Number(t3.dirs);
+  const hooked = Number(t3.hooked) || 0;
+  if (hooked >= dirs) {
+    return '<div class="dh-issue is-note">' + esc(lang === 'zh' ? 'T3 Code：' + dirs + ' 个登录都已装好超额拦截' : 'T3 Code: guard hook in all ' + dirs + ' sign-in(s)') + '</div>';
+  }
+  return '<div class="dh-issue">' + esc(lang === 'zh'
+    ? 'T3 Code：' + (dirs - hooked) + ' 个登录还没装超额拦截（下次同步自动补上）'
+    : 'T3 Code: ' + (dirs - hooked) + ' sign-in(s) without the guard hook yet (added at the next sync)') + '</div>';
+}
+
 // Management console → members: every device with its version and anything that needs attention.
 function renderAdminDeviceHealth(data) {
   const box = document.getElementById('adminDeviceHealth');
@@ -212,6 +226,7 @@ function renderAdminDeviceHealth(data) {
           reportBtn +
           (dev.neverSynced ? '<div class="dh-issue">' + esc(lang === 'zh' ? '这台设备还没有成功同步过，只上报了出错信息' : 'Never synced; only error reports arrived') + '</div>' : '') +
           a.issues.map((i) => '<div class="dh-issue' + (i.level === 'note' ? ' is-note' : '') + '">' + esc(i.text) + '</div>').join('') +
+          deviceT3Note(dev.diag) +
           errHtml +
           ipHtml +
         '</span></div>';

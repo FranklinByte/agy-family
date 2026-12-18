@@ -11,6 +11,7 @@ import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { recordClientError } from './error-log.mjs';
 import { saveFamilyFeed } from './family-feed.mjs';
 import { recordGuardStop } from './guard-log.mjs';
+import { t3AgentConfigDirs } from './t3-agent-dirs.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -25,9 +26,11 @@ import {
   fetchMemberLockStatus,
   getOrCreateSharedDeviceId,
   hashEmailSha256,
+  inspectHostedRootAuth,
   inspectStatusLineTap,
   normalizeSha256Hex,
   noteAutoSyncCompleted,
+  probeLiveQuotaViaAgyCli,
   readLocalActiveEmailHint,
   readMasterConfig,
   rememberServerSyncInterval,
@@ -207,8 +210,9 @@ export function installAntigravityIntegration({
     },
   };
   writeJsonAtomic(hooksFile, nextHooks);
+  const hosted = syncHostedHookConfigs({ home });
 
-  return { hooksFile, skillFile, migratedLegacySkill, installed: true };
+  return { hooksFile, skillFile, migratedLegacySkill, installed: true, hostedHookFiles: hosted.dirs };
 }
 
 export function uninstallAntigravityIntegration({ home = homedir() } = {}) {
@@ -225,6 +229,12 @@ export function uninstallAntigravityIntegration({ home = homedir() } = {}) {
     writeJsonAtomic(hooksFile, next);
     removedHook = true;
   }
+  // T3 Code's copies go with it.
+  try {
+    syncHostedHookConfigs({ home });
+  } catch {
+    // Best effort: a T3 folder we cannot write keeps a hook that finds no client and lets everything through.
+  }
 
   let removedSkill = false;
   if (existsSync(skillDir)) {
@@ -237,6 +247,40 @@ export function uninstallAntigravityIntegration({ home = homedir() } = {}) {
   }
 
   return { hooksFile, skillDir, removedHook, removedSkill };
+}
+
+// T3 Code runs the official Antigravity agent with a config folder of its own for every sign-in
+// (~/.t3/{userdata,dev}/providers/antigravity/<64 hex>/config, or under T3CODE_HOME), and the agent reads hooks.json
+// from there, not from ~/.gemini/config: without a copy the guard never ran in T3 Code (checked 2026-12-18 with
+// T3 Code 0.1.16 / agy 1.6.0). T3 links our skill folder in but not the hooks. Mirror our entry into each one, and take
+// it out when ours is removed, leaving anything else in those files alone. Folders T3 creates later are picked up at
+// the next sync.
+export { t3AgentConfigDirs };
+
+export function syncHostedHookConfigs({ home = homedir(), env = process.env } = {}) {
+  const dirs = t3AgentConfigDirs({ home, env });
+  if (!dirs.length) return { dirs: 0, changed: 0 };
+  const global = readHooksFile(agyHooksPath(home));
+  if (global.error) return { dirs: dirs.length, changed: 0 };
+  const entry = global.data?.[FAMILY_HOOK_NAME] || null;
+  let changed = 0;
+  for (const dir of dirs) {
+    const file = join(dir, 'hooks.json');
+    const cur = readHooksFile(file);
+    if (cur.error) continue; // Never rewrite a file we cannot read.
+    const has = Boolean(cur.data && Object.prototype.hasOwnProperty.call(cur.data, FAMILY_HOOK_NAME));
+    if (entry) {
+      if (has && JSON.stringify(cur.data[FAMILY_HOOK_NAME]) === JSON.stringify(entry)) continue;
+      writeJsonAtomic(file, { ...(cur.data || {}), [FAMILY_HOOK_NAME]: entry });
+    } else {
+      if (!has) continue;
+      const next = { ...cur.data };
+      delete next[FAMILY_HOOK_NAME];
+      writeJsonAtomic(file, next);
+    }
+    changed += 1;
+  }
+  return { dirs: dirs.length, changed };
 }
 
 export function inspectAntigravityIntegration({ home = homedir() } = {}) {
@@ -383,8 +427,20 @@ function buildLockBlockedResponse(plainMessage) {
   };
 }
 
+// The agent's app-data folder when it runs as an ACP agent (T3 Code, standalone ACP): its sign-in file says which account
+// this conversation uses, whatever the machine's other Antigravity sign-ins are.
+export function hostedAppDataDirFromPayload(payload) {
+  for (const raw of [payload?.transcriptPath, payload?.artifactDirectoryPath]) {
+    const m = String(raw || '').match(/^(.*[\\/]antigravity-acp)(?:[\\/]|$)/i);
+    if (m) return m[1];
+  }
+  return '';
+}
+
 function detectHookSurface(payload) {
   const hint = `${String(payload?.transcriptPath || '')} ${String(payload?.artifactDirectoryPath || '')}`.toLowerCase();
+  // ACP agents (T3 Code keeps them under providers/antigravity/, which the desktop rule below would match).
+  if (/[\\/]antigravity-acp[\\/]/.test(hint)) return 'cli';
   if (/[\\/]antigravity-ide[\\/]/.test(hint)) return 'desktop';
   if (/[\\/]antigravity-cli[\\/]/.test(hint)) return 'cli';
   if (/[\\/]antigravity[\\/]/.test(hint)) return 'desktop';
@@ -395,6 +451,13 @@ async function isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, n
   const expected = normalizeSha256Hex(cfg?.expectedEmailHash || '');
   if (!expected) return false;
   if (hookEmailHash) return hookEmailHash !== expected;
+  const hostedDir = hostedAppDataDirFromPayload(payload);
+  if (hostedDir) {
+    const auth = inspectHostedRootAuth(join(hostedDir, 'conversations'));
+    if (auth.kind === 'oauth' && auth.emailHash) return auth.emailHash !== expected;
+    // An API key / Agent Platform profile never draws on the family subscription.
+    if (auth.kind === 'non-oauth') return true;
+  }
   const surface = detectHookSurface(payload);
   try {
     const detected = await detectLocalActiveAccountHash({
@@ -1351,6 +1414,11 @@ export function runHeadlessSync(options) {
 }
 
 async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn = globalThis.fetch, lookbackDays = 31 } = {}) {
+  try {
+    syncHostedHookConfigs({ home });
+  } catch {
+    // Never in the way of a sync.
+  }
   const dir = clientConfigDir(home);
   const cfgPath = join(dir, 'client.json');
   const scanCachePath = join(dir, 'scan-cache.json');
@@ -1360,6 +1428,13 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
 
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId });
   await maybeRefreshSyncBinding(cfg, home, deviceId, fetchFn);
+  // The quota, after a turn, through the official agy only: a startup probe that sends no prompt, at most every
+  // 15 minutes, with its own back-off (it used to be a Cloud Code call with the local sign-in; see buildSyncPayload).
+  try {
+    await probeLiveQuotaViaAgyCli({ home, expectedEmailHash: cfg.expectedEmailHash || '' });
+  } catch {
+    // The usage sync goes on from the cached quota.
+  }
   const cache = readJsonSafe(scanCachePath);
   const prevHashes = readJsonSafe(syncedHashesPath);
   const prevLedger = readJsonSafe(accountLedgerPath);

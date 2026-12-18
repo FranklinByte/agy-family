@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { scanLocalUsage, shouldAutoProbeQuota } from '../packages/core/src/index.mjs';
+import { COUNTING_REV } from '../packages/core/src/sync.mjs';
+import { SERVER_COUNTING_REV } from '../packages/server-core/src/counting.mjs';
 import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 import { makeStepMetadata } from './fixtures/usage.mjs';
 
@@ -80,7 +82,7 @@ function syncBody({ clock, version, buckets, recount = false, code = 'abcdef0123
     lookbackDays: 31,
     incompleteSync: false,
     odometer: { dbFiles: 2, allTimeSteps: buckets.reduce((a, b) => a + b.steps, 0), allTimeTokens: 1 },
-    ...(version !== '1.0.13' ? { countingRev: 1 } : {}),
+    ...(version !== '1.0.13' ? { countingRev: SERVER_COUNTING_REV } : {}),
     ...(recount ? { recount: true } : {}),
     buckets,
   };
@@ -100,10 +102,10 @@ test('after the upgrade the board takes the recounted totals once, from the rele
   clock.now += H;
   const res = await sync(syncBody({ clock, version: '1.0.14', recount: true, buckets: [bucket(T0, 6), bucket(T0 + 2 * H, 3)] }));
   assert.equal(res.ok, true);
-  assert.equal(res.countingRev, 1);
+  assert.equal(res.countingRev, SERVER_COUNTING_REV);
   assert.equal(await stored(), 6);
   const row = await db.get('SELECT rev, reduced_steps, reduced_usd FROM device_counting WHERE member_id = ?', [ann.member.id]);
-  assert.equal(row.rev, 1);
+  assert.equal(row.rev, SERVER_COUNTING_REV);
   assert.equal(row.reduced_steps, 4);
   assert.ok(row.reduced_usd > 0);
   const events = await db.all('SELECT kind, severity, summary FROM integrity_events WHERE member_id = ?', [ann.member.id]);
@@ -113,14 +115,14 @@ test('after the upgrade the board takes the recounted totals once, from the rele
   // Only once: a later lower figure is a rollback again and the stored total stays.
   clock.now += H;
   const later = await sync(syncBody({ clock, version: '1.0.14', recount: true, buckets: [bucket(T0, 2)] }));
-  assert.equal(later.countingRev, 1);
+  assert.equal(later.countingRev, SERVER_COUNTING_REV);
   assert.equal(await stored(), 6);
 
   // A build the board cannot vouch for is declined (settled, so it stops asking) and keeps the higher totals.
   await sync(syncBody({ clock, version: '1.0.13', deviceId: 'dev_ann_00002', buckets: [bucket(T0, 9)] }));
   clock.now += H;
   const declined = await sync(syncBody({ clock, version: '1.0.14', deviceId: 'dev_ann_00002', code: '0000000000000000', recount: true, buckets: [bucket(T0, 4)] }));
-  assert.equal(declined.countingRev, 1);
+  assert.equal(declined.countingRev, SERVER_COUNTING_REV);
   assert.equal(await stored('dev_ann_00002'), 9);
 
   // Right after a publish the board may not know the build's fingerprint yet: nothing is settled or replaced, and
@@ -133,7 +135,7 @@ test('after the upgrade the board takes the recounted totals once, from the rele
   await db.run('INSERT INTO client_build_fps (label, code_fp, seen_at) VALUES (?, ?, ?)', ['1.0.15', 'fedcba9876543210', clock.now]);
   clock.now += H;
   const vouched = await sync(syncBody({ clock, version: '1.0.15', deviceId: 'dev_ann_00003', withDiag: false, recount: true, buckets: [bucket(T0, 5)] }));
-  assert.equal(vouched.countingRev, 1);
+  assert.equal(vouched.countingRev, SERVER_COUNTING_REV);
   assert.equal(await stored('dev_ann_00003'), 5);
 });
 
@@ -192,7 +194,7 @@ test('upgrade path: a client that synced under the old counting recounts once, t
   const first = await syncOnce();
   assert.equal(first.payload.recount, undefined);
   assert.equal(first.res.ok, true);
-  assert.equal(readCountingRev(home), 1);
+  assert.equal(readCountingRev(home), COUNTING_REV);
   assert.equal(await hourSteps(), 3);
 
   // Pretend this device synced under 1.0.13 with a Side Question copy counted twice.
@@ -206,9 +208,9 @@ test('upgrade path: a client that synced under the old counting recounts once, t
   const up = await syncOnce();
   assert.equal(up.payload.recount, true);
   assert.equal(up.payload.syncMode, 'full');
-  assert.equal(up.res.countingRev, 1);
+  assert.equal(up.res.countingRev, SERVER_COUNTING_REV);
   assert.equal(await hourSteps(), 4, 'the parent 3 + the side turn, the double count gone');
-  assert.equal(readCountingRev(home), 1);
+  assert.equal(readCountingRev(home), COUNTING_REV);
   const ev = await db.all("SELECT kind FROM integrity_events WHERE member_id = ? AND severity != 'info'", [ann.member.id]);
   assert.deepEqual(ev, [], 'no rollback or odometer alarm for the recount');
 

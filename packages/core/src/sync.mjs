@@ -59,10 +59,14 @@ export function getOrCreateSharedDeviceId({ home = homedir(), fallbackId = '', p
   return nextId;
 }
 
-// How the client counts usage. 1: a step copied into another conversation (Side Question) is billed once.
+// How the client counts usage. 1 (1.0.14): a step copied into another conversation (Side Question) is billed once.
+// 2 (1.0.16): the same for T3 Code and standalone ACP forks, which copy the parent conversation's database.
 // A client that moves to a new revision uploads all its buckets once with `recount: true`; the board then takes
 // those totals as they are (instead of keeping the higher stored ones) and says so with `countingRev` in its reply.
-export const COUNTING_REV = 1;
+export const COUNTING_REV = 2;
+// The ledger correction for Side Question copies belongs to revision 1: only a device coming from revision 0 needs it
+// (a device already on revision 1 has had it, or built its ledger without the copies).
+const NATIVE_COPY_REV = 1;
 
 export function countingRevPath(home = homedir()) {
   return join(home, '.config', 'agy-family', 'counting-rev.json');
@@ -142,7 +146,11 @@ export async function buildSyncPayload({
   readKeyring = undefined,
   freshSystemCredential = false,
 } = {}) {
-  if (refreshPersonalQuota !== false) {
+  // Quota is read only through the official agy (probeLiveQuotaViaAgyCli, the status line): calling Google's internal
+  // Cloud Code endpoints with the local Antigravity sign-in is using Antigravity's credentials in third-party
+  // software, which Google's terms forbid (T3 Code had to remove the same calls; upstream dropped them in 0.7.13).
+  // Only a caller that supplies its own transport (tests) still reaches cloud-quota.mjs.
+  if (refreshPersonalQuota !== false && typeof personalQuotaFetch === 'function') {
     try {
       const mCfg = !expectedEmailHash ? readMasterConfig({ home }) : null;
       const quotaExpectedHash = normalizeSha256Hex(expectedEmailHash || mCfg?.emailHash || '');
@@ -218,7 +226,8 @@ export async function buildSyncPayload({
 
   // First sync under a new counting revision by a client that synced under the old one: send every bucket so the
   // board can replace what it stored. A fresh install already counts the new way and has nothing to correct.
-  const recount = sourceFilter === 'all' && readCountingRev(home) < COUNTING_REV &&
+  const fromCountingRev = readCountingRev(home);
+  const recount = sourceFilter === 'all' && fromCountingRev < COUNTING_REV &&
     Boolean(syncedHashes && typeof syncedHashes === 'object' && Object.keys(syncedHashes).length);
   // One-time ledger correction under counting revision 1. A copy that appeared while this device was on another
   // account (a Side Question opened there) raised old hours' raw totals, and the ledger recorded that rise as excluded
@@ -227,7 +236,7 @@ export async function buildSyncPayload({
   // does not subtract it twice.
   let ledgerForAttribution = accountLedger;
   let ledgerCorrected = false;
-  if (recount && accountLedger?.excluded && accountLedger.dupCorrectedRev !== COUNTING_REV) {
+  if (recount && fromCountingRev < NATIVE_COPY_REV && accountLedger?.excluded && !(Number(accountLedger.dupCorrectedRev) >= NATIVE_COPY_REV)) {
     const excluded = { ...accountLedger.excluded };
     const copies = Array.isArray(scan.duplicateEntries) && scan.duplicateEntries.length
       ? aggregateHourlyBuckets(scan.duplicateEntries, { sinceMs: 0, now })
@@ -256,7 +265,7 @@ export async function buildSyncPayload({
     now,
   });
   if (attr.nextLedger && (ledgerCorrected || accountLedger?.dupCorrectedRev)) {
-    attr.nextLedger.dupCorrectedRev = ledgerCorrected ? COUNTING_REV : accountLedger.dupCorrectedRev;
+    attr.nextLedger.dupCorrectedRev = ledgerCorrected ? NATIVE_COPY_REV : accountLedger.dupCorrectedRev;
   }
 
   const useDelta = !fullSync && !recount && syncedHashes && typeof syncedHashes === 'object';

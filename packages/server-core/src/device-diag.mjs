@@ -172,6 +172,14 @@ export function sanitizeDeviceDiag(raw) {
     const target = (x) => (HOOK_TARGETS.has(x) ? x : 'other');
     out.hooks = { pre: target(raw.hooks.pre), stop: target(raw.hooks.stop) };
   }
+  // T3 Code agent folders on the device and how many carry the guard hook (1.0.16 on).
+  if (raw.t3 && typeof raw.t3 === 'object') {
+    const dirs = Number(raw.t3.dirs);
+    const hooked = Number(raw.t3.hooked);
+    if (Number.isSafeInteger(dirs) && dirs > 0 && dirs < 100 && Number.isSafeInteger(hooked) && hooked >= 0 && hooked <= dirs) {
+      out.t3 = { dirs, hooked };
+    }
+  }
   if (typeof raw.codeOk === 'boolean') out.codeOk = raw.codeOk;
   if (NODE_RE.test(String(raw.node || ''))) out.node = String(raw.node);
   if (typeof raw.hook === 'boolean') out.hook = raw.hook;

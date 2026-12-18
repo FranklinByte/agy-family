@@ -2,7 +2,8 @@
 //
 // Stored usage only ever grows: a bucket keeps the highest totals a device reported, so deleting chats cannot shrink
 // history. When the client itself fixes how it counts, the stored totals have to come down once. Revision 1 (client
-// 1.0.14): a step copied into another conversation (Side Question) is billed once. The first sync under the new
+// 1.0.14): a step copied into another conversation (Side Question) is billed once. Revision 2 (client 1.0.16): the
+// same for T3 Code / standalone ACP forks, which copy the parent conversation's database. The first sync under the new
 // revision carries every bucket and `recount: true`; for that sync the board takes the reported totals as they are,
 // skips the rollback and odometer alarms, and records how much came off. Only the released code may do this (its
 // fingerprint matches the build's), and only once per device and revision.
@@ -11,7 +12,7 @@ import { knownClientCodeFp } from './client-download.mjs';
 import { UPSERT_BUCKET_SQL } from './http-utils.mjs';
 import { PREJOIN_TABLE } from './prejoin-usage.mjs';
 
-export const SERVER_COUNTING_REV = 1;
+export const SERVER_COUNTING_REV = 2;
 
 export const CREATE_DEVICE_COUNTING_SQL = `CREATE TABLE IF NOT EXISTS device_counting (
     member_id TEXT NOT NULL,
@@ -122,6 +123,6 @@ export function recountSummary(member, deviceId, totals) {
   const usd = Number(totals?.reduced_usd) || 0;
   const who = `${member.name} 的设备 #${String(deviceId).slice(-4)}`;
   return steps > 0
-    ? `${who}升级后改为“同一步只算一次”：侧边提问复制进新对话的历史不再重复计费，已重算，减少 ${steps} 轮、参考 $${usd.toFixed(2)}。`
+    ? `${who}升级后改为“同一步只算一次”：复制进新对话的历史（侧边提问、T3 Code 分叉）不再重复计费，已重算，减少 ${steps} 轮、参考 $${usd.toFixed(2)}。`
     : `${who}升级后改为“同一步只算一次”，重算后没有发现重复计费。`;
 }
