@@ -67,6 +67,8 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
   .mp-foot { font-size: 10.5px; line-height: 1.4; color: var(--muted); }
   .mp-foot.is-warn { color: var(--warn); }
   .mp-foot.is-over { color: var(--danger); }
+  /* 车位转让: what the predecessor used of this pool this week. */
+  .mp-inherit { font-size: 10.5px; line-height: 1.4; color: var(--muted); margin-top: 2px; }
   .mp-pair { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
   .mp-pair .fam-ico { width: 10px; height: 10px; margin-right: 0; }
   .mp-pair .fam-ico + span { margin-right: 6px; }
@@ -1412,6 +1414,8 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
     display: none;
   }
   .member-edit-form.open { display: block; }
+  .transfer-note { font-size: 11.5px; line-height: 1.5; color: var(--muted); margin-bottom: 8px; }
+  .member-admin-card.is-departed { opacity: 0.72; }
   .quota-budget-box {
     background: var(--canvas-soft);
     border: 1px solid var(--hairline);

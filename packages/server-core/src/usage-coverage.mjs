@@ -98,6 +98,11 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
         if (!au && !as) continue;
         const am = after.usage.get(b.member_id) || { usd: 0, steps: 0 };
         am.usd += au; am.steps += as;
+        // A departed member's hours credited to the seat's holder (seat-transfer.mjs): kept apart for the board.
+        if (b.carriedFrom !== undefined) {
+          am.carriedUsd = (am.carriedUsd || 0) + au;
+          am.carriedFrom = [...new Set([...(am.carriedFrom || []), b.carriedFrom].filter(Boolean))];
+        }
         after.usage.set(b.member_id, am);
         after.usd += au; after.steps += as;
         continue;
@@ -118,6 +123,11 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
       if (!u && !t && !s) continue;
       const member = usage.get(b.member_id) || { usd: 0, tokens: 0, steps: 0 };
       member.usd += u; member.tokens += t; member.steps += s;
+      if (b.carriedFrom !== undefined) {
+        const c = member.carried || (member.carried = { usd: 0, tokens: 0, steps: 0, from: [] });
+        c.usd += u; c.tokens += t; c.steps += s;
+        if (b.carriedFrom && !c.from.includes(b.carriedFrom)) c.from.push(b.carriedFrom);
+      }
       usage.set(b.member_id, member);
       usd += u; tokens += t; steps += s;
       if (b.bucket_hour_ms >= evidenceStart) matchingActivity = true;

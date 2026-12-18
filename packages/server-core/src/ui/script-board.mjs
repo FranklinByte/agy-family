@@ -607,6 +607,11 @@ async function loadMemberDetail(memberId, opts) {
         '<div class="mp-nums mono"><strong class="mp-used ' + esc(fillSt) + '">' + used + '%</strong><span class="mp-cap">/ ' + quotaPct + '%</span></div>' +
         '<div class="meter-track"><div class="meter-fill ' + esc(fillSt) + '" style="width:' + barPct + '%"></div></div>' +
         (foot ? '<div class="mp-foot' + footCls + '">' + esc(foot) + '</div>' : '') +
+        (poolObj.inherited && Number(poolObj.inherited.pct) > 0
+          ? '<div class="mp-inherit">' + esc(lang === 'zh'
+              ? '其中 ' + (poolObj.inherited.from || []).join('、') + '（已下车）用掉 ' + poolObj.inherited.pct + '%，算在这个车位上'
+              : (poolObj.inherited.from || []).join(', ') + ' (left) used ' + poolObj.inherited.pct + '% of it; it counts against this seat') + '</div>'
+          : '') +
       '</div>';
     };
 
@@ -1164,18 +1169,34 @@ function poolTankRow(d, key, famLabel) {
     const overTxt = over > 0
       ? (zh ? '，超出 ' : ', over by ') + fmtTankPct(over) + (locked ? (zh ? '，已自动锁定，周额度重置后解除' : '; auto-locked until the weekly reset') : '')
       : '';
-    const tip = m.name + ' · ' + famLabel + (zh ? ' 用掉主号周池 ' : ' used ') + fmtTankPct(used) + (zh ? '' : ' of the weekly pool') + shareTxt + overTxt + (detail.length ? ' · ' + detail.join(' · ') : '');
-    if (!over) {
-      parts.push(seg('', used, m.color, m.id, tip, esc(m.name + ' ' + fmtTankPct(used)), esc(fmtTankPct(used))));
-      continue;
+    // Part of it used by whoever handed this member the seat this week (车位转让).
+    const inh = Math.min(used, Math.max(0, Number(p.inherited && p.inherited.pct) || 0));
+    const inhNames = p.inherited && Array.isArray(p.inherited.from) ? p.inherited.from.join(zh ? '、' : ', ') : '';
+    const inhTxt = inh > 0 ? (zh ? '，其中 ' + inhNames + '（已下车）用掉 ' : '; ' + inhNames + ' (left) used ') + fmtTankPct(inh) : '';
+    const tip = m.name + ' · ' + famLabel + (zh ? ' 用掉主号周池 ' : ' used ') + fmtTankPct(used) + (zh ? '' : ' of the weekly pool') + shareTxt + inhTxt + overTxt + (detail.length ? ' · ' + detail.join(' · ') : '');
+    // One segment per member, as wide as all they used, with one label across it: a lighter part for what the
+    // predecessor used, their colour up to the share, red past it. (Separate segments read as one number on top of
+    // another, as if the red part came on top of the figure in the first.)
+    const inhBase = Math.min(inh, base);
+    const bands = [];
+    if (inhBase > 0) bands.push([inhBase, 'color-mix(in srgb, ' + m.color + ' 50%, transparent)']);
+    if (base - inhBase > 0) bands.push([base - inhBase, m.color]);
+    if (over > 0) bands.push([over, 'var(--danger)']);
+    let fill = bands.length ? bands[0][1] : m.color;
+    if (bands.length > 1) {
+      let acc = 0;
+      fill = 'linear-gradient(90deg, ' + bands.map(([w, c], i) => {
+        const from = acc;
+        acc += w;
+        return c + ' ' + (i === 0 ? '0' : (from / used * 100).toFixed(2) + '%') + ' ' + (i === bands.length - 1 ? '100%' : (acc / used * 100).toFixed(2) + '%');
+      }).join(', ') + ')';
     }
-    // One segment per member, as wide as all they used: their colour up to the share, red past it, one label across
-    // both. (Two segments read as share + extra, as if the red part came on top of the number in the first.)
-    const lockIco = locked ? poolTankLockSvg : '';
-    const split = (base / used * 100).toFixed(2);
-    const fill = 'linear-gradient(90deg, ' + m.color + ' 0 ' + split + '%, var(--danger) ' + split + '% 100%)';
-    const full = lockIco + esc(m.name + ' ' + fmtTankPct(used) + ' · ' + (base > 0 ? (zh ? '超出 ' : 'over ') + fmtTankPct(over) : (zh ? '未分配份额' : 'no share')));
-    parts.push(seg(' is-over', used, fill, m.id, tip, full, lockIco + esc(fmtTankPct(used))));
+    const extra = [];
+    if (inh > 0) extra.push((zh ? '含 ' : 'incl. ') + inhNames + ' ' + fmtTankPct(inh));
+    if (over > 0) extra.push(base > 0 ? (zh ? '超出 ' : 'over ') + fmtTankPct(over) : (zh ? '未分配份额' : 'no share'));
+    const lockIco = over > 0 && locked ? poolTankLockSvg : '';
+    const full = lockIco + esc(m.name + ' ' + fmtTankPct(used) + (extra.length ? ' · ' + extra.join(' · ') : ''));
+    parts.push(seg(over > 0 ? ' is-over' : '', used, fill, m.id, tip, full, lockIco + esc(fmtTankPct(used))));
   }
   if (unmatched > 0) {
     const tip = zh ? '主号读数里已经用掉、但还没对上具体成员的部分（比如还没同步或待核对的用量）' : 'Used per the master account but not matched to a member yet (not synced or pending a check)';
@@ -1388,6 +1409,14 @@ function renderMemberRows(d) {
     const isExpanded = expandedMemberId === m.id;
     const isMe = Boolean(myMemberId && m.id === myMemberId);
     const roleTag = m.role === 'manager' ? '<span class="ntag ntag-gray">' + esc(t('roleManagerShort')) + '</span>' : '';
+    // Took over someone's seat lately (车位转让): their week's usage counts against this seat.
+    const seatFrom = Array.isArray(m.seatFrom) && m.seatFrom.length ? m.seatFrom[0] : null;
+    const seatTag = seatFrom
+      ? '<span class="ntag ntag-gray" title="' + esc(lang === 'zh'
+          ? seatFrom.name + ' 下车后车位转给 ' + m.name + '（' + fmtAgo(seatFrom.leftAt) + '）：' + seatFrom.name + ' 本周已用的额度算在这个车位上'
+          : seatFrom.name + ' handed this seat to ' + m.name + ' (' + fmtAgo(seatFrom.leftAt) + '): what they used this week counts against it') + '">' +
+          esc((lang === 'zh' ? '接替 ' : 'took over from ') + seatFrom.name) + '</span>'
+      : '';
     const meTag = isMe ? '<span class="ntag ntag-me">' + (lang === 'zh' ? '我' : 'You') + '</span>' : '';
     const su = isSubMode ? (m.subscriptionUsage || null) : null;
     const gPool = su?.gemini?.available ? su.gemini : null;
@@ -1655,7 +1684,7 @@ function renderMemberRows(d) {
       '<td><div class="member-cell">' +
         '<span class="toggle-tri' + (isExpanded ? ' open' : '') + '">' + triSvg + '</span>' +
         '<div class="member-info">' +
-          '<div class="member-name-row"><span class="dot" style="background:' + esc(m.color) + '"></span><span class="member-name">' + esc(m.name) + '</span>' + roleTag + meTag + clientVerTag + lockTag + statusTag + integrityTag + '</div>' +
+          '<div class="member-name-row"><span class="dot" style="background:' + esc(m.color) + '"></span><span class="member-name">' + esc(m.name) + '</span>' + roleTag + seatTag + meTag + clientVerTag + lockTag + statusTag + integrityTag + '</div>' +
           '<div class="member-sub">' + statusSubChunk + emailRowItem + '</div>' +
           (m.updateDeviceCount ? '<span class="ntag ntag-warn">' + m.updateDeviceCount + (lang === 'zh' ? ' 台设备需要更新' : (m.updateDeviceCount === 1 ? ' device needs updating' : ' devices need updating')) + '</span>' : '') +
           devRowHtml +

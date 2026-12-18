@@ -72,6 +72,7 @@ import { checkClientIntegrity, recordClientIntegrity } from '../client-integrity
 import { countingWrites, decideRecount, loadDeviceCounting, recountSummary, REPLACE_BUCKET_SQL, REPLACE_PREJOIN_BUCKET_SQL, RESET_ODOMETER_SQL, SERVER_COUNTING_REV } from '../counting.mjs';
 import { endDeviceOverrides, hourCoveredByOverride, loadAccountOverrides, overrideActiveAt, reportsLiveAccount } from '../account-overrides.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
+import { departedSyncState } from '../seat-transfer.mjs';
 
 // What the member may still use of each weekly pool (reference dollars, plus the cost of one step), so the client
 // can stop mid-turn between syncs. Null for the owner, when the board has no subscription figures, and whenever the
@@ -106,12 +107,34 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       return jsonRes({ error: 'Missing member Bearer token.' }, 401);
     }
     const tokenHash = await sha256Hex(token);
-    const member = await db.get('SELECT * FROM members WHERE token_hash = ? AND active = 1', [tokenHash]);
+    const member = await db.get('SELECT * FROM members WHERE token_hash = ? AND (active = 1 OR left_at IS NOT NULL)', [tokenHash]);
     if (!member) {
       await auth.recordAuthFailure('sync-auth', statusClientIp, now);
       return jsonRes({ error: 'Invalid or revoked member token.' }, 401);
     }
     await auth.clearAuthFailure('sync-auth', statusClientIp);
+    if (!member.active) {
+      // Handed their seat on (seat-transfer.mjs): nothing is enforced on them any more, so a client still installed
+      // is told it is unlocked rather than left holding an old lock.
+      return jsonRes(
+        {
+          ok: true,
+          checkedAt: now,
+          serverVersion: SERVER_VERSION,
+          memberId: member.id,
+          name: member.name,
+          role: 'member',
+          left: true,
+          leftAt: Number(member.left_at) || null,
+          quotaMode: 'relative',
+          quotaStatus: 'ok',
+          lock: { locked: false, source: 'none', mode: 'auto', rawMode: 'auto', reason: '' },
+        },
+        200,
+        {},
+        { allowCors: false },
+      );
+    }
 
     const settings = await loadSettings(db, envDefaults);
     const todayBoard = await buildBoardPayload(db, { period: 'today', envDefaults, now });
@@ -244,16 +267,25 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       return jsonRes({ error: 'Missing member Bearer token.' }, 401);
     }
     const tokenHash = await sha256Hex(token);
-    const member = await db.get('SELECT * FROM members WHERE token_hash = ? AND active = 1', [tokenHash]);
+    const member = await db.get('SELECT * FROM members WHERE token_hash = ? AND (active = 1 OR left_at IS NOT NULL)', [tokenHash]);
     if (!member) {
       await auth.recordAuthFailure('sync-auth', syncClientIp, now);
       return jsonRes({ error: 'Invalid or revoked member token.' }, 401);
     }
     await auth.clearAuthFailure('sync-auth', syncClientIp);
+    // A member who handed their seat on may still send, for a day and from their own devices, hours up to the
+    // hand-over (seat-transfer.mjs). A known token, so no failed-auth count.
+    const seatState = departedSyncState(member, now);
+    if (seatState.departed && !seatState.open) {
+      return jsonRes({ error: '车位已转让：这个邀请码不再同步。', left: true }, 401);
+    }
 
     const body = await readJsonBody(request);
     const deviceId = String(body.deviceId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
     if (!deviceId) return jsonRes({ error: 'Missing valid deviceId.' }, 400);
+    if (seatState.departed && !(await db.get('SELECT 1 AS ok FROM member_devices WHERE member_id = ? AND device_id = ?', [member.id, deviceId]))) {
+      return jsonRes({ error: '车位已转让：只接受原来的设备补传。', left: true }, 403);
+    }
 
     const buckets = Array.isArray(body.buckets) ? body.buckets : [];
     if (buckets.length > MAX_BUCKETS_PER_SYNC) {
@@ -407,7 +439,8 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       );
     }
 
-    const maxAllowedTs = now + 24 * 60 * 60 * 1000;
+    // After a seat hand-over only hours up to it are taken (the rest are left unaccepted).
+    const maxAllowedTs = seatState.departed ? seatState.lastHourMs : now + 24 * 60 * 60 * 1000;
     const minAllowedTs = now - MAX_BUCKET_AGE_MS;
     const normalizedBuckets = [];
     // Hours before this member joined: acknowledged so the client stops resending them, stored apart, never counted.
@@ -1209,7 +1242,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       todayMember?.subscriptionUsage?.[todayMember?.limitingQuotaPool || 'gemini']?.resetAt ||
       todayBoard.summary.quotaResetAt ||
       null;
-    const effectiveMemberLock = evaluateMemberLockState({
+    const effectiveMemberLock = seatState.departed ? { locked: false, source: 'none', mode: 'auto', rawMode: 'auto', reason: '' } : evaluateMemberLockState({
       member,
       settings,
       quotaMode: todayBoard.summary.quotaMode,

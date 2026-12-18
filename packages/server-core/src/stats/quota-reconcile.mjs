@@ -743,6 +743,15 @@ export function computeSubscriptionQuotaAllocation({
       const familySteps = (denom.steps || 0) + after.steps;
       const usdPerStep = cycleSteps >= 10 ? cycleUsd / cycleSteps : familySteps >= 10 ? familyUsd / familySteps : DEFAULT_USD_PER_STEP[poolKey];
       const headroomPct = memberPoolPct === null ? quota : Math.max(0, quota - memberPoolPct);
+      // Part of memberPoolPct used by whoever handed this member their seat this week (seat-transfer.mjs).
+      const carried = memberUsage.carried || null;
+      const carriedAfterUsd = Number(memberAfter.carriedUsd) || 0;
+      const inheritedPct = unattributedEmpty || (!carried && !carriedAfterUsd)
+        ? 0
+        : roundPct((carried && hasUsage ? consumed * ((carried[basis] || 0) / denom[basis]) : 0) + carriedAfterUsd * ratePctPerUsd);
+      const inherited = inheritedPct > 0
+        ? { pct: inheritedPct, from: [...new Set([...(carried?.from || []), ...(memberAfter.carriedFrom || [])])] }
+        : null;
       const budget = immune ? null : {
         ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,
         usdPerStep: Math.round(usdPerStep * 10_000) / 10_000,
@@ -751,7 +760,7 @@ export function computeSubscriptionQuotaAllocation({
       };
       return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, pendingUsd: roundUsd(memberAfter.usd), pendingPct: roundPct(pendingPct), budget, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
-        memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis,
+        memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis, inherited,
         memberUsd: roundUsd(cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
         // Pool % per reference USD this cycle: lets the member panel turn a day's usage into a share of the pool.
         ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,

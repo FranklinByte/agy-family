@@ -189,7 +189,7 @@ async function loadAdmin() {
   const maxMembers = data.maxMembers || 6;
   const seatsHint = document.getElementById('memberSeatsHint');
   if (seatsHint) {
-    seatsHint.textContent = adminMembersCache.length + ' / ' + maxMembers + (lang === 'zh' ? ' 席位' : ' seats');
+    seatsHint.textContent = adminMembersCache.filter((m) => !m.left_at).length + ' / ' + maxMembers + (lang === 'zh' ? ' 席位' : ' seats');
   }
   const activeAdminMembers = adminMembersCache.filter((m) => m.active);
   const pinnedMembers = activeAdminMembers.filter((m) => m.quota_pct != null && Number(m.quota_pct) >= 0);
@@ -245,6 +245,20 @@ async function loadAdmin() {
     list.innerHTML = '<div style="color:var(--muted);font-size:12px">' + (lang === 'zh' ? '暂无家庭成员' : 'No family members yet') + '</div>';
   } else {
     list.innerHTML = adminMembersCache.map((m) => {
+      // Handed the seat on (车位转让): who took it and when; kept for its history, no actions while its week counts.
+      if (m.left_at) {
+        const succ = m.successor_name || (lang === 'zh' ? '（已删除）' : '(removed)');
+        const recent = Date.now() - Number(m.left_at) < 8 * 86_400_000;
+        return '<div class="member-admin-card is-departed" data-mid="' + esc(m.id) + '">' +
+          '<div class="member-admin-row">' +
+            '<div class="member-admin-info">' +
+              '<div class="member-admin-name-row"><span class="dot" style="background:' + esc(m.color) + '"></span><strong style="font-weight:600">' + esc(m.name) + '</strong><span class="ntag ntag-gray">' + esc(lang === 'zh' ? '已下车' : 'Left') + '</span></div>' +
+              '<div class="member-admin-meta mono">' + esc((lang === 'zh' ? '车位已转给 ' : 'Seat passed to ') + succ + ' · ' + fmtAgo(m.left_at)) + (recent ? esc(lang === 'zh' ? ' · 本周用量仍算在车位上，一周后可删除' : ' · this week still counts against the seat') : '') + '</div>' +
+            '</div>' +
+            (recent ? '' : '<div class="member-admin-actions"><button class="btn btn-sm btn-danger" data-act="delete" data-id="' + esc(m.id) + '">' + esc(t('del')) + '</button></div>') +
+          '</div>' +
+        '</div>';
+      }
       const paused = !m.active;
       const isMgr = m.role === 'manager';
       const effPct = m.effective_quota_pct ?? (m.quota_pct ?? 0);
@@ -336,6 +350,7 @@ async function loadAdmin() {
             '<button class="btn btn-sm" data-act="edit" data-id="' + esc(m.id) + '">' + esc(t('edit')) + '</button>' +
             '<button class="btn btn-sm" data-act="toggle" data-id="' + esc(m.id) + '" data-active="' + (m.active ? '1' : '0') + '">' + esc(paused ? t('resume') : t('pause')) + '</button>' +
             '<button class="btn btn-sm" data-act="rotate" data-id="' + esc(m.id) + '">' + esc(t('rotate')) + '</button>' +
+            (!isMgr && m.active ? '<button class="btn btn-sm" data-act="transfer" data-id="' + esc(m.id) + '">' + esc(lang === 'zh' ? '转让车位' : 'Transfer seat') + '</button>' : '') +
             '<button class="btn btn-sm btn-danger" data-act="delete" data-id="' + esc(m.id) + '">' + esc(t('del')) + '</button>' +
           '</div>' +
         '</div>' +
@@ -368,6 +383,22 @@ async function loadAdmin() {
             '<span data-edit-err="' + esc(m.id) + '" style="font-size:11.5px;color:var(--danger)"></span>' +
           '</div>' +
         '</div>' +
+        (!isMgr && m.active
+          ? '<div class="member-edit-form" id="transfer-form-' + esc(m.id) + '">' +
+              '<div class="transfer-note">' + esc(lang === 'zh'
+                ? m.name + ' 下车，车位交给新成员：份额和限额不变。' + m.name + ' 本周已用的额度算在这个车位上，新成员本周只能用剩下的，下周起独立计算。' + m.name + ' 的电脑 24 小时内还能补传下车前的用量，之后停止同步。'
+                : m.name + ' leaves and a new member takes the seat with the same share and limits. What ' + m.name + ' used this week counts against the seat; from next week the new member is on their own. ' + m.name + ' devices can send usage from before the hand-over for 24 hours.') + '</div>' +
+              '<div class="row-2">' +
+                '<div class="field"><label>' + esc(lang === 'zh' ? '接替成员的名字' : 'New member name') + '</label><input data-tf="name" maxlength="40" /></div>' +
+                '<div class="field"><label>' + esc(lang === 'zh' ? '接替成员的 Gmail（加入家庭组的那个）' : 'Their Gmail (the one in the family group)') + '</label><input data-tf="email" class="mono" autocomplete="off" placeholder="friend@gmail.com" /></div>' +
+              '</div>' +
+              '<div style="display:flex;gap:6px;align-items:center">' +
+                '<button class="btn btn-sm btn-primary" data-act="transfer-confirm" data-id="' + esc(m.id) + '">' + esc(lang === 'zh' ? '确认转让' : 'Transfer') + '</button>' +
+                '<button class="btn btn-sm" data-act="transfer-cancel" data-id="' + esc(m.id) + '">' + esc(t('cancel')) + '</button>' +
+                '<span data-transfer-err="' + esc(m.id) + '" style="font-size:11.5px;color:var(--danger)"></span>' +
+              '</div>' +
+            '</div>'
+          : '') +
       '</div>';
     }).join('');
   }
@@ -1611,6 +1642,52 @@ document.getElementById('adminMemberList').addEventListener('click', async (e) =
         await fetchBoard({ silent: true });
       } catch (err) {
         showToast(err.message || (lang === 'zh' ? '操作失败' : 'Action failed'), 'err');
+      }
+    });
+    return;
+  }
+  if (act === 'transfer') {
+    document.getElementById('edit-form-' + id)?.classList.remove('open');
+    const form = document.getElementById('transfer-form-' + id);
+    if (form?.classList.toggle('open')) form.querySelector('input[data-tf="name"]')?.focus();
+    return;
+  }
+  if (act === 'transfer-cancel') {
+    document.getElementById('transfer-form-' + id)?.classList.remove('open');
+    return;
+  }
+  if (act === 'transfer-confirm') {
+    const form = document.getElementById('transfer-form-' + id);
+    const errSpan = form?.querySelector('[data-transfer-err]');
+    const newName = (form?.querySelector('input[data-tf="name"]')?.value || '').trim();
+    const newEmail = (form?.querySelector('input[data-tf="email"]')?.value || '').trim();
+    if (errSpan) errSpan.textContent = '';
+    if (!newName) {
+      if (errSpan) errSpan.textContent = lang === 'zh' ? '请填写接替成员的名字' : 'Enter the new member name';
+      return;
+    }
+    const fromName = ((adminMembersCache || []).find((x) => x.id === id) || {}).name || '';
+    const ok = await showConfirmDialog({
+      title: lang === 'zh' ? '转让车位' : 'Transfer seat',
+      message: lang === 'zh'
+        ? fromName + ' 下车，' + newName + ' 接替。' + fromName + ' 的邀请码 24 小时后失效，本周已用的额度算在这个车位上。别忘了在 Google 家庭组里移除 ' + fromName + ' 的 Gmail、邀请 ' + newName + ' 的 Gmail。'
+        : fromName + ' leaves, ' + newName + ' takes the seat. Remember to swap the Gmail accounts in the Google family group too.',
+      confirmText: lang === 'zh' ? '确认转让' : 'Transfer',
+    });
+    if (!ok) return;
+    await withBtnLoading(btn, async () => {
+      try {
+        const res = await adminReq('/api/admin/members/' + encodeURIComponent(id) + '/transfer', {
+          method: 'POST',
+          body: JSON.stringify({ name: newName, ...(newEmail ? { email: newEmail } : {}) }),
+        });
+        showInvite(res.inviteUri, res.member.name);
+        showToast(lang === 'zh' ? '车位已转给 ' + res.member.name + '，把接入命令发给他' : 'Seat transferred to ' + res.member.name);
+        await loadAdmin();
+        await fetchBoard({ silent: true });
+        document.getElementById('newInviteOut')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch (err) {
+        if (errSpan) errSpan.textContent = err.message;
       }
     });
     return;

@@ -105,7 +105,7 @@ test('pool tanks: unmatched usage, the owner, a 0% member, usage past the readin
   assert.deepEqual(g.map((s) => [s.id, s.cls, s.width]), [['a', 'is-over', 30], ['z', 'is-over', 5], ['o', '', 10], ['', 'is-unmatched', 15]]);
   assert.equal(g[0].label, 'alice 30% · 超出 5%');
   assert.equal(g[1].label, 'zero 5% · 未分配份额');
-  assert.match(gem, /width:5\.00%;background:linear-gradient\(90deg, #123456 0 0\.00%, var\(--danger\) 0\.00% 100%\)/);
+  assert.match(gem, /width:5\.00%;background:var\(--danger\)"/);
   assert.match(g[2].tip, /（主号，不设份额）/);
   assert.match(gem, />剩 40%</);
   assert.match(tanks.caption, / · 1 人待核对<\/span>$/);

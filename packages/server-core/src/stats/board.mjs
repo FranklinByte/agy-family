@@ -7,6 +7,7 @@ import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { resolveEffectiveMinClientVersion } from '../http-utils.mjs';
 import { compareSemverStr } from '../quota-alerts.mjs';
 import { MAX_FAMILY_MEMBERS } from '../schema.mjs';
+import { carryBucketsToSeatHolders, loadDepartedMembers, recentPredecessors } from '../seat-transfer.mjs';
 import { deviceCoverageSql } from '../usage-coverage.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 import {
@@ -213,6 +214,9 @@ export async function buildBoardPayload(
     'SELECT id, name, role, color, quota_pct, expected_email_hash, email_hint, email_address, last_account_status, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at, last_seen_at, last_client_kind, last_client_version, lock_mode, lock_reason, lock_until, locked_at FROM members WHERE active = 1 ORDER BY created_at ASC',
   );
   const quotasMap = resolveFamilyQuotas(membersRaw);
+  // Members who handed their seat on: their hours count against the seat in the weekly split (seat-transfer.mjs).
+  const departedMembers = await loadDepartedMembers(db);
+  const predecessorsById = recentPredecessors(departedMembers, now);
 
   const queryStart = Math.min(win.startMs, trendStartMs, cycleInfo.cycleStartMs, prevStartMs, now - 8 * DAY_MS);
   const queryEnd = Math.max(win.endMs, trendEndMs, prevEndMs, now + HOUR_MS);
@@ -482,7 +486,7 @@ export async function buildBoardPayload(
     poolTotalCredits === 0
       ? computeSubscriptionQuotaAllocation({
           masterSubscriptionQuota,
-          buckets,
+          buckets: carryBucketsToSeatHolders(buckets, departedMembers),
           membersRaw,
           devices: knownDeviceRows,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
@@ -567,6 +571,8 @@ export async function buildBoardPayload(
     return {
       id: raw.id,
       name: raw.name,
+      // Who handed this member their seat lately (names and times only).
+      seatFrom: predecessorsById.get(raw.id) || null,
       role: raw.role === 'manager' ? 'manager' : 'member',
       color: raw.color || '#2383e2',
       usedUsd,
@@ -1158,7 +1164,7 @@ export async function buildMemberDetailPayload(
     poolTotalCredits === 0
       ? computeSubscriptionQuotaAllocation({
           masterSubscriptionQuota,
-          buckets: groupRows,
+          buckets: carryBucketsToSeatHolders(groupRows, await loadDepartedMembers(db)),
           membersRaw: activeMembers,
           devices: allDevices,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],

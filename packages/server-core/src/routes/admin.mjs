@@ -50,6 +50,7 @@ import {
   sanitizeLockReason,
   syncServerPricingCache,
 } from '../stats.mjs';
+import { SEAT_SYNC_GRACE_MS } from '../seat-transfer.mjs';
 import { deviceCoverageSql, recordPoolChanges } from '../usage-coverage.mjs';
 import { dispatchWebhook, sendDedupedAlert, validateWebhookUrl } from '../webhooks.mjs';
 
@@ -109,7 +110,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
   if (request.method === 'GET' && path === '/api/admin/overview') {
     const settings = await loadSettings(db, envDefaults);
     const membersRows = await db.all(
-      "SELECT id, name, role, color, quota_pct, expected_email_hash, email_hint, email_address, last_account_status, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at, last_seen_at, last_client_kind, last_client_version, lock_mode, lock_reason, lock_until, locked_at FROM members ORDER BY CASE WHEN role = 'manager' THEN 0 ELSE 1 END, created_at ASC",
+      "SELECT id, name, role, color, quota_pct, expected_email_hash, email_hint, email_address, last_account_status, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at, last_seen_at, last_client_kind, last_client_version, lock_mode, lock_reason, lock_until, locked_at, left_at, successor_id FROM members ORDER BY CASE WHEN role = 'manager' THEN 0 ELSE 1 END, created_at ASC",
     );
     const resolvedQuotas = resolveFamilyQuotas((membersRows || []).filter((m) => m.active));
     const overviewBoard = await buildBoardPayload(db, { period: 'today', envDefaults, now });
@@ -213,6 +214,8 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         lock,
         versionReports: reports.get(m.id) || [],
         devices: devicesByMember.get(m.id) || [],
+        // Handed the seat on (seat-transfer.mjs): to whom.
+        ...(m.left_at ? { successor_name: (membersRows || []).find((r) => r.id === m.successor_id)?.name || null } : {}),
         ...(diagRequests.has(m.id) ? { diagRequestedAt: diagRequests.get(m.id) } : {}),
       };
     }));
@@ -264,8 +267,9 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
   }
 
   if (request.method === 'POST' && path === '/api/admin/members') {
-    const existingRows = await db.all('SELECT id, color, quota_pct, active FROM members');
-    if ((existingRows || []).length >= MAX_FAMILY_MEMBERS) {
+    const existingRows = await db.all('SELECT id, color, quota_pct, active, left_at FROM members');
+    // Members who handed their seat on no longer hold one.
+    if ((existingRows || []).filter((r) => !r.left_at).length >= MAX_FAMILY_MEMBERS) {
       return adminJsonRes(
         {
           error: `Google 家庭组最多支持 ${MAX_FAMILY_MEMBERS} 位成员（1 位家庭组管理员 + 5 位家庭成员）。`,
@@ -511,6 +515,67 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     return adminJsonRes({ ok: true, updated: stmts.length, pinnedSum: totalPinned });
   }
 
+  // Seat transfer (车位转让, seat-transfer.mjs): the member leaves and a new member takes their seat, with the same
+  // share and limits; the week's usage so far counts against the seat. Answers with the new member's invite, like
+  // adding a member.
+  const transferMatch = path.match(/^\/api\/admin\/members\/([^/]+)\/transfer$/);
+  if (request.method === 'POST' && transferMatch) {
+    const fromId = safeDecodeURIComponent(transferMatch[1]);
+    const from = await db.get('SELECT * FROM members WHERE id = ?', [fromId]);
+    if (!from) return adminJsonRes({ error: 'Member not found.' }, 404);
+    if (!from.active || from.left_at) return adminJsonRes({ error: '只能转让在用成员的车位（已停用或已下车的不行）。' }, 400);
+    if (from.role === 'manager') return adminJsonRes({ error: '主号的车位不能转让。' }, 400);
+    const body = await readJsonBody(request);
+    const name = String(body.name || '').trim().slice(0, 40);
+    if (!name) return adminJsonRes({ error: '请填写接替成员的名字。' }, 400);
+    const taken = await db.get('SELECT id FROM members WHERE active = 1 AND lower(name) = lower(?)', [name]);
+    if (taken) return adminJsonRes({ error: '已有同名的在用成员，请换一个名字。' }, 400);
+    const emailParsed = await parseMemberEmailInput(body.email === '' ? undefined : body.email);
+    const expectedEmailHash = emailParsed.action === 'set' ? emailParsed.hash : null;
+    if (expectedEmailHash && from.expected_email_hash && String(from.expected_email_hash).toLowerCase() === expectedEmailHash) {
+      return adminJsonRes({ error: '接替成员的 Gmail 和下车成员的相同：同一个账号不用转让车位。' }, 400);
+    }
+    const emailHint = emailParsed.action === 'set' ? emailParsed.hint : null;
+    const emailAddress = emailParsed.action === 'set' ? emailParsed.email : null;
+    const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || '')) ? body.color : from.color;
+    const id = randomId('mem');
+    const token = randomToken('agf');
+    const tokenHash = await sha256Hex(token);
+    await runBatchedWrites(db, [
+      {
+        // Same share and limits as the seat had; usage counts from now (earlier hours go to the pre-join archive).
+        sql: `INSERT INTO members (id, name, role, color, token_hash, expected_email_hash, email_hint, email_address, last_account_status, quota_pct, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at, usage_from)
+              VALUES (?, ?, 'member', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        params: [id, name, color, tokenHash, expectedEmailHash, emailHint, emailAddress, expectedEmailHash ? 'unknown' : 'unbound',
+          from.quota_pct ?? null, from.daily_cap_usd ?? null, from.weekly_cap_usd ?? null, from.cycle_cap_usd ?? null, now, now],
+      },
+      // The one leaving keeps their history; their token may still send hours up to now for a day.
+      { sql: 'UPDATE members SET active = 0, left_at = ?, successor_id = ? WHERE id = ?', params: [now, id, from.id] },
+      { sql: 'DELETE FROM web_sessions WHERE member_id = ?', params: [from.id] },
+      { sql: 'DELETE FROM web_tickets WHERE member_id = ?', params: [from.id] },
+    ]);
+    const settings = await loadSettings(db, envDefaults);
+    const origin = inferPublicOrigin(request, publicBaseUrl);
+    const inviteUri = encodeInviteUri({
+      url: origin,
+      token,
+      memberName: name,
+      boardTitle: settings.boardTitle,
+      viewKey: settings.boardViewKey || '',
+      expectedEmailHash: expectedEmailHash || '',
+    });
+    return adminJsonRes(
+      {
+        ok: true,
+        member: { id, name, role: 'member', color, quotaPct: from.quota_pct ?? null, accountBound: Boolean(expectedEmailHash), emailHint, emailAddress },
+        from: { id: from.id, name: from.name, leftAt: now, syncUntil: now + SEAT_SYNC_GRACE_MS },
+        token,
+        inviteUri,
+      },
+      201,
+    );
+  }
+
   const memberMatch = path.match(/^\/api\/admin\/members\/([^/]+)$/);
   if (memberMatch) {
     const id = safeDecodeURIComponent(memberMatch[1]);
@@ -518,6 +583,9 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       const existing = await db.get('SELECT * FROM members WHERE id = ?', [id]);
       if (!existing) return adminJsonRes({ error: 'Member not found.' }, 404);
       const body = await readJsonBody(request);
+      if (existing.left_at && body.active) {
+        return adminJsonRes({ error: '这位成员已下车、车位已转让，不能直接恢复；如需再加入，请新建成员。' }, 400);
+      }
       const nextName = body.name !== undefined ? String(body.name).trim().slice(0, 40) || existing.name : existing.name;
       const nextRole =
         body.role !== undefined

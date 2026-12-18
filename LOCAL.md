@@ -175,6 +175,19 @@ else's usage is missing; (2) after the first install, fixing things must not req
   the average since the week began; until the week is three days old the week so far is the window. Nothing used in
   those days → `最近 3 天几乎没用，照这样会停在约 X%`; over the share → `可能超出份额`. (The week average told lastboor,
   who used everything in the first three days and then stopped, that he was heading to 28.4%.)
+- **Seat transfer** (车位转让, `packages/server-core/src/seat-transfer.mjs`, owner 2026-12-18): a member leaves mid-week and a
+  friend takes the seat with another Gmail and other computers. 家庭组管理 → 成员 → 转让车位 (name, Gmail) →
+  `POST /api/admin/members/:id/transfer`: the friend is a new member (own invite, Gmail check, devices, history; usage
+  from now, earlier hours to the pre-join archive) with the seat's share and limits; the one leaving gets `active = 0`,
+  `left_at`, `successor_id` and keeps their history (no longer on the board, no longer one of the six seats, cannot be
+  switched back on). For the weekly split the departed member's hours are credited to the seat's holder
+  (`carryBucketsToSeatHolders`, device dropped so their machines do not hold back the coverage check), so the week
+  stays with the seat and is not spread over everyone; `subscriptionUsage.*.inherited` = { pct, from } and
+  `seatFrom` drive the board (接替 tag, lighter part of the Gemini tank, 其中 X（已下车）用掉 Y% in the panel). For
+  24 h (`SEAT_SYNC_GRACE_MS`) the old token may still sync from its known devices, hours up to the hand-over only;
+  then 401. `/api/member/status` tells a departed client it is unlocked. Period totals (KPIs, 已上报用量占比) list
+  current members only, so the departed member's usage is not in them. Until the friend's client syncs, the pool
+  waits for them like for any new member. The owner swaps the Gmail accounts in the Google family group by hand.
 - **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
   device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.
