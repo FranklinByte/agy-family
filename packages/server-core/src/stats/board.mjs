@@ -9,6 +9,7 @@ import { compareSemverStr } from '../quota-alerts.mjs';
 import { MAX_FAMILY_MEMBERS } from '../schema.mjs';
 import { carryBucketsToSeatHolders, loadDepartedMembers, recentPredecessors } from '../seat-transfer.mjs';
 import { deviceCoverageSql } from '../usage-coverage.mjs';
+import { SPLIT_BY_TIME_FROM_MS } from './quota-timeline.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 import {
   computeBucketCostParts,
@@ -504,6 +505,7 @@ export async function buildBoardPayload(
           devices: knownDeviceRows,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
           readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
+          timelineFromMs: SPLIT_BY_TIME_FROM_MS,
           quotasMap,
           settings,
           now,
@@ -1183,6 +1185,7 @@ export async function buildMemberDetailPayload(
           devices: allDevices,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
           readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
+          timelineFromMs: SPLIT_BY_TIME_FROM_MS,
           quotasMap,
           settings,
           now,

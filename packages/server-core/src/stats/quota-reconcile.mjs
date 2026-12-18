@@ -672,7 +672,7 @@ export function poolPctPerUsd(poolKey, consumedPct, usd) {
 
 export function computeSubscriptionQuotaAllocation({
   masterSubscriptionQuota, buckets = [], membersRaw = [], devices = [], changes = [], quotasMap = new Map(), settings = {}, now = Date.now(),
-  readings = null,
+  readings = null, timelineFromMs = 0,
 } = {}) {
   const members = membersRaw.filter((m) => m && (m.active === undefined || m.active));
   const costOf = (b) => {
@@ -683,12 +683,17 @@ export function computeSubscriptionQuotaAllocation({
   const windows = assessQuotaWindows({ quota: masterSubscriptionQuota, changes, devices, members, buckets, now, quotasMap, classify, costOf });
   // With the pool's readings at hand, each weekly pool is split by time (quota-timeline.mjs): every drop goes to whoever
   // was using the pool when it happened, and a drop with nobody using it goes to nobody. Without them (older databases,
-  // callers that pass none) the split is the whole cycle's usage share, as before.
+  // callers that pass none) the split is the whole cycle's usage share, as before. A cycle that began before
+  // `timelineFromMs` keeps the old split to its end (no change of method in the middle of a week).
   const timelines = {};
   if (Array.isArray(readings)) {
     const memberIds = new Set(members.map((m) => m.id));
     for (const [family, key] of [['gemini', 'gemini-weekly'], ['thirdParty', '3p-weekly']]) {
-      if (windows[key]) timelines[key] = attributePoolByTime({ info: windows[key].info, readings, buckets, family, classify, costOf, memberIds });
+      const info = windows[key]?.info;
+      if (!info) continue;
+      const cycleStart = info.resetAt ? info.resetAt - 168 * HOUR_MS : info.cycleStartMs;
+      if (!(cycleStart >= timelineFromMs)) continue;
+      timelines[key] = attributePoolByTime({ info, readings, buckets, family, classify, costOf, memberIds });
     }
   }
   const quotaWindows = Object.values(windows).map((w) => w.info);

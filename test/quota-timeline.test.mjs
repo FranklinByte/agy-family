@@ -192,3 +192,70 @@ test('Gemini 4 Carbon and Argon fall back to the models.dev / upstream #30 price
   }
   assert.equal(lookupRates('Gemini 4 Neon', { useLocalSources: false, fallback: true }).input, 3);
 });
+
+test('a cycle that began before the switch keeps the old split to its end', async () => {
+  const { SPLIT_BY_TIME_FROM_MS } = await import('../packages/server-core/src/stats/quota-timeline.mjs');
+  // The week running when the owner asked (reset 2026-12-19 14:59 UTC+8) keeps the old split; the next one does not.
+  const runningWeekReset = Date.UTC(2026, 11, 19, 6, 59, 3);
+  assert.ok(runningWeekReset - 168 * H < SPLIT_BY_TIME_FROM_MS && runningWeekReset >= SPLIT_BY_TIME_FROM_MS);
+  const input = {
+    masterSubscriptionQuota: master(60, START + 6 * H),
+    buckets: [neon('A', START, 20), neon('B', START + 4 * H, 5)],
+    readings: [reading(START + 2 * H, 80), reading(START + 3 * H, 80)],
+    membersRaw, devices, quotasMap, now: START + 7 * H, settings: {},
+  };
+  const before = computeSubscriptionQuotaAllocation({ ...input, timelineFromMs: START + H });
+  assert.equal(before.byMemberId.get('A').gemini.audit.method, 'cycle-share');
+  assert.equal(before.byMemberId.get('A').gemini.memberPoolPct, 32);
+  const after = computeSubscriptionQuotaAllocation({ ...input, timelineFromMs: START });
+  assert.equal(after.byMemberId.get('A').gemini.audit.method, 'timeline');
+  assert.equal(after.byMemberId.get('A').gemini.memberPoolPct, 20);
+});
+
+// Through the board itself: members' syncs record the readings, the board splits a cycle after the switch by time.
+for (const [label, T0, method, bob, cho] of [
+  ['after the switch', Date.UTC(2026, 11, 22, 2, 0, 0), 'timeline', 10, 20],
+  ['before the switch', Date.UTC(2026, 11, 14, 2, 0, 0), 'cycle-share', 22.5, 7.5],
+]) {
+  test('the board splits a weekly pool ' + (method === 'timeline' ? 'by time' : 'by the cycle share') + ' for a cycle ' + label, async () => {
+    const { createSqliteAdapter } = await import('../packages/server-node/src/db-sqlite.mjs');
+    const { createApp } = await import('../packages/server-core/src/index.mjs');
+    const { hashEmailSha256 } = await import('../packages/core/src/account.mjs');
+    const RESET_AT = T0 + 5 * 24 * H;
+    let now = T0 - H;
+    const app = createApp({ db: createSqliteAdapter(':memory:'), adminKey: 'k', fetchFn: async () => new Response('{}'), nowFn: () => now });
+    const call = async (path, { method: m = 'GET', headers = {}, body } = {}) =>
+      (await app(new Request('https://board.example.com' + path, { method: m, headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined }))).json();
+    const admin = { 'X-Admin-Key': 'k' };
+    const add = (name) => call('/api/admin/members', { method: 'POST', headers: admin, body: { name, email: name.toLowerCase() + '@example.com', quotaPct: 50 } });
+    const [b, c] = [await add('Bob'), await add('Cho')];
+    now = T0 + H + 5 * 60_000;
+    const sync = (m, name, remaining, buckets = []) => call('/api/sync', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + m.token },
+      body: {
+        deviceId: 'dev_' + name.toLowerCase() + '_00001',
+        client: { kind: 'cli', version: '1.0.16' },
+        account: { emailHash: hashEmailSha256(name.toLowerCase() + '@example.com'), status: 'verified' },
+        syncedAt: now, usageThroughAt: now, lookbackDays: 7, buckets,
+        subscriptionQuota: {
+          observedAt: now, planTier: 'Google AI Ultra', emailHash: hashEmailSha256(name.toLowerCase() + '@example.com'),
+          buckets: { '3p-weekly': { remainingFraction: remaining, resetTime: new Date(RESET_AT).toISOString() } },
+        },
+      },
+    });
+    // $3 and $1 of Claude Opus 5.5 input at $4/1M (models.dev, the fallback here).
+    const opus = (hourMs, usd) => ({ hourMs, source: 'cli', model: 'Claude Opus 5.5', inputTokens: usd * 250_000, outputTokens: 0, cacheReadTokens: 0, steps: 5 });
+    // Bob uses the pool in the first hour (100 -> 90 by 1:05); only Cho uses it in the third (90 -> 70 by 3:05).
+    await sync(b, 'Bob', 0.9, [opus(T0, 3)]);
+    await sync(c, 'Cho', 0.9);
+    now = T0 + 3 * H + 5 * 60_000;
+    await sync(c, 'Cho', 0.7, [opus(T0 + 2 * H, 1)]);
+    await sync(b, 'Bob', 0.7, [opus(T0, 3)]);
+    const board = await call('/api/board?period=cycle', { headers: admin });
+    const pool = (name) => board.members.find((m) => m.name === name).subscriptionUsage.thirdParty;
+    assert.equal(pool('Bob').audit.method, method);
+    assert.equal(pool('Bob').memberPoolPct, bob);
+    assert.equal(pool('Cho').memberPoolPct, cho);
+  });
+}
