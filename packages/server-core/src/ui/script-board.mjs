@@ -1421,7 +1421,9 @@ function renderMemberRows(d) {
     const su = isSubMode ? (m.subscriptionUsage || null) : null;
     const gPool = su?.gemini?.available ? su.gemini : null;
     const tpPool = su?.thirdParty?.available ? su.thirdParty : null;
-    const hasDualPools = Boolean(isSubMode && qStatus !== 'pending' && !(isZeroQuota && qStatus !== 'over') && (gPool || tpPool));
+    // A pool still being reconciled shows its own 待核对 bar; the other pool's bar stays (a new board's first member
+    // had no bar at all while one pool was pending).
+    const hasDualPools = Boolean(isSubMode && !(isZeroQuota && qStatus !== 'over') && (gPool || tpPool));
     const overTagLabel = isZeroQuota
       ? t('over')
       : (isSubMode || isPoolMode) && overMultiple >= 1.5
@@ -1735,7 +1737,7 @@ function buildQuotaTipHtml(memberId) {
   const su = isSubMode ? (m.subscriptionUsage || null) : null;
   const gPool = su?.gemini?.available ? su.gemini : null;
   const tpPool = su?.thirdParty?.available ? su.thirdParty : null;
-  const hasDualPools = Boolean(isSubMode && m.quotaStatus !== 'pending' && !isZeroQuota && (gPool || tpPool));
+  const hasDualPools = Boolean(isSubMode && !isZeroQuota && (gPool || tpPool));
 
   const titleTxt = isSubMode
     ? (lang === 'zh' ? '周池额度明细' : 'Weekly Quota Details')
