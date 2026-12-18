@@ -377,7 +377,12 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
   const zh = lang !== 'en';
   const since = now - days * DAY;
   // The owner last, as everywhere on the board.
-  const members = (await db.all("SELECT id, name, role FROM members WHERE active = 1 ORDER BY (role = 'manager') ASC, created_at ASC")) || [];
+  // Members who handed their seat on (seat-transfer.mjs) within the window count too, for what they used before
+  // leaving: without them their hours would look unclaimed. They are only listed for stretches that began before.
+  const members = (await db.all(
+    "SELECT id, name, role, active, left_at FROM members WHERE active = 1 OR (left_at IS NOT NULL AND left_at >= ?) ORDER BY (role = 'manager') ASC, created_at ASC",
+    [since - DAY],
+  ).catch(() => db.all("SELECT id, name, role FROM members WHERE active = 1 ORDER BY (role = 'manager') ASC, created_at ASC"))) || [];
   const nameOf = new Map(members.map((m) => [m.id, m.name]));
   const devices = (await db.all(
     `SELECT d.member_id, d.device_id, d.platform, d.last_seen_at, c.through_at FROM member_devices d
@@ -452,7 +457,7 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
       const claimedPct = k ? claimed.total * k : 0;
       const unclaimed = fine ? round4(drop - claimedPct) : round1(drop - claimedPct);
       if (unclaimed < (fine ? MIN_UNCLAIMED_PCT_FINE : MIN_UNCLAIMED_PCT) || unclaimed < drop * 0.5) continue;
-      const people = members.map((m) => {
+      const people = members.filter((m) => !m.left_at || Number(m.left_at) > g.start).map((m) => {
         const mine = devices.filter((d) => d.member_id === m.id);
         const notes = mine.map((d) => deviceNote({
           device: d,
@@ -465,7 +470,7 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
           zh,
         }));
         const usd = claimed.byMember.get(m.id) || 0;
-        return { memberId: m.id, name: m.name, role: m.role, usd: round2(usd), pct: k ? round2(usd * k) : null, devices: notes };
+        return { memberId: m.id, name: m.name, role: m.role, ...(m.left_at ? { leftAt: Number(m.left_at) } : {}), usd: round2(usd), pct: k ? round2(usd * k) : null, devices: notes };
       });
       const open = people.some((p) => p.devices.some((d) => d.kind === 'pending'));
       flagged.push({

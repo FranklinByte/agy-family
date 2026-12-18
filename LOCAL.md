@@ -190,6 +190,8 @@ else's usage is missing; (2) after the first install, fixing things must not req
   then 401. `/api/member/status` tells a departed client it is unlocked. Period totals (KPIs, 已上报用量占比) list
   current members only, so the departed member's usage is not in them. Until the friend's client syncs, the pool
   waits for them like for any new member. The owner swaps the Gmail accounts in the Google family group by hand.
+  The unclaimed-drop audit (额度核对) keeps a departed member (marked 已下车) for stretches that began before they left,
+  so what they used still claims the drops it caused (2026-12-18: wyf6492's hours had turned two drops "unclaimed").
 - **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
   device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.

@@ -144,3 +144,26 @@ test('transfer: checks before anything changes', async () => {
   }
   assert.equal((await admin('/api/admin/members', { method: 'POST', body: { name: 'M7' } })).status, 400);
 });
+
+test('quota audit: hours of a member who handed the seat on still claim the drops they caused', async () => {
+  const { db, clock, raw, call, admin } = await setup();
+  const ann = await call('/api/admin/members', { method: 'POST', headers: { 'X-Admin-Key': 'k' }, body: { usageFrom: 0, name: 'Ann', quotaPct: 50 } });
+  const bob = await call('/api/admin/members', { method: 'POST', headers: { 'X-Admin-Key': 'k' }, body: { usageFrom: 0, name: 'Bob', quotaPct: 50 } });
+  const sync = (who, deviceId, buckets) => raw('/api/sync', { method: 'POST', headers: { Authorization: 'Bearer ' + who.token }, body: syncBody(clock, deviceId, buckets) });
+  // The pool fell 1% while Bob was at work, and hours later 1% while Ann was.
+  clock.now = T0 + 9 * H;
+  assert.equal((await sync(bob, 'dev_bob_00001', [bucket(T0, 10)])).status, 200);
+  assert.equal((await sync(ann, 'dev_ann_00001', [bucket(T0 + 6 * H, 10)])).status, 200);
+  const resetAt = T0 + 5 * 86_400_000;
+  for (const [at, pct] of [[T0 + 600_000, 60.25], [T0 + 3_000_000, 59.25], [T0 + 3 * H, 59.25], [T0 + 6 * H + 600_000, 59.25], [T0 + 6 * H + 3_000_000, 58.25]]) {
+    await db.run('INSERT INTO quota_readings (pool, observed_at, remaining_pct, reset_at, member_id) VALUES (?, ?, ?, ?, ?)', ['gemini-weekly', at, pct, resetAt, bob.member.id]);
+  }
+  const audit = async () => (await (await admin('/api/admin/quota-audit')).json()).pools.find((p) => p.key === 'gemini');
+  assert.deepEqual((await audit()).stretches, []);
+
+  // Ann hands her seat on: her drop is still hers, not "unclaimed".
+  clock.now += 60_000;
+  assert.equal((await admin(`/api/admin/members/${ann.member.id}/transfer`, { method: 'POST', body: { name: 'Dan' } })).status, 201);
+  clock.now += 60_000;
+  assert.deepEqual((await audit()).stretches, []);
+});

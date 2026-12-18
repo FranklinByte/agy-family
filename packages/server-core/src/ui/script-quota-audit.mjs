@@ -24,7 +24,7 @@ function quotaAuditEvidenceText(pool, s) {
     const devs = p.devices.length
       ? p.devices.map((d) => (d.platform || '') + ' ' + d.tag + ' ' + d.text).join('；')
       : (lang === 'zh' ? '没有登记的设备' : 'no registered device');
-    lines.push('· ' + p.name + '：' + devs);
+    lines.push('· ' + p.name + (p.leftAt ? (lang === 'zh' ? '（已下车）' : ' (left)') : '') + '：' + devs);
   }
   if (pool.rate) {
     lines.push(lang === 'zh'
@@ -75,7 +75,7 @@ function renderQuotaAudit(data) {
       const idx = quotaAuditTexts.length;
       quotaAuditTexts.push(quotaAuditEvidenceText(pool, s));
       const people = s.people.map((p) =>
-        '<div class="qa-person"><span class="qa-name">' + esc(p.name) + '</span>' +
+        '<div class="qa-person"><span class="qa-name">' + esc(p.name + (p.leftAt ? (lang === 'zh' ? '（已下车）' : ' (left)') : '')) + '</span>' +
           (p.devices.length
             ? p.devices.map((d) => '<div class="dh-dev ' + quotaAuditKindClass(d.kind) + '"><span class="dh-ico">' +
                 (quotaAuditKindClass(d.kind) === 'is-ok' ? '✓' : quotaAuditKindClass(d.kind) === 'is-idle' ? '…' : '!') + '</span><span>' +
