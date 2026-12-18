@@ -180,10 +180,17 @@ else's usage is missing; (2) after the first install, fixing things must not req
   the Claude pool stays in each member's row; `POOL_TANK_KEYS` lists the pools drawn). The whole bar is that
   pool's week; each member's segment is their `memberPoolPct`, coloured red past their share within that one
   segment, labelled `lastboor 44.3% · 超出 19.3%` (lock icon when that pool is auto-locked; a separate red segment read as
-  44.3% plus another 19.3%), usage the master's reading has but no member matches yet is grey `待核对`, and the empty
+  44.3% plus another 19.3%), usage the master's reading has but nobody reported is grey `没人上报`, and the empty
   rest is the reading's remaining. Always the current weekly cycle, whatever the period filter. The $ ribbon priced
   both pools together, so the Claude pool hardly showed (about $20 of $1000 while 60% of it was used). Without a
   pool reading, or outside subscription mode, the $ ribbon is still drawn.
+- **No "待核对" shares** (`evaluatePool` in `stats/quota-reconcile.mjs`, owner 2026-12-18: "待核对到底是要干什么？有就有没有就没有"):
+  when a pool went down but nobody reported any usage of it this cycle, every member's share of it is what they
+  reported (0%, plus usage after the reading), status ok/warn/over as usual, `provisional` only while devices are still
+  catching up (reason `coverage`), and the pool gives `unreportedPct`. It used to be `pending` with no figure, which
+  hid the member's bars (a new board's first member) and showed 个人份额待核对. The public "家庭额度待核对" banner
+  is gone too; unreported quota is checked in the owner's 额度核对. (Client-side `/family` text and webhook alerts
+  still use the window-level `pending` wording; changing those needs a client release.)
 - **Pace line in the member panel** (本周额度 cards, `memberPoolCard` in `ui/script-board.mjs`, owner 2026-12-17): the
   projection to the reset uses the last three days (today included, from `daily7d` per-pool $ × `ratePctPerUsd`), not
   the average since the week began; until the week is three days old the week so far is the window. Nothing used in

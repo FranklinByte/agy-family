@@ -210,11 +210,13 @@ test('non-family mismatch syncs and retired devices do not stall family coverage
   });
   const emptyPoolBoard = await board();
   const aliceRowEmpty = emptyPoolBoard.members.find((m) => m.id === alice.member.id);
-  // Gemini pool HAS usage -> estimated (not null); Claude pool has ZERO usage despite 30% drop -> status='pending'
+  // Gemini pool HAS usage -> estimated (not null). The Claude pool fell 30% with nobody reporting any Claude usage:
+  // nobody is charged for it (0%, not "pending"), and the 30% is given as unreported.
   assert.equal(aliceRowEmpty.subscriptionUsage.gemini.quotaUsedPct, 40);
   assert.equal(aliceRowEmpty.subscriptionUsage.gemini.provisional, true);
-  assert.equal(aliceRowEmpty.subscriptionUsage.thirdParty.status, 'pending');
-  assert.equal(aliceRowEmpty.subscriptionUsage.thirdParty.memberPoolPct, null);
+  assert.equal(aliceRowEmpty.subscriptionUsage.thirdParty.status, 'ok');
+  assert.equal(aliceRowEmpty.subscriptionUsage.thirdParty.memberPoolPct, 0);
+  assert.equal(aliceRowEmpty.subscriptionUsage.thirdParty.unreportedPct, 30);
 
   // 2. Bob has a retired old laptop from 15 days ago in member_devices, plus his active Mac currently on a non-family account (mismatch)
   const retiredAt = clock - 15 * 24 * hour;

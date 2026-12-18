@@ -703,8 +703,12 @@ export function computeSubscriptionQuotaAllocation({
       const denom = totals || info;
       const basis = denom.usd > 0 ? 'usd' : denom.tokens > 0 ? 'tokens' : 'steps';
       const hasUsage = denom[basis] > 0;
+      // The pool went down but nobody reported any usage of it this cycle. Nobody is charged for that: each member's
+      // share is what they reported (none, so 0%), and the part nobody reported is given as `unreportedPct`. (It used
+      // to make every share "待核对" with no figure; the owner's answer, 2026-12-18: 有就有，没有就没有.)
       const unattributedEmpty = consumed > 0 && !hasUsage;
-      const provisional = Boolean(consumed > 0 && info.status === 'pending');
+      // Still estimated only while some member's devices have not synced up to the reading.
+      const provisional = Boolean(consumed > 0 && info.status === 'pending' && info.reason !== 'no-matching-usage');
       const memberUsage = usage.get(m.id) || { usd: 0, tokens: 0, steps: 0 };
       const weight = hasUsage ? (memberUsage[basis] || 0) / denom[basis] : 0;
       // Usage newer than the pool reading: counted right away at this cycle's rate, so a share is judged on
@@ -713,23 +717,17 @@ export function computeSubscriptionQuotaAllocation({
       const memberAfter = after.usage.get(m.id) || { usd: 0, steps: 0 };
       const ratePctPerUsd = poolPctPerUsd(poolKey, consumed, denom.usd || 0);
       const pendingPct = memberAfter.usd > 0 ? memberAfter.usd * ratePctPerUsd : 0;
-      const memberPoolPct = unattributedEmpty
-        ? (pendingPct > 0 ? roundPct(pendingPct) : null)
-        : roundPct(consumed * weight + pendingPct);
-      const quotaUsedPct = unattributedEmpty
-        ? null
-        : isZeroQuota
-          ? (memberPoolPct > 0 ? roundPct(Math.max(100.1, 100 + memberPoolPct)) : 0)
-          : roundPct((memberPoolPct / quota) * 100);
-      const status = unattributedEmpty
-        ? 'pending'
-        : isZeroQuota
-          ? (memberPoolPct > 0 ? 'over' : 'ok')
-          : quotaUsedPct > 100
-            ? 'over'
-            : quotaUsedPct >= (Number(settings.warnPct) || 80)
-              ? 'warn'
-              : 'ok';
+      const memberPoolPct = unattributedEmpty ? roundPct(pendingPct) : roundPct(consumed * weight + pendingPct);
+      const quotaUsedPct = isZeroQuota
+        ? (memberPoolPct > 0 ? roundPct(Math.max(100.1, 100 + memberPoolPct)) : 0)
+        : roundPct((memberPoolPct / quota) * 100);
+      const status = isZeroQuota
+        ? (memberPoolPct > 0 ? 'over' : 'ok')
+        : quotaUsedPct > 100
+          ? 'over'
+          : quotaUsedPct >= (Number(settings.warnPct) || 80)
+            ? 'warn'
+            : 'ok';
       const pendingMembers = provisional && Array.isArray(info.uncoveredMembers) ? info.uncoveredMembers : [];
       // Peers whose consumption in this cycle is unknown (seen on a non-family account). Proportional
       // attribution may then overstate everyone else's share, so auto-lock applies a safety margin.
@@ -742,7 +740,7 @@ export function computeSubscriptionQuotaAllocation({
       const familyUsd = (denom.usd || 0) + after.usd;
       const familySteps = (denom.steps || 0) + after.steps;
       const usdPerStep = cycleSteps >= 10 ? cycleUsd / cycleSteps : familySteps >= 10 ? familyUsd / familySteps : DEFAULT_USD_PER_STEP[poolKey];
-      const headroomPct = memberPoolPct === null ? quota : Math.max(0, quota - memberPoolPct);
+      const headroomPct = Math.max(0, quota - memberPoolPct);
       // Part of memberPoolPct used by whoever handed this member their seat this week (seat-transfer.mjs).
       const carried = memberUsage.carried || null;
       const carriedAfterUsd = Number(memberAfter.carriedUsd) || 0;
@@ -761,6 +759,7 @@ export function computeSubscriptionQuotaAllocation({
       return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, pendingUsd: roundUsd(memberAfter.usd), pendingPct: roundPct(pendingPct), budget, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
         memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis, inherited,
+        unreportedPct: unattributedEmpty ? consumed : 0,
         memberUsd: roundUsd(cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
         // Pool % per reference USD this cycle: lets the member panel turn a day's usage into a share of the pool.
         ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,

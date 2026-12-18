@@ -1141,7 +1141,7 @@ function poolTankRow(d, key, famLabel) {
   const consumedPct = consumed !== null ? consumed : Math.max(0, 100 - remaining);
   segs.sort((a, b) => (Number(isOwnerRow(a.m)) - Number(isOwnerRow(b.m))) || (b.used - a.used));
   const total = segs.reduce((s, x) => s + x.used, 0);
-  // Used per the master's reading but not matched to a member yet (not synced, pending a check).
+  // Used per the master's reading but reported by nobody (charged to nobody).
   const unmatched = consumedPct - total > 1 ? consumedPct - total : 0;
   // What is left is the master's reading, unless members have clearly used more since (rounding is not that).
   const rest = Math.max(0, 100 - (total - consumedPct > 1 ? total : consumedPct));
@@ -1199,8 +1199,8 @@ function poolTankRow(d, key, famLabel) {
     parts.push(seg(over > 0 ? ' is-over' : '', used, fill, m.id, tip, full, lockIco + esc(fmtTankPct(used))));
   }
   if (unmatched > 0) {
-    const tip = zh ? '主号读数里已经用掉、但还没对上具体成员的部分（比如还没同步或待核对的用量）' : 'Used per the master account but not matched to a member yet (not synced or pending a check)';
-    parts.push(seg(' is-unmatched', unmatched, '', '', tip, esc((zh ? '待核对 ' : 'pending ') + fmtTankPct(unmatched)), esc(fmtTankPct(unmatched))));
+    const tip = zh ? '主号读数里已经用掉、但没有车友上报对应用量的部分，不算到任何人头上' : 'Used per the master account but reported by nobody; charged to nobody';
+    parts.push(seg(' is-unmatched', unmatched, '', '', tip, esc((zh ? '没人上报 ' : 'unreported ') + fmtTankPct(unmatched)), esc(fmtTankPct(unmatched))));
   }
   const restTip = famLabel + (zh ? ' 本周还剩 ' : ' left this week: ') + fmtTankPct(rest) + (resetInMs ? (zh ? '，' + fmtResetCountdown(resetInMs) + ' 后重置' : ', resets in ' + fmtResetCountdown(resetInMs)) : '');
   const restHtml = rest > 0
@@ -1883,16 +1883,14 @@ function renderBoard(d) {
   const isSubMode = s.quotaMode === 'subscription';
   const maxSeats = d.rules.maxMembers || 6;
   const allPendingWindows = (s.quotaWindows || []).filter((w) => w.status === 'pending');
-  const unattributedWindows = allPendingWindows.filter(
-    (w) => w.reason === 'no-matching-usage' || (String(w.pool || '').endsWith('weekly') && !(Number(w.tokens) > 0) && !(Number(w.steps) > 0)),
-  );
   const weeklyCoveragePending = allPendingWindows.find(
     (w) => String(w.pool || '').endsWith('weekly') && w.reason === 'coverage',
   ) || null;
+  // No "家庭额度待核对" banner (owner, 2026-12-18: 有就有，没有就没有): quota that went down with nobody reporting
+  // any usage is charged to nobody, shown as 没人上报 in the weekly bar, and checked in the owner's 额度核对.
   const coverageBanner = document.getElementById('coverageBanner');
-  coverageBanner.className = unattributedWindows.length ? 'callout show amber-box' : 'callout';
-  coverageBanner.textContent = unattributedWindows.length ? (lang === 'zh' ? '家庭额度待核对　' : 'Family quota pending reconciliation · ') +
-    unattributedWindows.map((w) => formatPendingWindow(w, lang)).join(' / ') : '';
+  coverageBanner.className = 'callout';
+  coverageBanner.textContent = '';
 
   const myBanner = document.getElementById('myStatusBanner');
   if (myBanner) {
