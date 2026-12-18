@@ -20,6 +20,7 @@ import { checkLatestRelease } from './release-check.mjs';
 import { handleClientDownloadRoute, sharedClientBuilds } from './client-download.mjs';
 import { ackNotices, listNotices, loadNoticeSummary, recordNoticeViews, resolveNoticeMember } from './notices.mjs';
 import { ensureSchema } from './schema.mjs';
+import { hideSeatHandOver } from './seat-transfer.mjs';
 import {
   buildBoardCsv,
   buildBoardPayload,
@@ -199,6 +200,8 @@ export function createApp({
         if (!access.viewer?.isAdmin) {
           // Visitors get the country only, never an address (masked or not).
           payload.members = payload.members.map((m) => ({ ...m, integrityFlags7d: 0, lastIp: '', lastMaskedIp: '', lastCity: '' }));
+          // Nor that a seat changed hands (seat-transfer.mjs).
+          payload.members = hideSeatHandOver(payload.members);
           if (payload.summary) payload.summary = { ...payload.summary, integrityFlags7d: 0 };
         }
         return jsonRes(payload, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
@@ -295,7 +298,8 @@ export function createApp({
           detail.recentIntegrityEvents = [];
           detail.devices = (detail.devices || []).map((dev) => ({ ...dev, ip: '', maskedIp: '', city: '' }));
         }
-        return jsonRes({ ...detail, serverVersion: SERVER_VERSION }, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
+        const shownDetail = access.viewer?.isAdmin ? detail : hideSeatHandOver(detail);
+        return jsonRes({ ...shownDetail, serverVersion: SERVER_VERSION }, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
       }
 
       const syncRes = await handleSyncRoute({ request, url, path, now, ctx });

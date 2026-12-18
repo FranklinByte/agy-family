@@ -77,8 +77,8 @@ test('transfer: the week stays with the seat, nobody else pays for it, the leave
   const annRow = await db.get('SELECT active, left_at, successor_id FROM members WHERE id = ?', [ann.member.id]);
   assert.deepEqual({ ...annRow }, { active: 0, left_at: handOverAt, successor_id: dan.member.id });
 
-  // Ann's week counts against the seat (Dan), not spread over Bob; the board says whose it was.
-  const after = await call('/api/board?period=cycle');
+  // Ann's week counts against the seat (Dan), not spread over Bob; the owner's board says whose it was.
+  const after = await (await admin('/api/board?period=cycle')).json();
   assert.deepEqual(after.members.map((m) => m.name).sort(), ['Bob', 'Dan']);
   const danRow = after.members.find((m) => m.name === 'Dan');
   assert.equal(danRow.subscriptionUsage.gemini.memberPoolPct, 20);
@@ -86,6 +86,17 @@ test('transfer: the week stays with the seat, nobody else pays for it, the leave
   assert.equal(danRow.seatFrom[0].name, 'Ann');
   assert.equal(pct(after, 'Bob'), 20, 'Bob does not pay for Ann');
   assert.equal(after.members.find((m) => m.name === 'Bob').subscriptionUsage.gemini.inherited, null);
+  // Everyone else sees the same figures and no trace of the hand-over (owner, 2026-12-18).
+  const visitor = await call('/api/board?period=cycle');
+  const danSeen = visitor.members.find((m) => m.name === 'Dan');
+  assert.equal(danSeen.subscriptionUsage.gemini.memberPoolPct, 20);
+  assert.equal(pct(visitor, 'Bob'), 20);
+  assert.doesNotMatch(JSON.stringify(visitor), /seatFrom|inherited|Ann/);
+  const detailSeen = await call('/api/board/member/' + dan.member.id + '?period=cycle');
+  assert.equal(detailSeen.name, 'Dan');
+  assert.doesNotMatch(JSON.stringify(detailSeen), /seatFrom|inherited|Ann/);
+  const detailOwner = await (await admin('/api/board/member/' + dan.member.id + '?period=cycle')).json();
+  assert.match(JSON.stringify(detailOwner), /"inherited":\{"pct":20,"from":\["Ann"\]\}/);
 
   // For a day Ann's own computer may still send hours up to the hand-over; later hours are not taken.
   clock.now += H;

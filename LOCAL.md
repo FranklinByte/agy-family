@@ -183,7 +183,9 @@ else's usage is missing; (2) after the first install, fixing things must not req
   switched back on). For the weekly split the departed member's hours are credited to the seat's holder
   (`carryBucketsToSeatHolders`, device dropped so their machines do not hold back the coverage check), so the week
   stays with the seat and is not spread over everyone; `subscriptionUsage.*.inherited` = { pct, from } and
-  `seatFrom` drive the board (接替 tag, lighter part of the Gemini tank, 其中 X（已下车）用掉 Y% in the panel). For
+  `seatFrom` drive the owner's board (接替 tag, lighter part of the Gemini tank, 其中 X（已下车）用掉 Y% in the panel);
+  anyone else gets the same figures with both fields removed (`hideSeatHandOver`, owner 2026-12-18: others need not
+  know, the board should look as before). For
   24 h (`SEAT_SYNC_GRACE_MS`) the old token may still sync from its known devices, hours up to the hand-over only;
   then 401. `/api/member/status` tells a departed client it is unlocked. Period totals (KPIs, 已上报用量占比) list
   current members only, so the departed member's usage is not in them. Until the friend's client syncs, the pool

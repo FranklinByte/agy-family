@@ -91,3 +91,19 @@ export function departedSyncState(member, now = Date.now()) {
     lastHourMs: Math.floor(leftAt / HOUR_MS) * HOUR_MS,
   };
 }
+
+/**
+ * Anyone but the owner sees no trace of a hand-over (owner, 2026-12-18: there is no need for others to know, the
+ * board should look as before): no predecessor next to the name, no split of what the seat used this week. The
+ * figures themselves stay as they are.
+ */
+export function hideSeatHandOver(value, depth = 0) {
+  if (depth > 12 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => hideSeatHandOver(v, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === 'seatFrom' || k === 'inherited') continue;
+    out[k] = hideSeatHandOver(v, depth + 1);
+  }
+  return out;
+}
