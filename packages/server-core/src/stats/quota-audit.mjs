@@ -615,7 +615,9 @@ export async function maybeRefreshQuotaEvidence(db, { settings = {}, now = Date.
   try {
     await refreshQuotaEvidence(db, { settings, now, fetchFn });
     return true;
-  } catch {
+  } catch (err) {
+    // Records that silently stop being kept would be worse than a line in the server's log.
+    console.error('[agy-family] quota evidence refresh failed:', err?.message || err);
     return false;
   }
 }
