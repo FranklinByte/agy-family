@@ -834,6 +834,13 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       }
       body.minClientVersion = normalizedMin;
     }
+    if (body && body.splitByTimeFromMs !== undefined) {
+      const raw = body.splitByTimeFromMs;
+      if (raw !== null && !(Number.isFinite(Number(raw)) && Number(raw) >= 0)) {
+        return adminJsonRes({ error: 'Invalid splitByTimeFromMs (expected a time in ms, 0, or null).' }, 400);
+      }
+      body.splitByTimeFromMs = raw === null ? null : Math.floor(Number(raw));
+    }
     if (body && body.overQuotaAction !== undefined) {
       const rawAct = String(body.overQuotaAction || '').trim().toLowerCase();
       if (!['notify', 'auto-lock', 'manual-lock'].includes(rawAct)) {

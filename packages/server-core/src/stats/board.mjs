@@ -96,6 +96,13 @@ async function loadActiveVersionBlockedKeys(db, effectiveMin, memberId = null) {
   return activeKeys;
 }
 
+// When this board starts splitting weekly pools by time: its own setting (`splitByTimeFromMs`, 0 = every cycle), else
+// the code's default. (Board two switched at once, 2026-12-19: its members had used ~5% of the week.)
+function splitByTimeFrom(settings) {
+  const v = settings?.splitByTimeFromMs;
+  return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : SPLIT_BY_TIME_FROM_MS;
+}
+
 // The weekly pools' readings of the last 8 days, for splitting each pool by time (quota-timeline.mjs). Null when the
 // table is not there (a database without the quota archive): the split then falls back to the cycle's usage share.
 async function loadWeeklyPoolReadings(db, now) {
@@ -505,7 +512,7 @@ export async function buildBoardPayload(
           devices: knownDeviceRows,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
           readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
-          timelineFromMs: SPLIT_BY_TIME_FROM_MS,
+          timelineFromMs: splitByTimeFrom(settings),
           quotasMap,
           settings,
           now,
@@ -1185,7 +1192,7 @@ export async function buildMemberDetailPayload(
           devices: allDevices,
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
           readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
-          timelineFromMs: SPLIT_BY_TIME_FROM_MS,
+          timelineFromMs: splitByTimeFrom(settings),
           quotasMap,
           settings,
           now,

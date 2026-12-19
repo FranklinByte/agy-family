@@ -28,7 +28,8 @@ export const TIMELINE_LOOKAHEAD_MS = 15 * 60_000;
 // Far above it, the readings and the current figure do not describe the same week: the split by time is not used.
 export const TIMELINE_MAX_CREEP_PCT = 2;
 // The board switched to this split for weekly cycles that began after 2026-12-19 14:00 (UTC+8): the owner did not want
-// shares to change in the middle of a week ("车友会疑惑"), so the week then running (reset 12-19 14:59) kept the old split.
+// shares to change in the middle of a week ("车友会疑惑"), so the week then running (reset 12-19 14:59) kept the old split. A board can set its own
+// moment (setting `splitByTimeFromMs`; board two uses 0: its members had barely used their week).
 export const SPLIT_BY_TIME_FROM_MS = Date.UTC(2026, 11, 19, 6, 0, 0);
 
 const overlap = (lo, hi, a, b) => Math.max(0, Math.min(hi, b) - Math.max(lo, a));

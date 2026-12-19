@@ -213,9 +213,10 @@ test('a cycle that began before the switch keeps the old split to its end', asyn
 });
 
 // Through the board itself: members' syncs record the readings, the board splits a cycle after the switch by time.
-for (const [label, T0, method, bob, cho] of [
+for (const [label, T0, method, bob, cho, splitFrom] of [
   ['after the switch', Date.UTC(2026, 11, 22, 2, 0, 0), 'timeline', 10, 20],
   ['before the switch', Date.UTC(2026, 11, 14, 2, 0, 0), 'cycle-share', 22.5, 7.5],
+  ['before the switch on a board set to switch at once (board two)', Date.UTC(2026, 11, 14, 2, 0, 0), 'timeline', 10, 20, 0],
 ]) {
   test('the board splits a weekly pool ' + (method === 'timeline' ? 'by time' : 'by the cycle share') + ' for a cycle ' + label, async () => {
     const { createSqliteAdapter } = await import('../packages/server-node/src/db-sqlite.mjs');
@@ -229,6 +230,12 @@ for (const [label, T0, method, bob, cho] of [
     const admin = { 'X-Admin-Key': 'k' };
     const add = (name) => call('/api/admin/members', { method: 'POST', headers: admin, body: { name, email: name.toLowerCase() + '@example.com', quotaPct: 50 } });
     const [b, c] = [await add('Bob'), await add('Cho')];
+    if (splitFrom !== undefined) {
+      const bad = await call('/api/admin/settings', { method: 'PATCH', headers: admin, body: { splitByTimeFromMs: -5 } });
+      assert.match(String(bad.error), /splitByTimeFromMs/);
+      const ok = await call('/api/admin/settings', { method: 'PATCH', headers: admin, body: { splitByTimeFromMs: splitFrom } });
+      assert.equal(ok.settings.splitByTimeFromMs, splitFrom);
+    }
     now = T0 + H + 5 * 60_000;
     const sync = (m, name, remaining, buckets = []) => call('/api/sync', {
       method: 'POST',

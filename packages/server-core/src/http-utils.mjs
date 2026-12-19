@@ -79,6 +79,9 @@ export const ALLOWED_SETTINGS_KEYS = new Set([
   'overQuotaAction',
   'deployHookUrl',
   'deployHookToken',
+  // Family branch: weekly cycles that began at or after this moment (ms) are split by time; 0 = every cycle,
+  // null = the code's default (quota-timeline.mjs SPLIT_BY_TIME_FROM_MS).
+  'splitByTimeFromMs',
 ]);
 
 export const SESSION_COOKIE_NAME = 'agf_session';

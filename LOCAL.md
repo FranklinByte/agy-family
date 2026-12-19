@@ -200,7 +200,9 @@ else's usage is missing; (2) after the first install, fixing things must not req
   idle from 12-17 20:00 and went 25.1% → 26.7% (locked) while the pool fell faster than the others' reported usage
   (on 12-19 the split by time gives him 24.3%). The pool rate per dollar leaves out the unreported part. Without
   readings (worker, old databases) or when the readings sit more than 2 points below the current figure, the old
-  split is used, and so is it for any cycle that began before `SPLIT_BY_TIME_FROM_MS`. The member panel's 核对明细 shows
+  split is used, and so is it for any cycle that began before `SPLIT_BY_TIME_FROM_MS` — unless the board has its own
+  setting `splitByTimeFromMs` (`PATCH /api/admin/settings`, ms; 0 = every cycle, null = the default). Board two is set
+  to 0 since 12-19 (owner: "明明他们进度这么少" — its members had used ~5% of their week, nothing to confuse). The member panel's 核对明细 shows
   只有你在用时 / 和别人同时在用时. Measured the same week: per
   reference dollar, Carbon took about twice the pool Neon did, at models.dev's $4/$20 for Carbon (upstream #30's price,
   which the board already had through models.dev); per-model weights from the readings are not applied (yet).
