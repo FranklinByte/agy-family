@@ -550,12 +550,21 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         [member.id, deviceId, minHour, maxHour],
       );
       const existingMap = new Map();
+      // Rows stored under an older name of the same model ("Model #1557" before 1557 was known as Gemini Helium): the
+      // client's figure for that hour replaces them, so the hour is not counted under both names.
+      const aliasMap = new Map();
       for (const r of existingRows || []) {
         existingMap.set(`${r.bucket_hour_ms}|${r.source}|${r.model}`, r);
+        const name = normalizeModelName(r.model);
+        if (name === r.model) continue;
+        const aliasKey = `${r.bucket_hour_ms}|${r.source}|${name}`;
+        aliasMap.set(aliasKey, [...(aliasMap.get(aliasKey) || []), r]);
       }
 
       for (const nb of normalizedBuckets) {
-        const ex = existingMap.get(`${nb.normalizedHour}|${nb.source}|${nb.model}`);
+        const bucketKey = `${nb.normalizedHour}|${nb.source}|${nb.model}`;
+        const aliases = aliasMap.get(bucketKey) || [];
+        const ex = existingMap.get(bucketKey) || aliases[0];
         const prevTok = ex
           ? Number(ex.input_tokens || 0) + Number(ex.output_tokens || 0) + Number(ex.cache_read_tokens || 0)
           : 0;
@@ -629,6 +638,12 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
             now,
           ],
         });
+        for (const a of aliases) {
+          writeStmts.push({
+            sql: 'DELETE FROM usage_buckets WHERE member_id = ? AND device_id = ? AND bucket_hour_ms = ? AND source = ? AND model = ?',
+            params: [member.id, deviceId, nb.normalizedHour, nb.source, a.model],
+          });
+        }
       }
     }
 

@@ -231,6 +231,12 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
   device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.
+- **New model ids** (2026-12-19, Gemini Helium = `MODEL_PLACEHOLDER_M556`–`M559`, released 12-18): an id missing from
+  `MODEL_ENUM_MAP` arrives as `Model #NNNN`, gets a guessed price and counts in no weekly pool. To map one, read
+  Antigravity's own configs: `GetCascadeModelConfigData` on a live local hub (`~/.gemini/antigravity/daemon/hub_*.json`,
+  same call shape as `readEmailFromDesktopHub`) lists every label with its placeholder; `agy models` lists the labels
+  only. The board renames on read (`normalizeModelName`), and on ingest a report of an hour replaces rows stored under
+  an older name of the same model (`aliasMap` in `routes/sync.mjs`), so no hour counts twice.
 - **Owner immunity**: the owner (role `manager`) is never judged against a share (`isQuotaImmune`), and is
   always listed last on the board (member table in every sort, share legend, the notices' name picker).
 - **Side Question copies** (1.0.14, `dedupeNativeCopies` in `packages/core/src/scanner.mjs`): opening a Side
@@ -319,8 +325,9 @@ Client changes that are agreed but wait for the next release (releases are rare 
 batched here instead of shipped one by one). Work through this list before bumping the version, and empty it
 in the release commit.
 
-(Nothing queued. 1.0.14 shipped the last item: the quota probe skips with `cli-never-run` unless the member has
-opened the `agy` CLI before, since the CLI's first-run migrations rewrite the plugin list the Desktop App shares.)
+- **Gemini Helium name in the client** (already in `packages/core/src/protobuf.mjs`, so it ships with any build): clients
+  up to 1.0.16 report Helium as `Model #1556`–`#1559`. The board already names, prices and pools it (see "New model
+  ids" above), so this only makes the client's own between-sync budget count Helium in the Gemini pool.
 
 ## Releasing a client build
 

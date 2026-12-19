@@ -5,7 +5,7 @@
 import { normalizeUsageSource } from './usage-sources.mjs';
 
 export const MODEL_ENUM_MAP = Object.freeze({
-  // Gemini 4 Neon (MODEL_PLACEHOLDER_M532..M537)
+  // Gemini 4 Neon (MODEL_PLACEHOLDER_M532..M537; M537 is "Orchestrator (Neon)", M667 below "Orchestrator (Carbon)")
   1532: 'Gemini 4 Neon',
   1533: 'Gemini 4 Neon',
   1534: 'Gemini 4 Neon',
@@ -25,6 +25,12 @@ export const MODEL_ENUM_MAP = Object.freeze({
   1437: 'Gemini 4 Carbon',
   1438: 'Gemini 4 Carbon',
   1667: 'Gemini 4 Carbon',
+  // Gemini Helium, released 2026-12-18 (MODEL_PLACEHOLDER_M556 High, M557 Medium, M558 Low, M559 XHigh; read from
+  // Antigravity's own model configs, GetCascadeModelConfigData)
+  1556: 'Gemini Helium',
+  1557: 'Gemini Helium',
+  1558: 'Gemini Helium',
+  1559: 'Gemini Helium',
   // Gemini 4 Argon (MODEL_PLACEHOLDER_M417..M419, M681)
   1417: 'Gemini 4 Argon',
   1418: 'Gemini 4 Argon',
