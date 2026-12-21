@@ -298,6 +298,14 @@ function describeIntegrityEvent(ev) {
       fallbackZh: '系统仅统计「仅该成员有新增上报、其他成员在线且无新增」的干净单人窗口，其每掉 1% 对应上报的金额与 Token 均明显低于同组其他成员均值，疑似存在按比例缩水上报。',
       fallbackEn: 'Across clean solo-active quota drop windows (peers online & idle), this member reported far less USD and tokens per 1% pool drop than peers.',
     },
+    'lock.unknown-model': {
+      tagZh: '未知模型',
+      tagEn: 'Unknown model',
+      titleZh: '锁定期间用了看板还不认识的模型',
+      titleEn: 'Model the board does not know yet, used during a lock',
+      fallbackZh: '看板不知道这个模型属于哪个额度池，所以不算绕过锁定；如果是新出的模型，收录后会自动归入对应的池。',
+      fallbackEn: 'The board cannot tell which pool this model uses, so it is not counted as a bypass; a new model is placed in its pool once the board knows it.',
+    },
     'lock.bypassed': {
       tagZh: '绕过锁定',
       tagEn: 'Lock bypassed',

@@ -537,6 +537,10 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     const increasedPools = new Set();
     const bypassIncreasedPools = new Set();
     let bypassHasUnclassified = false;
+    // Models the board cannot place in a pool yet (e.g. "Model #1562"): what they added, for a notice instead of an alert.
+    const bypassUnknownModels = new Set();
+    let bypassUnknownSteps = 0;
+    let bypassUnknownUsd = 0;
     const prevMemberLastSeenAt = Number(member.last_seen_at) || 0;
     let addedSteps = 0;
     let addedTokens = 0;
@@ -581,7 +585,12 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           if (nb.normalizedHour > maxIncreasedBucketHour) maxIncreasedBucketHour = nb.normalizedHour;
           const bpk = classifyQuotaPoolForModel(normalizeModelName(nb.model));
           if (bpk) bypassIncreasedPools.add(bpk);
-          else bypassHasUnclassified = true;
+          else {
+            bypassHasUnclassified = true;
+            bypassUnknownModels.add(nb.model);
+            bypassUnknownSteps += deltaSteps;
+            bypassUnknownUsd += deltaUsd;
+          }
         }
         if (curTok >= prevTok + 1000 || nb.estUsd >= prevEstUsd + 0.05) {
           const pk = classifyQuotaPoolForModel(normalizeModelName(nb.model));
@@ -1059,6 +1068,10 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       const manualUnlockedNow = rawLockMode === 'unlocked' && (!lockUntilMs || lockUntilMs > now);
       const lockedAtMs = Number(member.locked_at) || 0;
       let bypassKindLabel = '';
+      // Under a one-pool lock, only models the board does not know went up: it cannot tell which pool they use (the
+      // client may well have let them through as the other pool), so that is a notice, not a bypass. (12-19: lastboor,
+      // locked on Claude, used Gemini Helium while the board still knew it only as "Model #1557".)
+      let bypassUnknownOnly = false;
 
       if (
         manualLockedNow &&
@@ -1090,7 +1103,9 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         });
         if (preLock.locked) {
           const scopedPools = Array.isArray(preLock.lockedPools) && preLock.lockedPools.length > 0 ? preLock.lockedPools : null;
-          if (!scopedPools || bypassHasUnclassified || scopedPools.some((p) => bypassIncreasedPools.has(p))) {
+          const lockedPoolIncreased = !scopedPools || scopedPools.some((p) => bypassIncreasedPools.has(p));
+          if (lockedPoolIncreased || bypassHasUnclassified) {
+            bypassUnknownOnly = !lockedPoolIncreased;
             const poolScopeLabel = scopedPools?.length === 1
               ? (scopedPools[0] === 'thirdParty' ? 'Claude ' : 'Gemini ')
               : '';
@@ -1099,7 +1114,20 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         }
       }
 
-      if (bypassKindLabel) {
+      if (bypassKindLabel && bypassUnknownOnly) {
+        const recentNotice = await db.get(
+          `SELECT id FROM integrity_events WHERE member_id = ? AND device_id = ? AND kind = 'lock.unknown-model' AND detected_at >= ? LIMIT 1`,
+          [member.id, deviceId, now - 6 * 3_600_000],
+        );
+        if (!recentNotice) {
+          const models = [...bypassUnknownModels].slice(0, 3).join('、');
+          const notice = `${member.name} 的设备 #${deviceId.slice(-4)} 在「${bypassKindLabel}」期间用了看板还不认识的模型（${models}，+${bypassUnknownSteps} 轮 / +$${roundUsd(bypassUnknownUsd).toFixed(2)}）。看板不知道它属于哪个额度池，所以不算绕过锁定；如果是新出的模型，收录后会自动归入对应的池。`;
+          writeStmts.push({
+            sql: 'INSERT INTO integrity_events (id, member_id, member_name, device_id, kind, severity, summary, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            params: [randomId('int'), member.id, member.name, deviceId, 'lock.unknown-model', 'info', notice.slice(0, 400), now],
+          });
+        }
+      } else if (bypassKindLabel) {
         const recentBypass = await db.get(
           `SELECT id FROM integrity_events WHERE member_id = ? AND device_id = ? AND kind = 'lock.bypassed' AND detected_at >= ? LIMIT 1`,
           [member.id, deviceId, now - 6 * 3_600_000],
