@@ -196,7 +196,15 @@ else's usage is missing; (2) after the first install, fixing things must not req
   device counts as on it. The IDE's account comes from its own server or its last turn where they say it, else from
   its stored record (`diag.acct.ideBy` = live / record, shown to the owner under 设备状态): that record followed a new sign-in on
   a member's PC, but whether it follows every way of switching is not known. Not told apart: the 1.x fork, which shares the Desktop App's folder, and an IDE whose sign-in cannot
-  be read (goes by the Desktop App, as before). 1.0.17 was never promoted; 1.0.18 carries all of it (stable since 2026-12-22 22:43).
+  be read (goes by the Desktop App, as before). 1.0.17 was never promoted; 1.0.18 carries all of it (stable 2026-12-22 22:43, replaced by 1.0.19
+  the same night).
+- **A model's name learnt by an update** (`packages/core/src/relabel.mjs`, 1.0.19): what the client remembers goes by model name
+  (scan cache, ledger, sent fingerprints), and an unknown model is `Model #1557`. 1.0.17/1.0.18 knew Gemini Helium by name but
+  left all of that under the number: lastboor's first sync on 1.0.18 sent five hours of 12-19 that the ledger held as usage on
+  their own account (423 steps, removed by hand the same night, with the false `bucket.rollback`), and any hour of a
+  conversation read again looked shrunk. Now all three are renamed first. The board leaves out Helium of hours before
+  2026-12-22 23:00 from those two builds (`relabelled.mjs`). **Adding a model to `MODEL_ENUM_MAP` needs nothing more than that,
+  but test an update over a home written by the version before, not only a fresh one.**
 - **Status line** (1.0.7): the account in a status-line payload is remembered even when the payload has no quota
   figures; and our own tap is recognised on Windows (its path is base64 inside the command), so it is no longer
   chained to itself and is re-pointed at the self-updating install.

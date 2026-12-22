@@ -14,6 +14,7 @@ import {
 import { normalizeBaseUrl } from './invite.mjs';
 import { syncPersonalAccountQuota } from './cloud-quota.mjs';
 import { extractLocalSubscriptionQuota, readMasterConfig } from './quota.mjs';
+import { renameLedgerModels } from './relabel.mjs';
 import { scanLocalUsage } from './scanner.mjs';
 import { isHostedUsageSource, USAGE_SOURCES } from './usage-sources.mjs';
 
@@ -170,6 +171,8 @@ export async function buildSyncPayload({
       // Usage sync must still proceed when the personal quota read fails.
     }
   }
+  // Models this version has learnt the name of: first everything that is remembered goes by that name too.
+  ({ ledger: accountLedger, hashes: syncedHashes } = renameLedgerModels(accountLedger, syncedHashes));
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
   const scan = await scanLocalUsage({
     home,

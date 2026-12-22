@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { inspectHostedRootAuth, normalizeSha256Hex } from './account.mjs';
 import { parseStepUsageMetadata } from './protobuf.mjs';
 import { loadSqliteAsync } from './quiet-sqlite-warning.mjs';
+import { renameCachedModels } from './relabel.mjs';
 import { isHostedUsageSource } from './usage-sources.mjs';
 import { readSqliteFileWithWal } from './wal.mjs';
 
@@ -412,7 +413,7 @@ export async function scanLocalUsage({
   }
   const targetRoots = roots || defaultConversationRoots(home, { onDiscoveryError });
 
-  const prevCache = fileCache && typeof fileCache === 'object' ? fileCache : {};
+  const prevCache = renameCachedModels(fileCache && typeof fileCache === 'object' ? fileCache : {});
   const nextCache = {};
   const entries = [];
   // Steps out of the standalone IDE's own folder. It reports as `desktop` like the Desktop App, but signs in by itself.
