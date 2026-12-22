@@ -129,3 +129,17 @@ test('the page keeps every control the scripts wire up, and its script parses', 
   }
   new vm.Script(html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>')));
 });
+
+test('the page itself scrolls: nothing pins it to one screen', () => {
+  const html = renderDashboardHtml();
+  const css = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '');
+  let seen = 0;
+  for (const [, sel, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const names = sel.split(',').map((x) => x.trim());
+    if (!names.some((x) => ['html', 'body', '.shell', 'main.shell', 'main'].includes(x))) continue;
+    seen += 1;
+    assert.doesNotMatch(body, /overflow(-y)?:\s*hidden/, sel.trim() + ' must not stop the page from scrolling');
+    if (!names.includes('html')) assert.doesNotMatch(body, /(^|[;\s])(height|max-height):\s*100/, sel.trim());
+  }
+  assert.ok(seen > 2);
+});

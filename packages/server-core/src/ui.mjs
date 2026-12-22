@@ -4,7 +4,7 @@
 // - Warm near-black ink (#26251e) with weight-400 editorial display numbers + JetBrains Mono on all numeric/code surfaces
 // - Single brand voltage: Cursor Orange (#f54e00, active #d04200) reserved strictly for primary CTAs & brand mark
 // - Signature AI-timeline pastel palette (#dfa88f, #9fc9a2, #9fbbe0, #c0a8dd, #c08532) scoped to telemetry visualizations
-// - Engineered to fit 1920x1080 (viewport ~940-1080px) in one single glanceable screen without page scrolling.
+// - The page scrolls: it was once pinned to one screen, which hid whatever came after it.
 
 import { renderBodyMarkup } from './ui/markup.mjs';
 import { SCRIPT_ADMIN } from './ui/script-admin.mjs';

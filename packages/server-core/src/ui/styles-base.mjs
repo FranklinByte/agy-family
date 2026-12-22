@@ -67,7 +67,8 @@ export const STYLES_BASE = `  :root {
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; }
+  html { height: 100%; }
+  body { min-height: 100%; }
   html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
   body {
     background: var(--canvas);
@@ -1534,21 +1535,16 @@ export const STYLES_BASE = `  :root {
   }
   .btn-danger:hover { background: var(--danger-bg); border-color: transparent; }
 
-  /* Main Console Shell — Single-Screen 1080p Fit on Desktop */
+  /* Main Console Shell: as tall as its content, the page itself scrolls */
   .shell {
     width: 100%;
     max-width: 1760px;
     margin: 0 auto;
     padding: 12px 20px 8px;
-    flex: 1;
+    flex: 1 0 auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    min-height: 0;
-  }
-  @media (min-width: 1040px) and (min-height: 760px) {
-    body { overflow: hidden; }
-    .shell { overflow: hidden; }
   }
 
   /* Compact Single-Line Reconciliation Notice */
