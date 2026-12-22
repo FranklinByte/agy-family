@@ -7,20 +7,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   <div class="brand-cluster">
     <div class="brand-mark" aria-hidden="true">${faviconSvg}</div>
     <h1 class="brand-title" id="boardTitle">${safeTitle}</h1>
-    <button type="button" class="version-pill mono" id="boardVersionBadge" title="当前版本 v0.7.4 · 点击查看更新方式">v0.7.4</button>
-    <span class="sync-pill">
-      <span class="sync-dot" id="syncDot"></span>
-      <span id="updatedLine">--:--</span>
-      <span class="sync-sep" aria-hidden="true">·</span>
-      <select class="refresh-select" id="autoRefreshSelect" data-compact="true" aria-label="自动刷新间隔" title="自动刷新间隔">
-        <option value="5">5s</option>
-        <option value="10">10s</option>
-        <option value="15">15s</option>
-        <option value="30" selected>30s</option>
-        <option value="60">1m</option>
-        <option value="300">5m</option>
-        <option value="0">关闭</option>
-      </select>
+    <span class="top-fresh"><span class="sync-dot" id="syncDot"></span><span class="top-fresh-txt" id="updatedLine">--:--</span>
       <button class="icon-refresh" id="refreshBtn" title="Refresh" aria-label="Refresh">
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5V5.2H10.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
@@ -29,6 +16,57 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
     </span>
   </div>
 
+  <div class="header-actions">
+    <button class="btn notice-btn" id="noticeBtn">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6.4v3.2h2.2l4.6 2.9V3.5L4.7 6.4H2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M11.6 6.2a2.6 2.6 0 0 1 0 3.6M12.9 4.6a4.9 4.9 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      <span data-i18n="noticeBtn">公告</span>
+      <span class="notice-dot" id="noticeDot" hidden></span>
+    </button>
+    <details class="top-menu" id="topMenu">
+      <summary class="btn" data-i18n="menuBtn">更多</summary>
+      <div class="top-menu-box">
+        <button class="btn" id="guideBtn" data-i18n="guideBtn">加入指南</button>
+        <button class="btn" id="adminBtn" data-i18n="admin">家庭组管理</button>
+        <button class="btn" id="exportCsvBtn" style="display:none">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 2.5V10M8 10L5 7.2M8 10L11 7.2M2.5 11.5V12.8C2.5 13.2 2.8 13.5 3.2 13.5H12.8C13.2 13.5 13.5 13.2 13.5 12.8V11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span data-i18n="exportCsv">导出 CSV</span>
+    </button>
+        <button type="button" class="version-pill mono" id="boardVersionBadge" title="当前版本 v0.7.4 · 点击查看更新方式">v0.7.4</button>
+        <a class="btn" id="githubNavBtn" href="https://github.com/FranklinByte/agy-family" target="_blank" rel="noopener noreferrer" title="本项目已在 GitHub 开源：FranklinByte/agy-family（家庭组自己维护的版本，fork 自 xy-tuoren/agy-family）" aria-label="GitHub repository">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+      </svg>
+      <span data-i18n="openSourceBtn">开源</span>
+    </a>
+        <div class="top-menu-row"><span data-i18n="autoRefresh">自动刷新</span><select class="refresh-select" id="autoRefreshSelect" data-compact="true" aria-label="自动刷新间隔" title="自动刷新间隔">
+        <option value="5">5s</option>
+        <option value="10">10s</option>
+        <option value="15">15s</option>
+        <option value="30" selected>30s</option>
+        <option value="60">1m</option>
+        <option value="300">5m</option>
+        <option value="0">关闭</option>
+      </select></div>
+        <div class="top-menu-row"><span data-i18n="langTheme">语言和外观</span><span><button class="btn btn-ghost" id="langBtn">EN</button><button class="btn btn-ghost" id="themeBtn" aria-label="Toggle theme"></button></span></div>
+      </div>
+    </details>
+  </div>
+</header>
+
+<main class="shell" id="app">
+  <!-- Optional Single-Line Reconciliation Notice -->
+  <div class="callout" role="status" id="noticeBanner"></div>
+  <div class="callout" role="status" id="deviceHealthBanner"></div>
+  <div class="callout" role="status" id="quotaEvidenceBanner"></div>
+  <div class="callout" role="status" id="coverageBanner"></div>
+  <div class="callout" role="status" id="myStatusBanner"></div>
+
+  <div id="home"><div class="hm-grid" aria-hidden="true"><div class="hm-side"><section class="hm-me is-pick"><div class="skel" style="width:88px;height:12px"></div><div class="skel" style="width:72%;height:26px;margin-top:14px"></div><div class="skel" style="width:90%;height:13px;margin-top:12px"></div><div class="skel" style="width:100%;height:74px;margin-top:20px"></div></section></div><div class="hm-main"><section class="hm-card" style="padding:20px"><div class="skel" style="width:100%;height:62px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div></section></div></div></div>
+
+  <details class="full-board" id="fullBoard">
+  <summary><span data-i18n="fullBoard">完整数据：Tokens、参考金额、每小时走势、模型价格</span><svg class="hm-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
   <div class="header-controls">
     <div class="range-picker" id="rangePicker">
       <button type="button" class="range-trigger" id="rangeTrigger" aria-haspopup="dialog" aria-expanded="false">
@@ -76,40 +114,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
     </div>
   </div>
 
-  <div class="header-actions">
-    <button class="btn notice-btn" id="noticeBtn">
-      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6.4v3.2h2.2l4.6 2.9V3.5L4.7 6.4H2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M11.6 6.2a2.6 2.6 0 0 1 0 3.6M12.9 4.6a4.9 4.9 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-      <span data-i18n="noticeBtn">公告</span>
-      <span class="notice-dot" id="noticeDot" hidden></span>
-    </button>
-    <a class="btn" id="githubNavBtn" href="https://github.com/FranklinByte/agy-family" target="_blank" rel="noopener noreferrer" title="本项目已在 GitHub 开源：FranklinByte/agy-family（家庭组自己维护的版本，fork 自 xy-tuoren/agy-family）" aria-label="GitHub repository">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-      </svg>
-      <span data-i18n="openSourceBtn">开源</span>
-    </a>
-    <button class="btn" id="guideBtn" data-i18n="guideBtn">加入指南</button>
-    <button class="btn" id="exportCsvBtn" style="display:none">
-      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M8 2.5V10M8 10L5 7.2M8 10L11 7.2M2.5 11.5V12.8C2.5 13.2 2.8 13.5 3.2 13.5H12.8C13.2 13.5 13.5 13.2 13.5 12.8V11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <span data-i18n="exportCsv">导出 CSV</span>
-    </button>
-    <button class="btn btn-ghost" id="langBtn">EN</button>
-    <button class="btn btn-ghost" id="themeBtn" aria-label="Toggle theme"></button>
-    <button class="btn btn-primary" id="adminBtn" data-i18n="admin">家庭组管理</button>
-  </div>
-</header>
-
-<main class="shell" id="app">
-  <!-- Optional Single-Line Reconciliation Notice -->
-  <div class="callout" role="status" id="noticeBanner"></div>
-  <div class="callout" role="status" id="deviceHealthBanner"></div>
-  <div class="callout" role="status" id="quotaEvidenceBanner"></div>
-  <div class="callout" role="status" id="coverageBanner"></div>
-  <div class="callout" role="status" id="myStatusBanner"></div>
-
-  <!-- Row 1: 4 Crisp Cursor Metric Cards -->
+  <!-- Row 1: metric cards -->
   <section class="kpi-grid">
     <button type="button" class="kpi-card clickable" id="masterQuotaBtn">
       <div class="kpi-head">
@@ -218,6 +223,8 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
       </div>
     </div>
   </section>
+
+  </details>
 
   <footer class="foot">
     <span data-i18n="privacyNote">隐私承诺：客户端仅只读扫描本地 SQLite 数值元数据，绝不上传 Prompt、代码、文件路径或 Google 凭据。</span>

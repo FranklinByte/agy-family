@@ -21,6 +21,7 @@ import { handleClientDownloadRoute, sharedClientBuilds } from './client-download
 import { ackNotices, listNotices, loadNoticeSummary, recordNoticeViews, resolveNoticeMember } from './notices.mjs';
 import { ensureSchema } from './schema.mjs';
 import { hideSeatHandOver } from './seat-transfer.mjs';
+import { loadSelfChecks, withoutSuspects } from './self-check.mjs';
 import { quotaEvidenceSummary } from './stats/quota-audit.mjs';
 import {
   buildBoardCsv,
@@ -197,6 +198,14 @@ export function createApp({
             ...m, updateDeviceCount: reports.get(m.id).filter(d => ['blocked', 'update'].includes(d.status)).length,
           } : m);
         }
+        // 自检: the signed-in member's own devices; everyone's for the owner (self-check.mjs).
+        if (access.viewer?.isAdmin || access.viewer?.memberId) {
+          try {
+            payload.selfChecks = await loadSelfChecks(db, { memberId: access.viewer.isAdmin ? null : access.viewer.memberId, stable: payload.clientBuilds?.stable || '', now });
+          } catch {
+            // Optional.
+          }
+        }
         // Unclaimed quota drops written down as evidence (quota-audit.mjs): the owner's board raises a banner.
         if (access.viewer?.isAdmin) {
           try {
@@ -212,6 +221,7 @@ export function createApp({
           // Nor that a seat changed hands (seat-transfer.mjs).
           payload.members = hideSeatHandOver(payload.members);
           if (payload.summary) payload.summary = { ...payload.summary, integrityFlags7d: 0 };
+          return jsonRes(withoutSuspects(payload), 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
         }
         return jsonRes(payload, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
       }
@@ -307,7 +317,7 @@ export function createApp({
           detail.recentIntegrityEvents = [];
           detail.devices = (detail.devices || []).map((dev) => ({ ...dev, ip: '', maskedIp: '', city: '' }));
         }
-        const shownDetail = access.viewer?.isAdmin ? detail : hideSeatHandOver(detail);
+        const shownDetail = access.viewer?.isAdmin ? detail : withoutSuspects(hideSeatHandOver(detail));
         return jsonRes({ ...shownDetail, serverVersion: SERVER_VERSION }, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });
       }
 

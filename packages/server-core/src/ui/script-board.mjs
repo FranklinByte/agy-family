@@ -1902,6 +1902,7 @@ function renderBoard(d) {
   try { renderNoticeSummary(d.notices); } catch {}
   try { renderDeviceHealthBanner(d); } catch {}
   try { renderQuotaEvidenceBanner(d); } catch {}
+  try { renderHome(d); } catch (err) { console.error('home', err); }
   const title = d.boardTitle || 'Antigravity 家庭组';
   document.getElementById('boardTitle').textContent = title;
   document.title = title;
@@ -2174,11 +2175,8 @@ function renderBoard(d) {
   const covPendingFull = weeklyCoveragePending && Array.isArray(weeklyCoveragePending.uncoveredMembers)
     ? weeklyCoveragePending.uncoveredMembers.filter(Boolean).join(lang === 'zh' ? '、' : ', ')
     : '';
-  const covNote = weeklyCoveragePending
-    ? (lang === 'zh'
-        ? ' · ' + weeklyCoveragePending.coveredMembers + '/' + weeklyCoveragePending.memberCount + ' 已核对'
-        : ' · ' + weeklyCoveragePending.coveredMembers + '/' + weeklyCoveragePending.memberCount + ' synced')
-    : '';
+  // No "n/m 已核对": the server reads the quota every ten minutes, so some switched-off computer is always behind it.
+  const covNote = '';
   const kpiQuotaSubEl = document.getElementById('kpiQuotaSub');
   kpiQuotaSubEl.title = covPendingFull
     ? (lang === 'zh' ? '待 ' + covPendingFull + ' 同步最新观测' : 'Awaiting sync from ' + covPendingFull)

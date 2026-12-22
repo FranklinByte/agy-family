@@ -11,6 +11,7 @@ import { carryBucketsToSeatHolders, loadDepartedMembers, recentPredecessors } fr
 import { deviceCoverageSql } from '../usage-coverage.mjs';
 import { SERVER_READER_DEVICE, SETTLED_FROM_MS, SPLIT_BY_TIME_FROM_MS } from './quota-timeline.mjs';
 import { loadUsageMarks } from './quota-marks.mjs';
+import { listQuotaWeights } from './quota-weights.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 import {
   computeBucketCostParts,
@@ -808,6 +809,8 @@ export async function buildBoardPayload(
           : resolveEffectiveMinClientVersion(settings.minClientVersion)
             ? 'pinned'
             : 'off',
+      // Models that take more quota than their list price says, and since or from when that counts (quota-weights.mjs).
+      quotaWeights: listQuotaWeights(settings, { geminiResetAt: masterSubscriptionQuota?.gemini?.weeklyResetAt, settledFromMs: SETTLED_FROM_MS }),
       overQuotaAction: normalizeOverQuotaAction(settings.overQuotaAction),
     },
     cycleInfo: {

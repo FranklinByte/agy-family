@@ -97,6 +97,9 @@ else's usage is missing; (2) after the first install, fixing things must not req
   is archived in `quota_reading_log` (400 days; unchanged repeats from one device at most every 10 min; hand-typed
   figures excluded); 额度核对 → 导出读数存档 downloads the last 30 days as CSV (`GET /api/admin/quota-readings`).
   The board's sync interval was lowered to 60 s on 2026-12-13 so active devices read the quota every minute.
+  Correction (12-22): only `quota_reading_log` holds the full precision. `quota_readings` (the lows, also used for the evidence)
+  is rounded to 0.1, so the evidence threshold in effect is 0.3 points, not 0.05. Left so: finer lows would be noise. A drop
+  the server's readings show as back within three hours is no evidence, and an incident is recorded once.
 - **Unclaimed quota drops = evidence** (`stats/quota-audit.mjs`, 家庭组管理 → 额度核对, `GET /api/admin/quota-audit`),
   reworked 2026-12-18 for the owner's plan to seat a 6th Google-family member who must not use Antigravity (no client
   for them; "上车不能用反重力，违者清退"): with every Antigravity user's devices on the client, quota that disappears
@@ -191,21 +194,39 @@ else's usage is missing; (2) after the first install, fixing things must not req
   hid the member's bars (a new board's first member) and showed 个人份额待核对. The public "家庭额度待核对" banner
   is gone too; unreported quota is checked in the owner's 额度核对. (Client-side `/family` text and webhook alerts
   still use the window-level `pending` wording; changing those needs a client release.)
-- **Weekly pools split by time** (`stats/quota-timeline.mjs`, owner 2026-12-19; from the cycle that began at the 12-19
-  14:59 reset, `SPLIT_BY_TIME_FROM_MS`: the owner did not want shares to change mid-week, "车友会疑惑"): each stretch between two
-  readings of a weekly pool (`quota_readings`) is charged to whoever used that pool in it, by their usage then (an
-  hourly bucket counts by the part of its hour inside the stretch); a stretch with no usage takes the hour before it
-  and the 15 minutes after it, else it is charged to nobody (`unreportedPct`, the grey 没人上报 in the tank). It
-  replaced "pool used × your share of the cycle's usage", which kept charging members who had stopped: ergou060606 was
-  idle from 12-17 20:00 and went 25.1% → 26.7% (locked) while the pool fell faster than the others' reported usage
-  (on 12-19 the split by time gives him 24.3%). The pool rate per dollar leaves out the unreported part. Without
-  readings (worker, old databases) or when the readings sit more than 2 points below the current figure, the old
-  split is used, and so is it for any cycle that began before `SPLIT_BY_TIME_FROM_MS` — unless the board has its own
-  setting `splitByTimeFromMs` (`PATCH /api/admin/settings`, ms; 0 = every cycle, null = the default). Board two is set
-  to 0 since 12-19 (owner: "明明他们进度这么少" — its members had used ~5% of their week, nothing to confuse). The member panel's 核对明细 shows
-  只有你在用时 / 和别人同时在用时. Measured the same week: per
-  reference dollar, Carbon took about twice the pool Neon did, at models.dev's $4/$20 for Carbon (upstream #30's price,
-  which the board already had through models.dev); per-model weights from the readings are not applied (yet).
+- **The page members land on** (`ui/script-home.mjs`, `ui/styles-home.mjs`, owner 2026-12-22: "车友进来这里，到底想看什么"):
+  the access log says a visit lasts half a minute (median), and what people do is open a member. So the page answers in
+  this order: can I go on and until when (one sentence, `homeVerdict`), my devices (自检, one line unless something is to
+  do, then with the command), how much is left for everyone, who used what. Folded: each day, how it is counted, and the
+  dashboard as it was (`#fullBoard`, all of it still works). Header: notices and 更多 (join guide, admin, version, source,
+  refresh, language, theme). Who "I" am comes from the signed-in session, else from one tap, kept in `agf_me_id`.
+  Both weekly pools are drawn at the top (the Gemini-only rule of 12-17 stays for the strip inside the full dashboard).
+  `self-check.mjs`: guard, account and update state of a device go only to the member signed in with `/family open` and to
+  the owner (`selfChecks` in `/api/board`); visitors get what the board always showed, no longer who was seen on another
+  account (`withoutSuspects`). No `text-overflow: ellipsis` anywhere (a test checks).
+- **Weekly pools split by time** (`stats/quota-timeline.mjs`, since the cycles of 12-18/12-19): each stretch between two
+  readings is charged to whoever used the pool in it, by their usage then (an hourly bucket counts by the part of its hour
+  inside); a stretch with no usage takes the hour before it and the 15 minutes after it, else nobody (`unreportedPct`).
+  What members no longer on the board used is `departedPct`, billed to nobody else. A board starts at
+  `SPLIT_BY_TIME_FROM_MS` or its own setting `splitByTimeFromMs`. **The owner wants shown figures to change only at a weekly
+  reset** ("车友会疑惑").
+  - Google's figure goes up too: it dips while requests run and comes back. From 12-19 to 12-22 the server's own readings
+    rose 19 points in all while the pool lost 27. The first version worked on the list of lows and went back to the old
+    split whenever the figure stood more than 2 points above the low: six switches in three days, idle members moved 5.6
+    points in all. That fallback is gone (lows are scaled to the figure).
+  - From `SETTLED_FROM_MS` (board two 12-25 20:00, board one 12-26 15:00) the split reads the server's own series in
+    `quota_reading_log` (device `owner-console`; archived on boards without an owner too) as **settled**: at any moment the
+    pool held the highest figure seen from then on. Replayed over those three days, idle members did not move at all. From
+    then on members' readings count only when the server has none for 35 minutes (`SERVER_READING_FRESH_MS`).
+  - **Weights** (`stats/quota-weights.mjs`, setting `quotaWeights`), same start: Carbon 3x. Both boards, two weeks: 12-hour
+    windows fit with R² 0.92 at 3x against 0.72 at 1x; upstream has 3x too (v0.7.22). Neon, Hydrogen, Helium and Claude 1x.
+    Only shares are weighted; dollars stay list price.
+  - **Usage not in the figure yet** (`stats/quota-marks.mjs`), same start: a mark of everyone's usage with every server
+    reading; what grew in the last half hour and has not come off the figure counts at once.
+- **No false "绕过锁定"** (`lock-told.mjs`, 2026-12-22): usage counts as a bypass only ten minutes after the client was first
+  told of the lock and has synced since. Upstream's dollars-per-percent alarms are off (setting `upstreamUsageAlarms`).
+- **Hours under an account override** are acknowledged, though never counted: refused, they kept lastboor's sync from ever
+  completing and his recount open (12-19 → 12-22), which also kept the shrunken-usage alarms off.
 - **Pace line in the member panel** (本周额度 cards, `memberPoolCard` in `ui/script-board.mjs`, owner 2026-12-17): the
   projection to the reset uses the last three days (today included, from `daily7d` per-pool $ × `ratePctPerUsd`), not
   the average since the week began; until the week is three days old the week so far is the window. Nothing used in

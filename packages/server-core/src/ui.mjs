@@ -9,6 +9,8 @@
 import { renderBodyMarkup } from './ui/markup.mjs';
 import { SCRIPT_ADMIN } from './ui/script-admin.mjs';
 import { SCRIPT_BOARD } from './ui/script-board.mjs';
+import { SCRIPT_HOME } from './ui/script-home.mjs';
+import { STYLES_HOME } from './ui/styles-home.mjs';
 import { SCRIPT_CONTROLS } from './ui/script-controls.mjs';
 import { SCRIPT_DEVICES } from './ui/script-devices.mjs';
 import { SCRIPT_QUOTA_AUDIT } from './ui/script-quota-audit.mjs';
@@ -51,12 +53,14 @@ ${STYLES_BASE}
 ${STYLES_MODALS}
 ${STYLES_NOTICES}
 ${STYLES_DEVICES}
+${STYLES_HOME}
 </style>
 </head>
 ${renderBodyMarkup({ safeTitle, faviconSvg: FAVICON_SVG })}
 <script>
 ${renderScriptCore()}
 ${SCRIPT_BOARD}
+${SCRIPT_HOME}
 ${SCRIPT_ADMIN}
 ${SCRIPT_NOTICES}
 ${SCRIPT_DEVICES}
