@@ -437,11 +437,12 @@ export function hostedAppDataDirFromPayload(payload) {
   return '';
 }
 
-function detectHookSurface(payload) {
+/** Which app this call comes from: `desktop` (Desktop App), `ide` (standalone IDE) or `cli`. */
+export function detectHookSurface(payload) {
   const hint = `${String(payload?.transcriptPath || '')} ${String(payload?.artifactDirectoryPath || '')}`.toLowerCase();
   // ACP agents (T3 Code keeps them under providers/antigravity/, which the desktop rule below would match).
   if (/[\\/]antigravity-acp[\\/]/.test(hint)) return 'cli';
-  if (/[\\/]antigravity-ide[\\/]/.test(hint)) return 'desktop';
+  if (/[\\/]antigravity-ide[\\/]/.test(hint)) return 'ide';
   if (/[\\/]antigravity-cli[\\/]/.test(hint)) return 'cli';
   if (/[\\/]antigravity[\\/]/.test(hint)) return 'desktop';
   return 'cli';
@@ -457,20 +458,22 @@ async function isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, n
     if (auth.kind === 'oauth' && auth.emailHash) return auth.emailHash !== expected;
     // An API key / Agent Platform profile never draws on the family subscription.
     if (auth.kind === 'non-oauth') return true;
+    // No readable sign-in in that folder: the CLI's account speaks for it only where the member said so (trust-hosted).
+    if (!cfg?.trustHostedSources) return false;
   }
   const surface = detectHookSurface(payload);
   try {
     const detected = await detectLocalActiveAccountHash({
       home,
-      clientKind: surface === 'desktop' ? 'extension' : 'cli',
+      clientKind: surface === 'cli' ? 'cli' : 'extension',
       expectedEmailHash: expected,
       now,
+      // Ask only what tells about this app: each of these can take seconds, and the member is waiting.
+      ...(surface === 'desktop' ? {} : { desktopHub: false }),
+      ...(surface === 'ide' ? { ideHub: true } : {}),
+      ...(surface === 'cli' ? {} : { readSystemCredential: false }),
     });
-    const slotHash = normalizeSha256Hex(
-      surface === 'desktop'
-        ? detected?.bySource?.desktop || detected?.emailHash || ''
-        : detected?.bySource?.cli || detected?.emailHash || '',
-    );
+    const slotHash = normalizeSha256Hex(detected?.strictBySource?.[surface] || '');
     return Boolean(slotHash && slotHash !== expected);
   } catch {
     return false;

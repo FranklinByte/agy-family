@@ -71,6 +71,7 @@ import {
 } from '../src/managed-install.mjs';
 import { startNodeServer } from '../../server-node/src/server.mjs';
 import {
+  detectHookSurface,
   handlePreInvocation,
   handleStop,
   inspectAntigravityIntegration,
@@ -675,7 +676,7 @@ async function runHookCommand(eventArg) {
       const hookEmail = extractEmailFromHookPayload(payload);
       if (hookEmail) {
         const h = hashEmailSha256(hookEmail);
-        if (h) writeActiveAccountCache(h, { home: homedir(), slot: 'cli', source: 'hook' });
+        if (h) writeActiveAccountCache(h, { home: homedir(), slot: detectHookSurface(payload), source: 'hook' });
       }
       const response = handleStop({
         home: homedir(),

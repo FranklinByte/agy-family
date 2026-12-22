@@ -102,7 +102,7 @@ export function writeActiveAccountCache(
       emailHash: cleanHash,
       source: entry.source,
       observedAt: now,
-      ...(slot === 'desktop' || slot === 'cli' ? { [slot]: entry } : {}),
+      ...(slot === 'desktop' || slot === 'ide' || slot === 'cli' ? { [slot]: entry } : {}),
     };
     mkdirSync(dirname(cacheFile), { recursive: true });
     writeTextAtomic(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
@@ -120,7 +120,7 @@ export function writeActiveAccountCache(
 function readActiveAccountCache(home, now) {
   try {
     const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
-    if (!existsSync(cacheFile)) return { any: '', desktop: '', cli: '', systemCred: null };
+    if (!existsSync(cacheFile)) return { any: '', desktop: '', ide: '', cli: '', systemCred: null };
     const cached = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
     const fresh = (entry) =>
       entry &&
@@ -140,11 +140,12 @@ function readActiveAccountCache(home, now) {
     return {
       any: fresh(cached),
       desktop: fresh(cached.desktop),
+      ide: fresh(cached.ide),
       cli: fresh(cached.cli),
       systemCred,
     };
   } catch {
-    return { any: '', desktop: '', cli: '', systemCred: null };
+    return { any: '', desktop: '', ide: '', cli: '', systemCred: null };
   }
 }
 
@@ -294,8 +295,8 @@ function safeMtimeMs(filePath) {
 // the app's settings does not change it (a member switched and kept being reported on the family account).
 const DESKTOP_HUB_RPC = '/exa.language_server_pb.LanguageServerService/GetUserStatus';
 
-export function desktopHubDir(home = homedir()) {
-  return join(home, '.gemini', 'antigravity', 'daemon');
+export function desktopHubDir(home = homedir(), app = 'antigravity') {
+  return join(home, '.gemini', app, 'daemon');
 }
 
 function isPidAlive(pid) {
@@ -309,9 +310,9 @@ function isPidAlive(pid) {
   }
 }
 
-export async function readEmailFromDesktopHub({ home = homedir(), fetchFn = globalThis.fetch, timeoutMs = 2500, isAlive = isPidAlive, maxHubs = 3 } = {}) {
+export async function readEmailFromDesktopHub({ home = homedir(), app = 'antigravity', fetchFn = globalThis.fetch, timeoutMs = 2500, isAlive = isPidAlive, maxHubs = 3 } = {}) {
   if (typeof fetchFn !== 'function') return { email: '', port: 0, running: false, dir: false, files: 0, live: 0 };
-  const dir = desktopHubDir(home);
+  const dir = desktopHubDir(home, app);
   let names = [];
   try {
     names = readdirSync(dir).filter((n) => /^hub_\d+\.json$/.test(n));
@@ -599,6 +600,7 @@ export async function detectLocalActiveAccountHash({
   freshSystemCredential = false,
   execFileSyncFn = undefined,
   desktopHub = undefined,
+  ideHub = false,
 } = {}) {
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
   const explicitHint = normalizeSha256Hex(hintEmailHash) || hashEmailSha256(hintEmail) || '';
@@ -630,12 +632,14 @@ export async function detectLocalActiveAccountHash({
     }
   }
   if (hubHash) guiSurfaces.push({ hash: hubHash, source: hubSource, mtimeMs: now, live: true });
+  let desktopAppHash = hubHash;
   // Otherwise the app's stored record (`app_storage.json` -> `agy.onboarding.lastLoginUsername`).
   for (const appStoragePath of hubHash ? [] : defaultDesktopAppStoragePaths({ home, platform, env })) {
     const res = readEmailFromDesktopAppStorage(appStoragePath);
     const h = hashEmailSha256(res.email) || '';
     if (h) {
       guiSurfaces.push({ hash: h, source: 'desktop-app-storage', mtimeMs: res.mtimeMs });
+      desktopAppHash = h;
       break;
     }
   }
@@ -645,11 +649,33 @@ export async function detectLocalActiveAccountHash({
     ...(ideStateDbPath ? [ideStateDbPath] : []),
     ...defaultIdeStateDbPaths({ home, platform, env }),
   ];
+  let ideStateHash = '';
+  let ideStatePath = '';
   for (const candidate of ideStateDbCandidates) {
     const h = hashEmailSha256(await readEmailFromIdeStateDb(candidate, sqlJsModule)) || '';
     if (h) {
       guiSurfaces.push({ hash: h, source: 'ide-state', mtimeMs: safeMtimeMs(candidate) });
+      ideStateHash = h;
+      ideStatePath = candidate;
       break;
+    }
+  }
+  // The 1.x fork keeps its conversations where the Desktop App does, so where the app itself left no record, the fork's
+  // is the one that speaks for that folder.
+  const legacyIdePath = ideStateDbCandidates[ideStateDbCandidates.length - 1];
+  if (!desktopAppHash) {
+    desktopAppHash = ideStatePath === legacyIdePath
+      ? ideStateHash
+      : hashEmailSha256(await readEmailFromIdeStateDb(legacyIdePath, sqlJsModule)) || '';
+  }
+  // The standalone IDE's own language server, asked like the Desktop App's when it leaves the same file in its folder.
+  let ideLiveHash = '';
+  if (ideHub) {
+    try {
+      const hub = typeof ideHub === 'function' ? await ideHub({ home }) : await readEmailFromDesktopHub({ home, app: 'antigravity-ide' });
+      ideLiveHash = hashEmailSha256(hub?.email || '') || '';
+    } catch {
+      ideLiveHash = '';
     }
   }
 
@@ -697,8 +723,17 @@ export async function detectLocalActiveAccountHash({
     }
   }
 
-  const resolvedDesktop = ideHash || cached.desktop || explicitHint || cliHash || cached.any || null;
+  const resolvedDesktop = ideHash || cached.desktop || cached.ide || explicitHint || cliHash || cached.any || null;
   const resolvedCli = explicitHint || cliHash || cached.cli || ideHash || cached.any || null;
+
+  // Each app by its own evidence, never by another app's: what the share guard goes by. (With the fallbacks above, a
+  // locked member's CLI was let through because the Desktop App was on a personal account.) Null: this app left no
+  // evidence of its own.
+  const strictBySource = {
+    desktop: desktopAppHash || cached.desktop || null,
+    ide: ideLiveHash || ideStateHash || cached.ide || null,
+    cli: explicitHint || cliHash || cached.cli || null,
+  };
 
   let primaryHash = null;
   let primarySource = 'none';
@@ -709,8 +744,8 @@ export async function detectLocalActiveAccountHash({
     if (ideHash) {
       primaryHash = ideHash;
       primarySource = ideSource;
-    } else if (cached.desktop) {
-      primaryHash = cached.desktop;
+    } else if (cached.desktop || cached.ide) {
+      primaryHash = cached.desktop || cached.ide;
       primarySource = 'ide-cache';
     } else if (cliHash) {
       primaryHash = cliHash;
@@ -763,6 +798,7 @@ export async function detectLocalActiveAccountHash({
       desktop: resolvedDesktop,
       cli: resolvedCli,
     },
+    strictBySource,
     surfaces,
     desktopHub: hubState,
   };
