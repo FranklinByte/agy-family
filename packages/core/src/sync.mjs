@@ -129,6 +129,7 @@ export async function buildSyncPayload({
   sourceFilter = 'all',
   reader = null,
   fileCache = null,
+  scanFailures = null,
   syncedHashes = null,
   expectedEmailHash = '',
   activeEmailHash = null,
@@ -177,6 +178,8 @@ export async function buildSyncPayload({
     expectedEmailHash: cleanExpected,
     trustHostedSources: Boolean(trustHostedSources),
     forceRead: fullSync,
+    failures: scanFailures,
+    now,
   });
   const sinceMs = now - Math.max(1, Number(lookbackDays) || DEFAULT_LOOKBACK_DAYS) * 24 * 60 * 60 * 1000;
   const allBuckets = aggregateHourlyBuckets(scan.entries, { sinceMs, now });
@@ -316,6 +319,7 @@ export async function buildSyncPayload({
         desktopHub: detected.desktopHub || '',
         quotaWithheld: Boolean(localQuota && !subscriptionQuota),
         duplicateSteps: Number(scan.duplicateSteps) || 0,
+        skippedDbs: Number(scan.skippedDbs) || 0,
       }) || null;
     } catch {
       clientDiag = null;

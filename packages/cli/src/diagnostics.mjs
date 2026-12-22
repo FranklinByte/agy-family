@@ -126,6 +126,8 @@ export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled =
     ...(guard ? { guard } : {}),
     // Steps found again in copied conversations (Side Questions) and billed once.
     ...(Number(account?.duplicateSteps) > 0 ? { dup: Math.floor(Number(account.duplicateSteps)) } : {}),
+    // Conversation databases left out of the count because they cannot be read (a number only).
+    ...(Number(account?.skippedDbs) > 0 ? { badDbs: Math.floor(Number(account.skippedDbs)) } : {}),
     ...collectCodeIntegrity(home),
     ...(errs.length ? { errs } : {}),
   };

@@ -44,7 +44,7 @@ import {
 import { openUrlInSystemBrowser } from '../src/browser.mjs';
 import { cancelPendingSync, drainPendingSync, wakePendingSync, withClientSyncLock } from '../src/pending-sync.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
-import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
+import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
 import { localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-build.mjs';
 import { diagForReport, makeClientDiagBuilder } from '../src/diagnostics.mjs';
@@ -394,6 +394,7 @@ async function uploadUsage({
     buildClientDiag: makeClientDiagBuilder({ home, baseVersion: CLI_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
     home,
     fileCache: cache,
+    scanFailures: readJsonSafe(join(configBaseDir(home), SCAN_FAILURES_FILE)),
     syncedHashes: prevHashes,
     expectedEmailHash: cfg.expectedEmailHash || '',
     accountLedger: prevLedger,
@@ -409,6 +410,7 @@ async function uploadUsage({
   }
 
   checkSession();
+  if (!dryRun) saveScanFailures(home, scan.nextFailures);
   if (scan.readFailed) throw new Error('Conversation scan incomplete. Usage will be retried.');
   if (dryRun) {
     console.log(JSON.stringify(payload, null, 2));
@@ -1539,6 +1541,7 @@ async function main() {
       'version-reminder.json',
       'family-quota-auth.json',
       'scan-cache.json',
+      SCAN_FAILURES_FILE,
       'active-account.json',
       'auto-sync.json',
       'pending-sync.db',

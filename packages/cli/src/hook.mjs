@@ -41,7 +41,7 @@ import { openUrlInSystemBrowser } from './browser.mjs';
 import { readHostsRegistry, resolveHostEntry, savedBoardCredentials } from './host.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { cancelPendingSync, wakePendingSync, withClientSyncLock } from './pending-sync.mjs';
-import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
+import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
 import {
   assessClientVersion,
   checkPreInvocationVersionReminder,
@@ -1422,6 +1422,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   const dir = clientConfigDir(home);
   const cfgPath = join(dir, 'client.json');
   const scanCachePath = join(dir, 'scan-cache.json');
+  const scanFailuresPath = join(dir, SCAN_FAILURES_FILE);
   const syncedHashesPath = join(dir, 'synced-hashes.json');
   const accountLedgerPath = join(dir, 'account-ledger.json');
   const lastResPath = join(dir, 'last-result.json');
@@ -1446,6 +1447,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
     buildClientDiag: makeClientDiagBuilder({ home, baseVersion: HOOK_CLIENT_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
     home,
     fileCache: cache,
+    scanFailures: readJsonSafe(scanFailuresPath),
     syncedHashes: prevHashes,
     expectedEmailHash: cfg.expectedEmailHash || '',
     accountLedger: prevLedger,
@@ -1458,6 +1460,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
     throw new Error('Local SQLite reader unavailable (requires Node.js >= 22.13).');
   }
   assertCurrentClient(cfg, home);
+  saveScanFailures(home, scan.nextFailures);
   if (scan.readFailed) throw new Error('对话数据库未完整读取，等待重试。');
   writeJsonAtomic(scanCachePath, scan.nextCache, 0o600);
   if (nextAccountLedger) {

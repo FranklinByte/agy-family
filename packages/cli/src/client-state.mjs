@@ -55,6 +55,19 @@ export function readJsonSafe(filePath) {
   }
 }
 
+// Which conversation databases (or single steps) could not be read so far, and how often: see failureLedger in
+// core/scanner.mjs. Saved even when the scan failed, or the tries would never add up. Stays on this device.
+export const SCAN_FAILURES_FILE = 'scan-failures.json';
+export function saveScanFailures(home, failures) {
+  const file = join(clientConfigDir(home), SCAN_FAILURES_FILE);
+  try {
+    if (failures && Object.keys(failures).length) writeJsonAtomic(file, failures, 0o600);
+    else if (existsSync(file)) rmSync(file, { force: true });
+  } catch {
+    // The next scan counts this try again.
+  }
+}
+
 // Keep `lock-state.json` fresh whenever ANY sync succeeds (CLI, Stop drain-pending, or /family sync),
 // recording local clock (`checkedAt`) and server clock (`serverSyncedAt`) separately so PC clock skew
 // can never let an older lock snapshot override a newer unlock from the server.
