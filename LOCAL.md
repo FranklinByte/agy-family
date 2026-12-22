@@ -196,7 +196,7 @@ else's usage is missing; (2) after the first install, fixing things must not req
   device counts as on it. The IDE's account comes from its own server or its last turn where they say it, else from
   its stored record (`diag.acct.ideBy` = live / record, shown to the owner under 设备状态): that record followed a new sign-in on
   a member's PC, but whether it follows every way of switching is not known. Not told apart: the 1.x fork, which shares the Desktop App's folder, and an IDE whose sign-in cannot
-  be read (goes by the Desktop App, as before). 1.0.17 was never promoted; 1.0.18 carries all of it.
+  be read (goes by the Desktop App, as before). 1.0.17 was never promoted; 1.0.18 carries all of it (stable since 2026-12-22 22:43).
 - **Status line** (1.0.7): the account in a status-line payload is remembered even when the payload has no quota
   figures; and our own tap is recognised on Windows (its path is base64 inside the command), so it is no longer
   chained to itself and is re-pointed at the self-updating install.
