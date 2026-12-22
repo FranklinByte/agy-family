@@ -17,6 +17,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   </div>
 
   <div class="header-actions">
+    <button type="button" class="btn" id="themeBtn" aria-label="Toggle theme"></button>
     <button class="btn notice-btn" id="noticeBtn">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6.4v3.2h2.2l4.6 2.9V3.5L4.7 6.4H2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M11.6 6.2a2.6 2.6 0 0 1 0 3.6M12.9 4.6a4.9 4.9 0 0 1 0 6.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
       <span data-i18n="noticeBtn">公告</span>
@@ -49,7 +50,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         <option value="300">5m</option>
         <option value="0">关闭</option>
       </select></div>
-        <div class="top-menu-row"><span data-i18n="langTheme">语言和外观</span><span><button class="btn btn-ghost" id="langBtn">EN</button><button class="btn btn-ghost" id="themeBtn" aria-label="Toggle theme"></button></span></div>
+        <div class="top-menu-row"><span data-i18n="langLbl">语言</span><button class="btn btn-ghost" id="langBtn">EN</button></div>
       </div>
     </details>
   </div>

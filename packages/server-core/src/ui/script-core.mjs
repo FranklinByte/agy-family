@@ -41,7 +41,7 @@ const I18N = {
     adminPanel: '家庭组管理', unlockHead: '解锁家庭组管理控制台',
     adminKeyLbl: '输入部署时生成的管理员密钥 (AGY_FAMILY_ADMIN_KEY)', unlock: '解锁控制台',
     tabMembers: '家庭成员', tabMaster: '主号订阅', tabRules: '配额与规则', tabNotify: '通知设置', tabAudit: '防篡改审计',
-    menuBtn: '更多', autoRefresh: '自动刷新', langTheme: '语言和外观', membersTitle: '家庭成员', partDays: '每天额度', partHours: '24 小时', partModels: '模型',
+    menuBtn: '更多', autoRefresh: '自动刷新', langLbl: '语言', membersTitle: '家庭成员', partDays: '每天额度', partHours: '24 小时', partModels: '模型',
     noticeBtn: '公告', openSourceBtn: '开源', tabNotices: '公告管理', noticeHead: '家庭组公告', noticeTitleLbl: '标题',
     noticeBodyLbl: '正文（选填 · 支持 ## 小标题、**加粗**、- 列表、1. 编号、> 引用，网址自动变成链接）', noticeExpiresLbl: '到期自动过期（选填 · 到时间后不再弹出、取消置顶，折叠到“已过期”里）', noticePinLbl: '置顶',
     noticePinDesc: '排在最前，并一直显示在看板顶部，直到成员自己关掉提示', noticePublishedHead: '已发布的公告',
@@ -112,7 +112,7 @@ const I18N = {
     adminPanel: 'Family manager', unlockHead: 'Unlock Family Group Console',
     adminKeyLbl: 'Enter your manager secret (AGY_FAMILY_ADMIN_KEY)', unlock: 'Unlock console',
     tabMembers: 'Members', tabMaster: 'Master quota', tabRules: 'Quotas & rules', tabNotify: 'Notifications', tabAudit: 'Integrity audit',
-    menuBtn: 'More', autoRefresh: 'Refresh every', langTheme: 'Language, theme', membersTitle: 'Members', partDays: 'Each day', partHours: '24 hours', partModels: 'Models',
+    menuBtn: 'More', autoRefresh: 'Refresh every', langLbl: 'Language', membersTitle: 'Members', partDays: 'Each day', partHours: '24 hours', partModels: 'Models',
     noticeBtn: 'Notices', openSourceBtn: 'Source', tabNotices: 'Notices', noticeHead: 'Family notices', noticeTitleLbl: 'Title',
     noticeBodyLbl: 'Body (optional · ## heading, **bold**, - list, 1. numbered, > quote; URLs become links)', noticeExpiresLbl: 'Expires at (optional · then no pop-up, unpinned, folded under expired)', noticePinLbl: 'Pin',
     noticePinDesc: 'Listed first and kept at the top of the board until a member hides it', noticePublishedHead: 'Posted notices',
@@ -347,6 +347,8 @@ function applyTheme() {
   document.documentElement.dataset.theme = theme;
   const tb = document.getElementById('themeBtn');
   if (tb) {
+    tb.title = theme === 'dark' ? (lang === 'zh' ? '切换到浅色' : 'Light mode') : (lang === 'zh' ? '切换到深色' : 'Dark mode');
+    tb.setAttribute('aria-label', tb.title);
     tb.innerHTML = theme === 'dark'
       ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8V5M12 19V21.2M4.8 4.8L6.4 6.4M17.6 17.6L19.2 19.2M2.8 12H5M19 12H21.2M4.8 19.2L6.4 17.6M17.6 6.4L19.2 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
       : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20.2 14.5A8.2 8.2 0 0 1 9.5 3.8A8.5 8.5 0 1 0 20.2 14.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';

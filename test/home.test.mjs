@@ -162,6 +162,9 @@ test('the page keeps every control the scripts wire up, and its script parses', 
   for (const id of ['home', 'homeWho', 'homePeople', 'homeMember', 'homeSide', 'homeStats', 'homeDays', 'homeRules', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
     assert.equal(html.split(' id="' + id + '"').length, 2, id);
   }
+  // Light or dark is one click away, not inside the menu.
+  const menu = html.slice(html.indexOf('<details class="top-menu"'), html.indexOf('</details>', html.indexOf('<details class="top-menu"')));
+  assert.ok(menu.includes('id="langBtn"') && !menu.includes('id="themeBtn"'));
   // Members, their details and the charts are on the page itself, not inside something to be unfolded first.
   const main = html.slice(html.indexOf('<main'), html.indexOf('</main>'));
   assert.doesNotMatch(main, /<details/);

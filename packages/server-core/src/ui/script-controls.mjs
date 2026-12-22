@@ -1269,6 +1269,7 @@ document.getElementById('langBtn').addEventListener('click', () => {
   lang = lang === 'zh' ? 'en' : 'zh';
   localStorage.setItem('agf_lang', lang);
   applyI18n();
+  applyTheme(); // its button's name is in the language too
   fetchBoard();
 });
 document.getElementById('themeBtn').addEventListener('click', () => {
