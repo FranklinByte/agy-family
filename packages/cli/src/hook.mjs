@@ -11,6 +11,7 @@ import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { recordClientError } from './error-log.mjs';
 import { saveFamilyFeed } from './family-feed.mjs';
 import { recordGuardStop } from './guard-log.mjs';
+import { stableNodePath } from './hook-upkeep.mjs';
 import { notePoolStep, readPoolSteps } from './pool-steps.mjs';
 import { t3AgentConfigDirs } from './t3-agent-dirs.mjs';
 import { spawn } from 'node:child_process';
@@ -185,6 +186,7 @@ export function installAntigravityIntegration({
     migratedLegacySkill = true;
   }
 
+  const node = stableNodePath(executable);
   const hooksFile = agyHooksPath(home);
   const { data, error } = readHooksFile(hooksFile);
   if (error) {
@@ -197,14 +199,14 @@ export function installAntigravityIntegration({
       PreInvocation: [
         {
           type: 'command',
-          command: buildHookCommand(executable, cliPath, 'pre-invocation', platform),
+          command: buildHookCommand(node, cliPath, 'pre-invocation', platform),
           timeout: 15,
         },
       ],
       Stop: [
         {
           type: 'command',
-          command: buildHookCommand(executable, cliPath, 'stop', platform),
+          command: buildHookCommand(node, cliPath, 'stop', platform),
           timeout: 5,
         },
       ],

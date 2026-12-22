@@ -43,6 +43,7 @@ import {
 } from '../../core/src/index.mjs';
 import { openUrlInSystemBrowser } from '../src/browser.mjs';
 import { cancelPendingSync, drainPendingSync, wakePendingSync, withClientSyncLock } from '../src/pending-sync.mjs';
+import { refreshOwnHooks, stableNodePath } from '../src/hook-upkeep.mjs';
 import { APP_ACCOUNTS_FILE, checkpointUsage, rememberAppAccounts, syncAndSettleAccount } from '../src/usage-checkpoint.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
@@ -71,6 +72,8 @@ import {
   removeManagedInstall,
 } from '../src/managed-install.mjs';
 import {
+  agyHooksPath,
+  buildHookCommand,
   detectHookSurface,
   handlePreInvocation,
   handleStop,
@@ -256,7 +259,7 @@ function adoptIntoManagedInstall() {
     if (res.changed && inspectAntigravityIntegration().hookEnabled) {
       installAntigravityIntegration({ executable: process.execPath, cliPath: hookCliPath() });
       if (inspectStatusLineTap().installed) {
-        installStatusLineTap({ executable: process.execPath, cliPath: hookCliPath() });
+        installStatusLineTap({ executable: stableNodePath(process.execPath), cliPath: hookCliPath() });
       }
     }
   } catch {
@@ -692,7 +695,7 @@ async function performJoin({ rawInvite, noHook = false }) {
     });
     console.log(`✓ Installed /family zero-token command & auto-sync hook (${info.hooksFile})`);
     const tap = installStatusLineTap({
-      executable: process.execPath,
+      executable: stableNodePath(process.execPath),
       cliPath: hookCliPath(),
     });
     console.log(
@@ -729,7 +732,7 @@ async function bindMasterAccountLocally({
   };
   const cfgFile = writeMasterConfig(saved);
   const tap = installStatusLineTap({
-    executable: process.execPath,
+    executable: stableNodePath(process.execPath),
     cliPath: hookCliPath(),
   });
 
@@ -833,6 +836,10 @@ async function main() {
     if (upgraded) {
       handOff();
       return;
+    }
+    // This build is the installed one: see that our hook entry is what it would write (T3 Code's copies follow in the sync).
+    if (isManagedPath(THIS_CLI_PATH)) {
+      refreshOwnHooks({ hooksFile: agyHooksPath(), launcher: managedLauncherPath(), buildCommand: buildHookCommand });
     }
     const drained = await drainPendingSync({
       worker: args[1],
@@ -1001,7 +1008,7 @@ async function main() {
         cliPath: hookCliPath(),
       });
       const tap = installStatusLineTap({
-        executable: process.execPath,
+        executable: stableNodePath(process.execPath),
         cliPath: hookCliPath(),
       });
       console.log(
