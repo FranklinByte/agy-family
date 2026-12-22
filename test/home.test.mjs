@@ -58,6 +58,13 @@ test('a visitor who has not said who they are is asked once, and still sees the 
   assert.match(h, /还剩 <strong>60%<\/strong>/);
 });
 
+test('the owner is told when the server has stopped reading the quota', () => {
+  const d = data([member('Ann', pool(5), pool(0))]);
+  assert.doesNotMatch(home().render({ ...d, serverReaderAt: now - 12 * 60_000 }), /没读到额度/);
+  assert.match(home().render({ ...d, serverReaderAt: now - 50 * 60_000 }), /没读到额度/);
+  assert.doesNotMatch(home().render(d), /没读到额度/, 'visitors are not told');
+});
+
 test('self-check: one quiet line when all is well; open, with the command, when the member has to do something', () => {
   const dev = (extra) => ({ tag: '#abcd', platform: 'macOS', version: '1.0.17', lastSeenAt: now, account: 'family', guard: true, unreadable: 0, resting: false, todo: [], ...extra });
   const m = member('Ann', pool(5), pool(0));

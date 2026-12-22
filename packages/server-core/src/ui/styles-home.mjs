@@ -22,6 +22,7 @@ export const STYLES_HOME = `
   .hm-grid { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 16px; align-items: start; }
   .hm-main { display: grid; gap: 12px; }
   .hm-me, .hm-card, .hm-main > .hm-fold { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: 14px; }
+  .hm-alert { display: grid; gap: 3px; margin-bottom: 12px; padding: 12px 16px; border-radius: 12px; background: var(--warn-bg); line-height: 1.55; }
   .hm-link { border: 0; background: none; padding: 0; color: var(--muted); font-size: 12.5px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
   .hm-link:hover { color: var(--ink); }
   .hm-note { color: var(--muted); font-size: 12.5px; line-height: 1.6; }

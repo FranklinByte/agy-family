@@ -23,6 +23,7 @@ import { ensureSchema } from './schema.mjs';
 import { hideSeatHandOver } from './seat-transfer.mjs';
 import { loadSelfChecks, withoutSuspects } from './self-check.mjs';
 import { quotaEvidenceSummary } from './stats/quota-audit.mjs';
+import { SERVER_READER_DEVICE } from './stats/quota-timeline.mjs';
 import {
   buildBoardCsv,
   buildBoardPayload,
@@ -210,6 +211,13 @@ export function createApp({
         if (access.viewer?.isAdmin) {
           try {
             payload.quotaEvidence = await quotaEvidenceSummary(db);
+          } catch {
+            // Optional.
+          }
+          try {
+            // When the server last read the quota itself: the owner is told if it stops (the sign-in may have run out).
+            const r = await db.get('SELECT MAX(observed_at) AS at FROM quota_reading_log WHERE device_id = ?', [SERVER_READER_DEVICE]);
+            if (Number(r?.at)) payload.serverReaderAt = Number(r.at);
           } catch {
             // Optional.
           }

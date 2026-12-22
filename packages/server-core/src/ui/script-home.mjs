@@ -307,7 +307,11 @@ function renderHome(d) {
     return;
   }
   const trend = homeTrend(d);
-  const html = '<div class="hm-grid"><div class="hm-side">' + homeMe(d) + '</div><div class="hm-main"><section class="hm-card">' +
+  // For the owner: three readings missed in a row. Members see figures from each other's devices meanwhile.
+  const reader = Number(d.serverReaderAt) || 0;
+  const stopped = reader && Date.now() - reader > 35 * 60000
+    ? '<div class="hm-alert"><b>' + esc(hz('服务器从 ' + homeWhen(reader) + ' 起没读到额度', 'The server has not read the quota since ' + homeWhen(reader))) + '</b><span>' + esc(hz('份额先按车友设备的读数算，会粗一些。多半是主号在服务器上的登录过期了，重新登录一次就好。', 'Shares go by members\\u0027 devices meanwhile. Most likely the sign-in on the server has expired.')) + '</span></div>' : '';
+  const html = stopped + '<div class="hm-grid"><div class="hm-side">' + homeMe(d) + '</div><div class="hm-main"><section class="hm-card">' +
       '<div class="hm-cars">' + HOME_POOLS.map(([k, n, i]) => homeCarPool(k, n, i, d)).join('') + '</div>' + homePeople(d) + '</section>' +
       homeFold('trend', false, esc(hz('每天用了多少', 'Day by day')), esc(trend.side), trend.body) +
       homeFold('rules', false, esc(hz('额度是怎么算的', 'How it is counted')), '', homeRules(d)) +
