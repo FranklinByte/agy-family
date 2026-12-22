@@ -12,10 +12,11 @@ import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 const DAY = 864e5;
 const now = Date.now();
 const RESET = now + 4 * DAY;
-function home({ me = '', lang = 'zh', open = null } = {}) {
+function home({ me = '', lang = 'zh', open = null, wide = false } = {}) {
   const els = {};
-  for (const id of ['app', 'home', 'homeWho', 'homePeople', 'homeStats', 'homeDays', 'homeRules', 'rulesLine']) els[id] = { innerHTML: '', textContent: '', firstChild: null, contains: () => false, addEventListener() {}, classList: { toggle() {} }, querySelector: () => null };
+  for (const id of ['app', 'home', 'homeWho', 'homePeople', 'homeMember', 'homeStats', 'homeDays', 'homeRules', 'rulesLine']) els[id] = { innerHTML: '', textContent: '', firstChild: null, contains: () => false, addEventListener() {}, classList: { toggle() {} }, querySelector: () => null };
   const ctx = vm.createContext({
+    window: { innerHeight: 1000, matchMedia: () => ({ matches: wide, addEventListener() {} }) },
     lang, myMemberId: me, console, Date, Math, Number, Object, Array, Infinity, String, isFinite, lastBoardData: null, expandedMemberId: open,
     esc: (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'), fmtAgo: () => '3 小时前', FAM_ICON_SVG: { gemini: '', claude: '' },
     fmtTok: (n) => n + ' tok', fmtUsd: (n) => '$' + n, regionName: (x) => x || '', sourceParts: () => [], renderClientStateTag: () => '', renderDeviceLagChip: () => '',
@@ -23,7 +24,7 @@ function home({ me = '', lang = 'zh', open = null } = {}) {
     document: { getElementById: (id) => els[id] || null, addEventListener() {}, activeElement: null }, localStorage: { setItem() {} },
   });
   vm.runInContext(SCRIPT_HOME, ctx);
-  return { ctx, els, render: (d) => { ctx.renderHome(d); ctx.renderHomePeople(d); return ['home', 'homeWho', 'homePeople', 'homeStats', 'homeDays', 'homeRules'].map((id) => els[id].innerHTML).join(''); } };
+  return { ctx, els, render: (d) => { ctx.renderHome(d); ctx.renderHomePeople(d); return ['home', 'homeWho', 'homePeople', 'homeMember', 'homeStats', 'homeDays', 'homeRules'].map((id) => els[id].innerHTML).join(''); } };
 }
 const key = (i) => new Date(now - i * DAY + 8 * 36e5).toISOString().slice(0, 10);
 const pool = (used, extra = {}) => ({ available: true, memberQuotaPct: 25, memberPoolPct: used, poolConsumedPct: 40, poolRemainingPct: 60, resetAt: RESET, cycleStartMs: RESET - 7 * DAY, daily: {}, audit: {}, ...extra });
@@ -59,7 +60,7 @@ test('everyone is listed at once, with their figures, whoever is looking', () =>
   assert.deepEqual(order(h), ['Ben', 'Ann', 'Own'], 'most of the share used first, the owner last');
   assert.match(h, /你是哪位？/);
   assert.equal(h.split('详情<').length, 4, 'each row says where its details are');
-  for (const t of ['12.5%', '剩 12.5%', '700 tok', '3 轮 · 参考 $2', '还剩 <strong>60%</strong>']) assert.ok(h.includes(t), t);
+  for (const t of ['12.5%', '剩 12.5%', '700 tok', '3 轮 · $2', '还剩 <strong>60%</strong>']) assert.ok(h.includes(t), t);
   h = home({ me: 'Ann' }).render(d);
   assert.deepEqual(order(h), ['Ann', 'Ben', 'Own'], 'the reader first');
   assert.doesNotMatch(h, /你是哪位？/);
@@ -72,6 +73,18 @@ test('a row that is open holds the details right below it', () => {
   const h = home({ open: 'Ben' }).render(d);
   assert.match(h, /data-member-id="Ben".*aria-expanded="true".*id="detail-cell-Ben"/);
   assert.equal(h.split('id="detail-cell-').length, 2);
+});
+
+test('with room beside the list the details open there, and the list does not grow', () => {
+  const d = data([member('Ann', pool(5), pool(0)), member('Ben', pool(3), pool(2))]);
+  const p = home({ open: 'Ben', wide: true });
+  p.render(d);
+  assert.doesNotMatch(p.els.homePeople.innerHTML, /detail-cell-/);
+  assert.match(p.els.homeMember.innerHTML, /<b>Ben<\/b>.*data-hm="close".*id="detail-cell-Ben"/);
+  assert.equal(p.els.homeMember.hidden, false);
+  p.ctx.expandedMemberId = null;
+  p.render(d);
+  assert.deepEqual([p.els.homeMember.innerHTML, p.els.homeMember.hidden], ['', true]);
 });
 
 test('a locked pool says so in its own column', () => {
@@ -146,7 +159,7 @@ test('signed in with /family open, a member gets their own device checks and nob
 
 test('the page keeps every control the scripts wire up, and its script parses', () => {
   const html = renderDashboardHtml();
-  for (const id of ['home', 'homeWho', 'homePeople', 'homeStats', 'homeDays', 'homeRules', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
+  for (const id of ['home', 'homeWho', 'homePeople', 'homeMember', 'homeSide', 'homeStats', 'homeDays', 'homeRules', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
     assert.equal(html.split(' id="' + id + '"').length, 2, id);
   }
   // Members, their details and the charts are on the page itself, not inside something to be unfolded first.

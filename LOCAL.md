@@ -197,18 +197,20 @@ else's usage is missing; (2) after the first install, fixing things must not req
   hid the member's bars (a new board's first member) and showed 个人份额待核对. The public "家庭额度待核对" banner
   is gone too; unreported quota is checked in the owner's 额度核对. (Client-side `/family` text and webhook alerts
   still use the window-level `pending` wording; changing those needs a client release.)
-- **The page members land on** (`ui/script-home.mjs`, `ui/styles-home.mjs`, 2026-12-22). Top to bottom, nothing about
-  members folded: what is left for everyone (both weekly pools, who used what), then **every member in a row** (week's
-  Gemini and Claude against the share, tokens, reference cost, main model, last seen, account, device, version). A click
-  anywhere on a row, or on its 详情 button, opens that member's full details right below it (`loadMemberDetail`, incl. 核对明细,
-  open by default). Then totals, each day, 24 hours, models. Only 额度是怎么算的 is a fold.
-  The first version (same day) opened with 你是哪位 and kept the old dashboard under 完整数据: the owner could not find the
-  details ("还不如直接就展示全部人的") — do not hide members or their details behind a fold again.
+- **The page members land on** (`ui/script-home.mjs`, `ui/styles-home.mjs`, 2026-12-22, third layout that day). On top what is
+  left for everyone (both weekly pools, who used what). Below, from 1200px up, two columns: **every member in a row** on the
+  left (week's Gemini and Claude against the share, tokens, reference cost, main model, last seen, account, version), totals,
+  each day, 24 hours and models on the right. A click anywhere on a row, or on its 详情 button, puts that member's full
+  details in the right column (`#homeMember`); on smaller screens they open right below the row. Either way they have two
+  halves, 用量和设备 and 怎么算的 (`loadMemberDetail` fills one `#detail-cell-<id>`, which is moved, not rendered again).
+  Two complaints of the owner's to keep to: "还不如直接就展示全部人的…查看详情藏得那么深" (no folds around members or their details) and
+  "内容太长，很多时候要鼠标滚动长" (2000x993 and 1366x768 show all of it without scrolling, details open or not; a phone went from
+  2927 to about 1500px). In short windows and on small screens the charts take turns (`#homeParts`) instead of stacking.
   Who "I" am comes from the signed-in session, else from one tap, kept in `agf_me_id`; that row comes first (the owner stays
   last) and carries `homeVerdict` (can I go on, until when) and 自检. In `#app`, `.only-sub` / `.only-classic` choose between
   this and the upstream cards and table, which boards without a quota reading or without members still get (`homeOn`).
   **The page itself scrolls.** Upstream pinned it to one screen from 1040x760 up (`overflow: hidden`), which cut off everything
-  below on large windows only; a test forbids it. Check layouts at 1920x950 and 2000x993 too, not only in the small preview.
+  below on large windows only; a test forbids it. Check layouts at 2000x993, 1366x768 and on a phone, not only in the small preview.
   本周期 is this week's quota cycle in the details as on the board (the details used to take the calendar month), and each
   day's percent comes from the quota readings in both places.
   `self-check.mjs`: guard, account and update state of a device go only to the member signed in with `/family open` and to

@@ -1030,9 +1030,9 @@ async function loadMemberDetail(memberId, opts) {
       const hourAxis = hourly.map((h, i) => '<span>' + (i % 6 === 0 ? String(new Date(Number(h.hourMs)).getHours()).padStart(2, '0') + ':00' : '') + '</span>').join('');
       const thinkTxt = (tb.thinkingTokens || 0) > 0 ? (lang === 'zh' ? '（含思考 ' + fmtTok(tb.thinkingTokens) + '）' : ' (incl. thinking ' + fmtTok(tb.thinkingTokens) + ')') : '';
       const auditSummary = periodLbl + ' ' + (d.periodSteps || 0) + (lang === 'zh' ? ' 轮 · ' : ' steps · ') + fmtTok(d.periodTokens || 0) + ' tokens · ' + (lang === 'zh' ? '参考 ' : 'ref ') + fmtUsd(d.periodUsd || 0);
-      // Whoever opens the details came to look: this part is open too, until they close it.
-      let auditOpen = true;
-      try { auditOpen = localStorage.getItem('agf_audit_open') !== '0'; } catch {}
+      // On our page this is the 怎么算的 tab of the details, so it is always unfolded.
+      let auditOpen = homeOn(lastBoardData);
+      try { auditOpen = auditOpen || localStorage.getItem('agf_audit_open') === '1'; } catch {}
       auditSectHtml =
         '<details class="audit-sect"' + (auditOpen ? ' open' : '') + '>' +
           '<summary><span class="audit-title">' + esc(lang === 'zh' ? '核对明细' : 'Check the numbers') + '</span>' +

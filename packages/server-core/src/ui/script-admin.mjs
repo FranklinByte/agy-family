@@ -643,6 +643,7 @@ function toggleMemberExpand(id) {
     renderMemberRows(lastBoardData);
     const after = top();
     if (before !== undefined && after !== undefined && Math.abs(after - before) > 1) window.scrollBy(0, after - before);
+    if (expandedMemberId) homeShowSide();
     if (expandedMemberId) {
       loadMemberDetail(expandedMemberId);
     } else {

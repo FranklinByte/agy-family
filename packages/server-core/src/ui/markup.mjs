@@ -111,7 +111,9 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
     </div>
   </section>
 
-  <!-- Everyone, one row each; a row opens that member's details in place -->
+  <!-- Left: everyone, one row each. Right: the whole family's figures, or the member that was clicked. One column below 1200px. -->
+  <div class="hm-layout">
+  <div class="hm-left">
   <section class="panel-card hm-members" id="membersPanel">
     <div class="panel-load-line" aria-hidden="true"></div>
     <div class="hm-members-head">
@@ -189,12 +191,19 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
     </div>
   </section>
 
-  <!-- When it was used, and on what -->
-  <div id="homeStats" class="only-sub"></div>
-  <section class="hm-charts">
-    <div class="hm-charts-col">
-      <div id="homeDays" class="only-sub"></div>
-      <div class="panel-card">
+  <div id="homeRules" class="only-sub"></div>
+  </div>
+  <aside class="hm-right" id="homeSide" data-part="days">
+    <section class="panel-card hm-member only-sub" id="homeMember" hidden></section>
+    <div class="hm-all">
+      <div id="homeStats" class="only-sub"></div>
+      <div class="seg-group hm-parts only-sub" id="homeParts">
+        <button type="button" data-hm-part="days" class="active" data-i18n="partDays">每天额度</button>
+        <button type="button" data-hm-part="hours" data-i18n="partHours">24 小时</button>
+        <button type="button" data-hm-part="models" data-i18n="partModels">模型</button>
+      </div>
+      <div id="homeDays" class="only-sub" data-part="days"></div>
+      <div class="panel-card" data-part="hours">
         <div class="panel-load-line" aria-hidden="true"></div>
         <div class="panel-head">
           <div style="display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;min-width:0">
@@ -213,9 +222,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
           </div>
         </div>
       </div>
-    </div>
-    <div class="hm-charts-col">
-      <div class="panel-card">
+      <div class="panel-card" data-part="models">
         <div class="panel-head">
           <h2 class="panel-h2" data-i18n="modelTitle">模型使用占比</h2>
           <span class="panel-caption" id="modelSubCaption" data-i18n="modelSub">三级缓存定价 · 金额仅作参考</span>
@@ -226,8 +233,8 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         </div>
       </div>
     </div>
-  </section>
-  <div id="homeRules" class="only-sub"></div>
+  </aside>
+  </div>
 
   <footer class="foot">
     <span data-i18n="privacyNote">隐私承诺：客户端仅只读扫描本地 SQLite 数值元数据，绝不上传 Prompt、代码、文件路径或 Google 凭据。</span>
