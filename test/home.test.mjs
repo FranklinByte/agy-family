@@ -104,6 +104,24 @@ test('visitors do not learn who was on another account, nor anyone\'s device che
   assert.ok((await get({ 'X-Admin-Key': 'k' })).selfChecks);
 });
 
+test('signed in with /family open, a member gets their own device checks and nobody else\'s', async () => {
+  const app = createApp({ db: createSqliteAdapter(':memory:'), adminKey: 'k', publicBaseUrl: 'https://b.example.com', fetchFn: async () => new Response('{}') });
+  const call = (path, method = 'GET', headers = {}, body) => app(new Request('https://b.example.com' + path, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined }));
+  const who = {};
+  for (const name of ['Ann', 'Ben']) {
+    who[name] = await (await call('/api/admin/members', 'POST', { 'X-Admin-Key': 'k' }, { name })).json();
+    const t = Date.now();
+    await call('/api/sync', 'POST', { Authorization: 'Bearer ' + who[name].token }, { deviceId: 'dev_' + name.toLowerCase() + '_000001', client: { kind: 'cli', version: '1.0.17' }, syncedAt: t, usageThroughAt: t, lookbackDays: 7, odometer: { dbFiles: 0, allTimeSteps: 0, allTimeTokens: 0 }, buckets: [] });
+  }
+  const ticket = await (await call('/api/auth/ticket', 'POST', { Authorization: 'Bearer ' + who.Ann.token }, { ttlSec: 60 })).json();
+  const u = new URL(ticket.enterUrl);
+  const cookie = (await call(u.pathname + u.search)).headers.get('set-cookie').split(';')[0];
+  const mine = await (await call('/api/board', 'GET', { Cookie: cookie })).json();
+  assert.equal(mine.viewer.memberId, who.Ann.member.id);
+  assert.deepEqual(Object.keys(mine.selfChecks), [who.Ann.member.id]);
+  assert.equal(mine.selfChecks[who.Ann.member.id].length, 1);
+});
+
 test('the page keeps every control the scripts wire up, and its script parses', () => {
   const html = renderDashboardHtml();
   for (const id of ['home', 'fullBoard', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
