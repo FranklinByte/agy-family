@@ -1010,7 +1010,7 @@ test('personal Cloud Code quota maps Cockpit summary buckets and uploads them on
       refreshPersonalQuota: false,
     });
     assert.equal(payload.subscriptionQuota.source, 'cloud-code');
-    assert.equal(payload.subscriptionQuota.planTier, 'Google AI Ultra');
+    assert.equal('planTier' in payload.subscriptionQuota || 'accountLabel' in payload.subscriptionQuota, false);
     assert.equal(payload.subscriptionQuota.buckets['gemini-5h'].remainingFraction, 0.42);
     assert.equal(payload.subscriptionQuota.buckets['3p-weekly'].remainingFraction, 0.9);
     assert.equal(JSON.stringify(payload).includes(accessToken), false);

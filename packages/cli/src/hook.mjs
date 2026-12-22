@@ -31,7 +31,6 @@ import {
   inspectStatusLineTap,
   normalizeSha256Hex,
   noteAutoSyncCompleted,
-  probeLiveQuotaViaAgyCli,
   readLocalActiveEmailHint,
   readMasterConfig,
   rememberServerSyncInterval,
@@ -90,7 +89,7 @@ When the \`agy-family\` \`PreInvocation\` hook is active in \`~/.gemini/config/h
 Never print or expose secrets (\`AGY_FAMILY_ADMIN_KEY\`, \`host.json\`/\`hosts.json\` \`adminKey\`, \`client.json\` bearer tokens, or Google OAuth/keychain credentials).
 
 ### Common CLI Workflows (Node.js >= 22.13)
-- **Check / sync / audit**: \`agy-family status --period 7d\`, \`agy-family sync --refresh-quota\`, \`agy-family audit\`, \`agy-family ls\`, \`agy-family open\`
+- **Check / sync / audit**: \`agy-family status --period 7d\`, \`agy-family sync\`, \`agy-family audit\`, \`agy-family ls\`, \`agy-family open\`
 - **Manager deploy or upgrade (Cloudflare Workers + D1)**:
   \`agy-family deploy\` (interactive ↑/↓ wizard on first run) · \`agy-family update --server\`
 - **Bind master quota / invite member / link board**:
@@ -1424,13 +1423,8 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
 
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId });
   await maybeRefreshSyncBinding(cfg, home, deviceId, fetchFn);
-  // The quota, after a turn, through the official agy only: a startup probe that sends no prompt, at most every
-  // 15 minutes, with its own back-off (it used to be a Cloud Code call with the local sign-in; see buildSyncPayload).
-  try {
-    await probeLiveQuotaViaAgyCli({ home, expectedEmailHash: cfg.expectedEmailHash || '' });
-  } catch {
-    // The usage sync goes on from the cached quota.
-  }
+  // No quota reading here (1.0.17): the family's server does it. It could also take longer than the 15 seconds a hook
+  // has, and this runs inside one for /family sync and /family join.
   const cache = readJsonSafe(scanCachePath);
   const prevHashes = readJsonSafe(syncedHashesPath);
   const prevLedger = readJsonSafe(accountLedgerPath);

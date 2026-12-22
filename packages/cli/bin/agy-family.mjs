@@ -346,7 +346,6 @@ async function uploadUsage({
   quiet = false,
   lookbackDays = 31,
   home = homedir(),
-  noProbe = false,
   forceQuota = false,
   trustHosted = false,
   assertCurrent,
@@ -365,24 +364,11 @@ async function uploadUsage({
   }
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId || '', persist: !dryRun });
   if (!dryRun && cfg.url && cfg.token) await maybeRefreshSyncBinding(cfg, home, deviceId);
-  // Through the official agy only (see buildSyncPayload): no Cloud Code calls with the local sign-in.
-  if (!dryRun && !noProbe) {
-    if (cfg?.url && cfg?.token) {
-      try {
-        const pRes = await probeLiveQuotaViaAgyCli({
-          home,
-          expectedEmailHash: cfg.expectedEmailHash || '',
-          minAgeMs: Math.max(60_000, resolveSyncIntervalSeconds({ home }) * 1000),
-          force: forceQuota,
-        });
-        if (!quiet && forceQuota) {
-          if (pRes.captured) console.log('✓ Probed live family subscription quota via agy CLI.');
-          else if (!pRes.probed && pRes.reason !== 'cache-fresh') console.log(`ℹ Live quota probe skipped (${pRes.reason}).`);
-        }
-      } catch {
-        // Usage sync still runs from the local cache.
-      }
-    }
+  // A member's device does not read the quota (1.0.17): the family's server does, every 10 minutes
+  // (scripts/server-quota-reader.mjs). Starting agy for it held up every upload by up to 18 seconds. Figures that agy
+  // hands to the status line anyway still go along, for when the server's reader is down.
+  if (forceQuota && !quiet && !dryRun && !readMasterConfig({ home })) {
+    console.log('ℹ The family server reads the quota every 10 minutes; this device no longer does.');
   }
 
   const cache = readJsonSafe(scanCachePath(home));
@@ -856,10 +842,11 @@ async function main() {
       checkpoint: (cfg) => checkpointUsage({ home: homedir(), cfg }),
       sync: async (cfg, assertCurrent) => {
         assertCurrent();
-        if (readMasterConfig() && readHostConfig()?.adminKey) {
-          await runMasterQuotaSync({ quiet: true }).catch(() => {});
-        }
         let syncResult;
+        // Usage first; the manager's own quota reading (which starts agy) must not hold it up.
+        const pushMasterQuota = async () => {
+          if (readMasterConfig() && readHostConfig()?.adminKey) await runMasterQuotaSync({ quiet: true }).catch(() => {});
+        };
         try {
           syncResult = await runSyncOnce({ cfg, quiet: true, assertCurrent });
         } catch (err) {
@@ -868,8 +855,10 @@ async function main() {
             recordClientError('sync', err);
             await reportNow({ cfg, deviceId: getOrCreateSharedDeviceId({ fallbackId: cfg.deviceId }), diag: diagForReport({ hookEnabled: true }) });
           }
+          await pushMasterQuota();
           throw err;
         }
+        await pushMasterQuota();
         await afterBoardContact();
         return syncResult;
       },
@@ -972,7 +961,6 @@ async function main() {
             fullSync: isFirst && fullSync,
             quiet,
             lookbackDays,
-            noProbe,
             forceQuota: forceProbeNow,
             trustHosted,
           });

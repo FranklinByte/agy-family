@@ -295,7 +295,7 @@ export async function buildSyncPayload({
       ? cleanExpected
       : effectiveStatus === 'mismatch'
         ? mismatchSentinelHash
-        : primaryActiveHash || null;
+        : cleanExpected ? primaryActiveHash || null : null; // Not bound to an account: no hash of whoever is signed in.
 
   // The quota cache keeps one slot per account. While this device is on another account, the family slot is only
   // current if it was just read (the saved family sign-in can still read it); otherwise it holds what was read before
@@ -305,10 +305,19 @@ export async function buildSyncPayload({
     expectedEmailHash: cleanExpected,
     now,
   });
+  // What goes along is the figures and which bound account they are for: no masked address, no plan name, and nothing at
+  // all from a device that is not bound to an account (there is no telling whose figures those are).
   const subscriptionQuota =
-    localQuota && cleanExpected && attr.accountStatus === 'mismatch' && !(now - (Number(localQuota.observedAt) || 0) <= QUOTA_FRESH_ON_OTHER_ACCOUNT_MS)
+    !localQuota || !cleanExpected ||
+    (attr.accountStatus === 'mismatch' && !(now - (Number(localQuota.observedAt) || 0) <= QUOTA_FRESH_ON_OTHER_ACCOUNT_MS))
       ? null
-      : localQuota;
+      : {
+          emailHash: localQuota.emailHash,
+          source: localQuota.source,
+          isMasterExplicit: localQuota.isMasterExplicit,
+          observedAt: localQuota.observedAt,
+          buckets: localQuota.buckets,
+        };
 
   // Device self-check for the board's admin view (family branch). Never allowed to break a sync.
   let clientDiag = null;
@@ -319,7 +328,7 @@ export async function buildSyncPayload({
         primarySource,
         surfaces: detected.surfaces || [],
         desktopHub: detected.desktopHub || '',
-        quotaWithheld: Boolean(localQuota && !subscriptionQuota),
+        quotaWithheld: Boolean(localQuota && cleanExpected && !subscriptionQuota),
         duplicateSteps: Number(scan.duplicateSteps) || 0,
         skippedDbs: Number(scan.skippedDbs) || 0,
       }) || null;

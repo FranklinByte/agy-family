@@ -22,7 +22,7 @@ import {
   readEmailFromOAuthTokenFile,
 } from '../../core/src/account.mjs';
 import { readLocalAntigravityCredential } from '../../core/src/cloud-quota.mjs';
-import { inspectStatusLineTap, quotaProbeStatePath, readLocalQuotaCache, resolveAgyCliBinary, shouldAutoProbeQuota } from '../../core/src/quota.mjs';
+import { inspectStatusLineTap, quotaProbeStatePath, readLocalQuotaCache, readMasterConfig, resolveAgyCliBinary, shouldAutoProbeQuota } from '../../core/src/quota.mjs';
 import { readAntigravitySystemCredentialSecret } from '../../core/src/system-credential.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 
@@ -248,9 +248,12 @@ export async function collectAccountEvidence({
     }));
   });
 
-  // Would the client start its own quota check, and if not, why (e.g. `no-cli-login`).
+  // Would the client start its own quota check, and if not, why. Members' devices never do (1.0.17, `server-reads`);
+  // only a manager's own reading (master.json) still goes through agy.
   await step('quotaProbe', () => {
-    const decision = shouldAutoProbeQuota({ home, expectedEmailHash: expected, now, platform, env });
+    const decision = readMasterConfig({ home })
+      ? shouldAutoProbeQuota({ home, expectedEmailHash: expected, now, platform, env })
+      : { shouldProbe: false, reason: 'server-reads' };
     const state = readJsonSafe(quotaProbeStatePath(home)) || {};
     return {
       wouldRun: Boolean(decision.shouldProbe),

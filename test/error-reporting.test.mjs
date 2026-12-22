@@ -344,8 +344,8 @@ test('account evidence: enough for the owner to see why an account is (not) reco
   const log = ev.cliLogs.find((f) => f.k === 'cli-log');
   assert.deepEqual([log.signIns, log.accounts, log.lastMatches, log.anyMatches], [2, 2, true, true]);
   assert.deepEqual([ev.detected.primary, ev.detected.matches, ev.detected.cli], ['hook-cache', true, true]);
-  // Upstream's gate: a keyring sign-in on macOS counts as "no CLI login" for the client's own quota check.
-  assert.equal(ev.quotaProbe.reason, 'no-cli-login');
+  // Members' devices do not read the quota themselves (1.0.17).
+  assert.deepEqual([ev.quotaProbe.wouldRun, ev.quotaProbe.reason], [false, 'server-reads']);
   assert.deepEqual(ev.lastSync, { status: 'verified', source: 'hook-cache', ageMin: 5, paused: false });
   assert.equal(ev.events.length, 2);
   // Steps that would touch the real machine's credential store or run `agy` are skipped here.
@@ -362,5 +362,5 @@ test('account evidence: enough for the owner to see why an account is (not) reco
   assert.deepEqual(stored.account.remembered.cli, ev.remembered.cli);
   assert.equal(stored.account.events[0].src, 'cli-token(no)');
   assert.equal(stored.account.detected.primary, 'hook-cache');
-  assert.equal(stored.account.quotaProbe.reason, 'no-cli-login');
+  assert.equal(stored.account.quotaProbe.reason, 'server-reads');
 });
