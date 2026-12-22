@@ -743,7 +743,7 @@ test('per-pool model-aware auto-lock: Claude over-quota blocks Claude/auto, allo
   const bypassAfterGemini = await db.all("SELECT * FROM integrity_events WHERE member_id = ? AND kind = 'lock.bypassed'", [bob.member.id]);
   assert.equal(bypassAfterGemini.length, 0, 'Legitimate Gemini usage while only Claude is locked must not fire lock.bypassed');
 
-  clock += 4 * 60_000;
+  clock += 8 * 60_000; // ten minutes after its client was told (lock-told.mjs)
   await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${bob.token}` },

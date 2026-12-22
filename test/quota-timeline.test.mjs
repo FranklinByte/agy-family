@@ -110,14 +110,16 @@ test('readings of another reset window and stale higher readings are ignored; a 
   assert.ok(Math.abs(t.byMember.get('B').pct - 2 * 11 / 12) <= 0.05);
 });
 
-test('readings far below the current figure are not trusted: no split by time', () => {
+test('a low far below the current figure is scaled to it; the way of splitting never changes mid-week', () => {
   const t = run({
-    readings: [reading(START + H, 40)],
-    buckets: [bucket('A', START, 1)],
+    readings: [reading(START + H, 40), reading(START + 3 * H, 30)],
+    buckets: [bucket('A', START, 1), bucket('B', START + 2 * H, 1)],
     remainingPct: 80,
     observedAt: START + 5 * H,
   });
-  assert.equal(t, null);
+  // 60 + 10 points of lows for a pool that really lost 20.
+  assert.equal(t.byMember.get('A').pct, 17.1);
+  assert.equal(t.byMember.get('B').pct, 2.9);
 });
 
 test('hours a departed member used count for the seat holder and are reported as inherited', () => {

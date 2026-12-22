@@ -7,7 +7,10 @@ import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { sharedClientBuilds } from '../client-download.mjs';
 import { DIAG_REQUEST_MAX_AGE_MS, loadDeviceDiagnostics, sanitizeDeviceDiag, sanitizeDiagReport } from '../device-diag.mjs';
 import { loadDeviceIpHistory } from '../device-ips.mjs';
-import { ackQuotaEvidence, archiveQuotaReading, loadQuotaReadingLog, recordQuotaReadings, refreshQuotaEvidence } from '../stats/quota-audit.mjs';
+import { sanitizeQuotaWeights } from '../stats/quota-weights.mjs';
+import { recordUsageMarks } from '../stats/quota-marks.mjs';
+import { SERVER_READER_DEVICE } from '../stats/quota-timeline.mjs';
+import { REMOVED_USAGE_KEEP_MS, ackQuotaEvidence, archiveQuotaReading, loadQuotaReadingLog, recordQuotaReadings, refreshQuotaEvidence } from '../stats/quota-audit.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
@@ -751,7 +754,9 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
 
     if (request.method === 'DELETE') {
       await runBatchedWrites(db, [
-        { sql: 'DELETE FROM usage_buckets WHERE member_id = ?', params: [id] },
+        // The last two weeks of their usage stay as nobody's: without them, what they used of the running week would be
+        // billed to the others and even look like quota nobody claimed. Pruned later (quota-audit.mjs).
+        { sql: 'DELETE FROM usage_buckets WHERE member_id = ? AND bucket_hour_ms < ?', params: [id, now - REMOVED_USAGE_KEEP_MS] },
         { sql: 'DELETE FROM usage_buckets_prejoin WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_counting WHERE member_id = ?', params: [id] },
         { sql: 'DELETE FROM device_odometers WHERE member_id = ?', params: [id] },
@@ -841,6 +846,11 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       }
       body.splitByTimeFromMs = raw === null ? null : Math.floor(Number(raw));
     }
+    if (body && body.quotaWeights !== undefined) {
+      const checked = sanitizeQuotaWeights(body.quotaWeights);
+      if (!checked.ok) return adminJsonRes({ error: checked.error }, 400);
+      body.quotaWeights = checked.value;
+    }
     if (body && body.overQuotaAction !== undefined) {
       const rawAct = String(body.overQuotaAction || '').trim().toLowerCase();
       if (!['notify', 'auto-lock', 'manual-lock'].includes(rawAct)) {
@@ -904,12 +914,12 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const masterSubscriptionQuota = await loadMasterSubscriptionQuota(db, now);
     await recordPoolChanges(db, prevMasterQuota, masterSubscriptionQuota);
     await recordQuotaReadings(db, masterSubscriptionQuota, { memberId: mgr?.id || null, now });
-    if (mgr?.id) {
-      try {
-        await archiveQuotaReading(db, normWithLabel, { memberId: mgr.id, deviceId: 'owner-console', now });
-      } catch {
-        // The archive must never fail the update.
-      }
+    try {
+      // A board without an owner among its members (board two) archives too: these readings decide the split.
+      await archiveQuotaReading(db, normWithLabel, { memberId: mgr?.id || 'server-reader', deviceId: SERVER_READER_DEVICE, now });
+      await recordUsageMarks(db, normWithLabel, { settings, now });
+    } catch {
+      // Neither may fail the update.
     }
     await maybeAlertLowMasterQuota({ db, masterQuota: masterSubscriptionQuota, settings, now, fetchFn });
     if (masterSubscriptionQuota?.configured) {

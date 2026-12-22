@@ -100,7 +100,8 @@ export async function buildAdminAuditDiagnostics(
   const flags7dByMember = new Map();
   const flagCutoff = now - 7 * DAY_MS;
   for (const ev of integrityEvents || []) {
-    if (!ev || !ev.member_id || Number(ev.detected_at || 0) < flagCutoff) continue;
+    // "info" is a note (a recount after an upgrade), not a mark against anyone.
+    if (!ev || !ev.member_id || ev.severity === 'info' || Number(ev.detected_at || 0) < flagCutoff) continue;
     flags7dByMember.set(ev.member_id, (flags7dByMember.get(ev.member_id) || 0) + 1);
   }
 

@@ -82,6 +82,8 @@ export const ALLOWED_SETTINGS_KEYS = new Set([
   // Family branch: weekly cycles that began at or after this moment (ms) are split by time; 0 = every cycle,
   // null = the code's default (quota-timeline.mjs SPLIT_BY_TIME_FROM_MS).
   'splitByTimeFromMs',
+  // Family branch: how much weekly quota a model takes against its list price (stats/quota-weights.mjs), null = built in.
+  'quotaWeights',
 ]);
 
 export const SESSION_COOKIE_NAME = 'agf_session';

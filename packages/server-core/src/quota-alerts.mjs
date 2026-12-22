@@ -219,7 +219,14 @@ export async function maybeAlertLowMasterQuota({ db, masterQuota, settings, now,
 
 // Only emit a family reconciliation alert when a quota drop has zero matching
 // reported usage; ordinary coverage lag is handled gently while keeping estimates visible.
+/**
+ * Upstream's own alarms about quota nobody reported and about members who seem to report too little. This family does not
+ * use them (setting `upstreamUsageAlarms`, off): they judge by dollars per percent, which differs several-fold between
+ * models (an honest Carbon user looks like someone hiding two thirds of their usage). What counts here is the strict
+ * evidence in stats/quota-audit.mjs.
+ */
 export async function reportQuotaChange({ db, board, prevMasterQuota, settings, now, fetchFn }) {
+  if (settings?.upstreamUsageAlarms !== true) return;
   const unattributed = (board.summary.quotaWindows || []).filter(
     (w) => w.status === 'pending' && (w.reason === 'no-matching-usage' || (w.pool.endsWith('weekly') && !w.tokens && !w.steps)),
   );

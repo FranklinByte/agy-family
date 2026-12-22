@@ -3,7 +3,8 @@
 
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { assessQuotaWindows } from '../usage-coverage.mjs';
-import { attributePoolByTime } from './quota-timeline.mjs';
+import { attributePoolByTime, cycleStartOf, SETTLED_FROM_MS, usageNotInFigure } from './quota-timeline.mjs';
+import { quotaWeightOf } from './quota-weights.mjs';
 import { computeBucketCostParts, DAY_MS, HOUR_MS, roundPct, roundUsd } from './pricing-format.mjs';
 
 const QUOTA_EPOCH_SENTINEL_MS = 86_400_000;
@@ -355,7 +356,10 @@ function reconcileQuotaBucket(candidates, { now, maxAgeMs, poolKey = '' }) {
   return { pct: winner.effPct, resetAt: winner.rawReset, winner, outliers };
 }
 
-export function reconcileFamilySubscriptionQuota(allRows = [], membersRaw = [], now = Date.now()) {
+// Three missed readings: from then on members' devices count again.
+export const SERVER_READING_FRESH_MS = 35 * 60_000;
+
+export function reconcileFamilySubscriptionQuota(allRows = [], membersRaw = [], now = Date.now(), { settledFromMs = SETTLED_FROM_MS } = {}) {
   const rows = Array.isArray(allRows) ? allRows : [];
   const activeMembers = (membersRaw || []).filter((m) => m && (m.active === undefined || Boolean(m.active)));
   const memberById = new Map(activeMembers.map((m) => [m.id, m]));
@@ -451,8 +455,19 @@ export function reconcileFamilySubscriptionQuota(allRows = [], membersRaw = [], 
     };
   }
 
+  // While the server reads the family's quota itself (scripts/server-quota-reader.mjs, every 10 minutes), nothing a
+  // member's device says is needed: those figures are often stale, and the lowest one used to stand for the rest of the
+  // week. They stay the fallback for when the reader has stopped. Weekly pools switch with their next cycle, so that
+  // shares do not shift mid-week; the 5-hour windows, which no share depends on, at once.
+  const serverFresh = Boolean(masterRow && masterRow.source === 'server-agy' && now - (Number(masterRow.observed_at) || 0) <= SERVER_READING_FRESH_MS);
+  const serverAlone = (pctField, resetField) => {
+    if (!serverFresh || masterRow[pctField] === null || masterRow[pctField] === undefined) return false;
+    if (!pctField.includes('weekly')) return true;
+    const resetAt = Number(masterRow[resetField]) || 0;
+    return (resetAt ? resetAt - 7 * DAY_MS : now) >= settledFromMs;
+  };
   const buildCands = (pctField, resetField) =>
-    allSources.map((s) => ({
+    (serverAlone(pctField, resetField) ? allSources.filter((s) => s.row === masterRow) : allSources).map((s) => ({
       pct: s.row[pctField],
       resetAt: s.row[resetField],
       observedAt: s.observedAt,
@@ -672,14 +687,24 @@ export function poolPctPerUsd(poolKey, consumedPct, usd) {
 
 export function computeSubscriptionQuotaAllocation({
   masterSubscriptionQuota, buckets = [], membersRaw = [], devices = [], changes = [], quotasMap = new Map(), settings = {}, now = Date.now(),
-  readings = null, timelineFromMs = 0,
+  readings = null, timelineFromMs = 0, serverReadings = null, usageMarks = null, settledFromMs = Infinity,
 } = {}) {
   const members = membersRaw.filter((m) => m && (m.active === undefined || m.active));
-  const costOf = (b) => {
+  const listCostOf = (b) => {
     const parts = computeBucketCostParts(b, settings);
     return parts.inputUsd + parts.outputUsd + parts.cacheReadUsd;
   };
   const classify = (model) => classifyQuotaPoolForModel(normalizeModelName(model));
+  // Some models take more quota than their list price says (quota-weights.mjs). Only shares are weighted, never the
+  // reference dollars shown. Starts with the pool's next cycle, like the settled readings.
+  const poolCycle = (family) => {
+    const resetAt = Number(masterSubscriptionQuota?.[family]?.weeklyResetAt) || 0;
+    return resetAt ? resetAt - 7 * DAY_MS : 0;
+  };
+  const weightedPools = new Set(['gemini', 'thirdParty'].filter((family) => poolCycle(family) >= settledFromMs));
+  const costOf = weightedPools.size
+    ? (b) => listCostOf(b) * (weightedPools.has(classify(b.model)) ? quotaWeightOf(normalizeModelName(b.model), settings) : 1)
+    : listCostOf;
   const windows = assessQuotaWindows({ quota: masterSubscriptionQuota, changes, devices, members, buckets, now, quotasMap, classify, costOf });
   // With the pool's readings at hand, each weekly pool is split by time (quota-timeline.mjs): every drop goes to whoever
   // was using the pool when it happened, and a drop with nobody using it goes to nobody. Without them (older databases,
@@ -691,9 +716,39 @@ export function computeSubscriptionQuotaAllocation({
     for (const [family, key] of [['gemini', 'gemini-weekly'], ['thirdParty', '3p-weekly']]) {
       const info = windows[key]?.info;
       if (!info) continue;
-      const cycleStart = info.resetAt ? info.resetAt - 168 * HOUR_MS : info.cycleStartMs;
+      const cycleStart = cycleStartOf(info);
       if (!(cycleStart >= timelineFromMs)) continue;
-      timelines[key] = attributePoolByTime({ info, readings, buckets, family, classify, costOf, memberIds });
+      // From `settledFromMs` on: the server's own readings, when it has any for this cycle.
+      const own = cycleStart >= settledFromMs && Array.isArray(serverReadings)
+        ? serverReadings.filter((r) => r.pool === key && Number(r.observed_at) > cycleStart) : [];
+      const settled = own.length > 0;
+      const dayOffsetMs = (Number(settings.timezoneOffsetMin) || 0) * 60_000;
+      timelines[key] = attributePoolByTime({ info, readings: settled ? own : readings, settled, buckets, family, classify, costOf, memberIds, dayOffsetMs });
+      if (settled && timelines[key] && Array.isArray(usageMarks)) {
+        const usedSince = (from) => {
+          const out = new Map();
+          for (const b of buckets) {
+            if (!memberIds.has(b.member_id) || b.bucket_hour_ms + HOUR_MS <= from || b.bucket_hour_ms > now || classify(b.model) !== family) continue;
+            out.set(b.member_id, (out.get(b.member_id) || 0) + (Number(costOf(b)) || 0));
+          }
+          return out;
+        };
+        timelines[key].unread = usageNotInFigure({
+          marks: usageMarks.filter((m) => m.pool === key && Math.abs(Number(m.cycleStart) - cycleStart) <= HOUR_MS),
+          usage: usedSince(cycleStart), usedSince, remaining: Number(own[own.length - 1].remaining_pct), now, rateOf: (pct, usd) => poolPctPerUsd(family, pct, usd),
+        });
+      }
+    }
+  }
+  // Reference dollars per member and pool this cycle, at list price: what the board shows next to a share.
+  const listUsd = new Map();
+  if (weightedPools.size) {
+    for (const b of buckets) {
+      const family = classify(b.model);
+      const w = family && windows[family === 'gemini' ? 'gemini-weekly' : '3p-weekly'];
+      if (!w || b.bucket_hour_ms < w.info.cycleStartMs || b.bucket_hour_ms > now) continue;
+      const k = b.member_id + '|' + family;
+      listUsd.set(k, (listUsd.get(k) || 0) + (Number(listCostOf(b)) || 0));
     }
   }
   const quotaWindows = Object.values(windows).map((w) => w.info);
@@ -702,6 +757,7 @@ export function computeSubscriptionQuotaAllocation({
   const weeklyWaitingForDevices = weekly.some((w) => w.reason === 'coverage');
   const primary = [...weekly].sort((a, b) => a.remainingPct - b.remainingPct || a.resetAt - b.resetAt)[0];
   const poolSummary = (info) => info ? { ...info, available: true, consumedPct: roundPct(100 - info.remainingPct),
+    ...(timelines[info.pool]?.departedPct ? { departedPct: timelines[info.pool].departedPct } : {}),
     resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null } : { available: false };
   const byMemberId = new Map();
   for (const m of members) {
@@ -735,9 +791,14 @@ export function computeSubscriptionQuotaAllocation({
       const timeline = timelines[key] || null;
       const memberTimeline = timeline ? timeline.byMember.get(m.id) || null : null;
       const unreportedPct = timeline ? timeline.unattributedPct : unattributedEmpty ? consumed : 0;
-      // The rate of the pool per reference dollar leaves out what nobody reported.
-      const ratePctPerUsd = poolPctPerUsd(poolKey, Math.max(0, consumed - unreportedPct), denom.usd || 0);
-      const pendingPct = memberAfter.usd > 0 ? memberAfter.usd * ratePctPerUsd : 0;
+      const departedPct = timeline ? timeline.departedPct : 0;
+      // Usage the figure does not show yet: from the marks taken with every server reading, else by the clock hour.
+      const unread = timeline?.unread || null;
+      const memberUnread = unread ? unread.byMember.get(m.id) || null : null;
+      // The rate of the pool per reference dollar leaves out what nobody reported and what members who left used.
+      const ratePctPerUsd = unread ? unread.rate : poolPctPerUsd(poolKey, Math.max(0, consumed - unreportedPct - departedPct), denom.usd || 0);
+      const afterUsd = unread ? memberUnread?.usd || 0 : memberAfter.usd;
+      const pendingPct = unread ? memberUnread?.pct || 0 : afterUsd > 0 ? afterUsd * ratePctPerUsd : 0;
       const memberPoolPct = timeline
         ? roundPct((memberTimeline?.pct || 0) + pendingPct)
         : unattributedEmpty ? roundPct(pendingPct) : roundPct(consumed * weight + pendingPct);
@@ -781,11 +842,13 @@ export function computeSubscriptionQuotaAllocation({
         headroomPct: roundPct(headroomPct),
         headroomUsd: roundUsd(headroomPct / ratePctPerUsd),
       };
-      return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, pendingUsd: roundUsd(memberAfter.usd), pendingPct: roundPct(pendingPct), budget, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
+      return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, pendingUsd: roundUsd(afterUsd), pendingPct: roundPct(pendingPct), budget, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
         memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis, inherited,
         unreportedPct,
-        memberUsd: roundUsd(cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
+        ...(departedPct ? { departedPct } : {}),
+        ...(timeline ? { daily: memberTimeline?.daily || {} } : {}),
+        memberUsd: roundUsd(weightedPools.has(poolKey) ? listUsd.get(m.id + '|' + poolKey) || 0 : cycleUsd), memberTokens: memberUsage.tokens, memberSteps: cycleSteps,
         // Pool % per reference USD this cycle: lets the member panel turn a day's usage into a share of the pool.
         ratePctPerUsd: Math.round(ratePctPerUsd * 10_000) / 10_000,
         // The figures behind memberPoolPct, so a member can check the sum on the board. By time: what the pool lost
@@ -805,7 +868,7 @@ export function computeSubscriptionQuotaAllocation({
           memberAmount: basis === 'usd' ? roundUsd(memberUsage.usd || 0) : (memberUsage[basis] || 0),
           familyAmount: basis === 'usd' ? roundUsd(denom.usd || 0) : (denom[basis] || 0),
           sharePct: roundPct(weight * 100),
-          afterUsd: roundUsd(memberAfter.usd || 0),
+          afterUsd: roundUsd(afterUsd || 0),
           afterPct: roundPct(pendingPct),
         },
         pendingMembers };

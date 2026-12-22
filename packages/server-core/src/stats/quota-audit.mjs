@@ -19,6 +19,7 @@
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { classifyQuotaPoolForModel } from './quota-reconcile.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
+import { SERVER_READER_DEVICE } from './quota-timeline.mjs';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -28,6 +29,8 @@ const RESET_TOLERANCE = 10 * MIN;
 // Kept long enough to settle a dispute about any past week.
 export const QUOTA_READING_RETENTION_MS = 400 * DAY;
 export const ACCOUNT_LOG_RETENTION_MS = 60 * DAY;
+// Usage of a member who was removed from the board: kept this long, so the running week still adds up.
+export const REMOVED_USAGE_KEEP_MS = 15 * DAY;
 // An unchanged reading is still stored after this long, so a later drop can be placed in a short stretch of time.
 const UNCHANGED_READING_EVERY_MS = 10 * MIN;
 // Readings rounded to 0.1% (older clients) cannot support a call below 0.3%; full-precision readings (Google gives
@@ -112,6 +115,7 @@ export async function archiveQuotaReading(db, quota, { memberId, deviceId = '', 
   if (now - lastLogPruneAt > DAY) {
     lastLogPruneAt = now;
     await db.run('DELETE FROM quota_reading_log WHERE observed_at < ?', [now - QUOTA_READING_RETENTION_MS]);
+    await db.run('DELETE FROM usage_buckets WHERE bucket_hour_ms < ? AND member_id NOT IN (SELECT id FROM members)', [now - REMOVED_USAGE_KEEP_MS]);
   }
 }
 
@@ -155,7 +159,8 @@ export async function recordQuotaReadings(db, quota, { memberId = null, now = Da
   for (const pool of AUDIT_POOLS) {
     const fam = quota[pool.key];
     const pct = Number(fam?.weeklyPct);
-    if (!fam || !Number.isFinite(pct)) continue;
+    // A reading may lack a pool: that is no reading of it, not 0%.
+    if (!fam || fam.weeklyPct === null || fam.weeklyPct === undefined || !Number.isFinite(pct)) continue;
     const resetAt = Number(fam.weeklyResetAt) || null;
     const at = Number(quota.windowObservedAt?.[pool.reading] || quota.observedAt) || 0;
     if (!at || at > now + 5 * MIN) continue;
@@ -406,8 +411,21 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
       }
     }
 
+    // The window slides: a stretch that began before it is seen only in part, under another start, and was already
+    // written down when it was whole. Judging the rest again would turn one incident into many records.
+    const cutOff = Boolean(readings.length && await db.get('SELECT 1 AS x FROM quota_readings WHERE pool = ? AND observed_at < ? LIMIT 1', [pool.reading, since]).catch(() => null));
+    // Google's figure dips while requests run and comes back (quota-timeline.mjs). What the server's own readings show
+    // as back within three hours was never used by anyone.
+    const serverLog = ((await db.all(
+      'SELECT observed_at, remaining_pct, reset_at FROM quota_reading_log WHERE pool = ? AND device_id = ? AND observed_at >= ? ORDER BY observed_at ASC',
+      [pool.reading, SERVER_READER_DEVICE, since],
+    ).catch(() => [])) || []);
     const flagged = [];
     for (const g of groups) {
+      if (cutOff && g.firstIndex === 0) continue;
+      const back = serverLog.reduce((m, r) => (Number(r.observed_at) >= g.end && Number(r.observed_at) <= g.end + 3 * HOUR && sameReset(Number(r.reset_at) || null, g.resetAt)
+        ? Math.max(m, Number(r.remaining_pct)) : m), g.endPct);
+      if (back > g.endPct) g.endPct = Math.min(g.startPct, back);
       const fine = isFinePct(g.startPct) || isFinePct(g.endPct);
       const drop = fine ? round4(g.startPct - g.endPct) : round1(g.startPct - g.endPct);
       if (drop < (fine ? MIN_UNCLAIMED_PCT_FINE : MIN_UNCLAIMED_PCT)) continue;

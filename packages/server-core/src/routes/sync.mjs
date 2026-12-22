@@ -73,6 +73,7 @@ import { countingWrites, decideRecount, loadDeviceCounting, recountSummary, REPL
 import { endDeviceOverrides, hourCoveredByOverride, loadAccountOverrides, overrideActiveAt, reportsLiveAccount } from '../account-overrides.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 import { departedSyncState } from '../seat-transfer.mjs';
+import { lockToldAt, noteLockTold } from '../lock-told.mjs';
 
 // What the member may still use of each weekly pool (reference dollars, plus the cost of one step), so the client
 // can stop mid-turn between syncs. Null for the owner, when the board has no subscription figures, and whenever the
@@ -157,6 +158,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       resetAt,
       now,
     });
+    await noteLockTold(db, member.id, lock.locked && lock.source !== 'manual', now);
     return jsonRes(
       {
         ok: true,
@@ -315,11 +317,12 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           : reportedAccountStatus === 'mismatch'
             ? 'mismatch'
             : 'unknown';
-    const effectiveRawBuckets = accountStatus === 'mismatch'
-      ? []
-      : accountOverrides.length
-        ? buckets.filter((b) => !hourCoveredByOverride(accountOverrides, b?.hourMs))
-        : buckets;
+    const effectiveRawBuckets = accountStatus === 'mismatch' ? [] : buckets;
+    // Hours an owner override covers are never counted, but they are acknowledged: otherwise the client keeps resending
+    // them, its sync never counts as complete, and a recount never ends (lastboor, 12-19 → 12-22: with the recount open,
+    // the alarms for shrunken usage stayed off).
+    const keptOutIndexes = new Set(accountOverrides.length
+      ? effectiveRawBuckets.flatMap((b, i) => (hourCoveredByOverride(accountOverrides, b?.hourMs) ? [i] : [])) : []);
     // A recently bound member may still have a stale unbound client configuration,
     // or a client may send hosted buckets without verified bound-account status.
     const unverifiedHostedTotals = Boolean(
@@ -456,7 +459,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     let maxHour = -Infinity;
 
     for (const [index, b] of effectiveRawBuckets.entries()) {
-      if (!b || typeof b !== 'object') continue;
+      if (!b || typeof b !== 'object' || keptOutIndexes.has(index)) continue;
       const hourMs = Math.floor(Number(b.hourMs));
       if (!Number.isFinite(hourMs) || hourMs < minAllowedTs || hourMs > maxAllowedTs) continue;
       const normalizedHour = Math.floor(hourMs / 3_600_000) * 3_600_000;
@@ -532,7 +535,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         params: [member.id, deviceId, pb.normalizedHour, pb.source, pb.model, pb.inputTokens, pb.outputTokens, pb.cacheReadTokens, pb.thinkingTokens, pb.steps, pb.estUsd, now],
       });
     }
-    const acceptedCount = normalizedBuckets.length + prejoinBuckets.length;
+    const acceptedCount = normalizedBuckets.length + prejoinBuckets.length + keptOutIndexes.size;
     const rollbackFindings = [];
     const increasedPools = new Set();
     const bypassIncreasedPools = new Set();
@@ -1062,6 +1065,8 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       (addedUsd >= 0.05 || addedTokens >= 2000)
     ) {
       const LOCK_BYPASS_GRACE_MS = 3 * 60_000;
+      const AUTO_LOCK_TOLD_GRACE_MS = 10 * 60_000;
+      const lockToldAtMs = await lockToldAt(db, member.id);
       const rawLockMode = normalizeMemberLockMode(member.lock_mode);
       const lockUntilMs = Number(member.lock_until) || null;
       const manualLockedNow = rawLockMode === 'locked' && (!lockUntilMs || lockUntilMs > now);
@@ -1082,8 +1087,12 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         !manualUnlockedNow &&
         member.role !== 'manager' &&
         normalizeOverQuotaAction(settings.overQuotaAction) === 'auto-lock' &&
-        prevMemberLastSeenAt > 0 &&
-        now - prevMemberLastSeenAt >= LOCK_BYPASS_GRACE_MS
+        // Its client was told a while ago and has synced since, so what is new now was used after that (lock-told.mjs).
+        // The wait covers one long answer that was already being written.
+        lockToldAtMs > 0 &&
+        now - lockToldAtMs >= AUTO_LOCK_TOLD_GRACE_MS &&
+        prevMemberLastSeenAt >= lockToldAtMs &&
+        maxIncreasedBucketHour + 3_600_000 > lockToldAtMs
       ) {
         const preBoard = await buildBoardPayload(db, { period: 'today', envDefaults, now });
         const preMember = (preBoard.members || []).find((m) => m.id === member.id) || null;
@@ -1411,6 +1420,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         compareSemverStr(version, '0.7.3') < 0,
     );
     const reportedIntegrityBlocked = isLegacyRollbackLoopClient ? 0 : integrityBlockedCount;
+    await noteLockTold(db, member.id, effectiveMemberLock.locked && effectiveMemberLock.source !== 'manual', now);
     return jsonRes({
       ok: true,
       acceptedBuckets: accepted,
@@ -1418,7 +1428,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       ...(body.countingRev !== undefined
         ? { countingRev: recountSettledNow || recountDecision.settle && !recountMode && !recountDecision.declined ? SERVER_COUNTING_REV : Number(recountDecision.row?.rev) || 0 }
         : {}),
-      ...(accepted > 0 && accepted < buckets.length ? { acceptedBucketIndexes: normalizedBuckets.concat(prejoinBuckets).map((b) => b.index) } : {}),
+      ...(accepted > 0 && accepted < buckets.length ? { acceptedBucketIndexes: [...normalizedBuckets.concat(prejoinBuckets).map((b) => b.index), ...keptOutIndexes] } : {}),
       pausedByAccountMismatch: accountStatus === 'mismatch',
       masterQuotaUpdated,
       masterSubscriptionQuota: todayBoard.masterSubscriptionQuota,

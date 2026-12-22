@@ -9,7 +9,8 @@ import { compareSemverStr } from '../quota-alerts.mjs';
 import { MAX_FAMILY_MEMBERS } from '../schema.mjs';
 import { carryBucketsToSeatHolders, loadDepartedMembers, recentPredecessors } from '../seat-transfer.mjs';
 import { deviceCoverageSql } from '../usage-coverage.mjs';
-import { SPLIT_BY_TIME_FROM_MS } from './quota-timeline.mjs';
+import { SERVER_READER_DEVICE, SETTLED_FROM_MS, SPLIT_BY_TIME_FROM_MS } from './quota-timeline.mjs';
+import { loadUsageMarks } from './quota-marks.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 import {
   computeBucketCostParts,
@@ -110,6 +111,18 @@ async function loadWeeklyPoolReadings(db, now) {
     return await db.all(
       "SELECT pool, observed_at, remaining_pct, reset_at FROM quota_readings WHERE observed_at >= ? AND pool IN ('gemini-weekly', '3p-weekly') ORDER BY observed_at ASC",
       [now - 8 * DAY_MS],
+    );
+  } catch {
+    return null;
+  }
+}
+
+// Every reading the server itself took in the last 8 days, ups and downs (quota-timeline.mjs, "settled").
+async function loadServerReadings(db, now) {
+  try {
+    return await db.all(
+      "SELECT pool, observed_at, remaining_pct, reset_at FROM quota_reading_log WHERE observed_at >= ? AND device_id = ? AND pool IN ('gemini-weekly', '3p-weekly') ORDER BY observed_at ASC",
+      [now - 8 * DAY_MS, SERVER_READER_DEVICE],
     );
   } catch {
     return null;
@@ -513,6 +526,9 @@ export async function buildBoardPayload(
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
           readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
           timelineFromMs: splitByTimeFrom(settings),
+          settledFromMs: SETTLED_FROM_MS,
+          serverReadings: masterSubscriptionQuota.configured ? await loadServerReadings(db, now) : null,
+          usageMarks: masterSubscriptionQuota.configured ? await loadUsageMarks(db, now) : null,
           quotasMap,
           settings,
           now,
@@ -1193,6 +1209,9 @@ export async function buildMemberDetailPayload(
           changes: masterSubscriptionQuota.configured ? await db.all('SELECT * FROM quota_pool_changes') : [],
           readings: masterSubscriptionQuota.configured ? await loadWeeklyPoolReadings(db, now) : null,
           timelineFromMs: splitByTimeFrom(settings),
+          settledFromMs: SETTLED_FROM_MS,
+          serverReadings: masterSubscriptionQuota.configured ? await loadServerReadings(db, now) : null,
+          usageMarks: masterSubscriptionQuota.configured ? await loadUsageMarks(db, now) : null,
           quotasMap,
           settings,
           now,

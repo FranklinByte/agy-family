@@ -50,8 +50,13 @@ test('under a one-pool lock, a model the board does not know is a notice; the lo
 
   const events = (kind) => db.all('SELECT kind, severity, summary FROM integrity_events WHERE kind = ?', [kind]);
 
-  // Five minutes on: only a model the board does not know went up.
+  // A turn already running when its client was told is nobody's bypass, even in the locked pool.
   clock += 5 * 60_000;
+  await sync(bob, 'dev_bob', [{ hourMs: curHour, source: 'cli', model: 'Claude Opus 5.5', inputTokens: 5_100_000, steps: 13 }], null, bobHash);
+  assert.equal((await events('lock.bypassed')).length, 0);
+
+  // Later: only a model the board does not know went up.
+  clock += 7 * 60_000;
   await sync(bob, 'dev_bob', [{ hourMs: curHour, source: 'cli', model: 'Model #1999', inputTokens: 300_000, steps: 5 }], null, bobHash);
   const notices = await events('lock.unknown-model');
   assert.equal(notices.length, 1);

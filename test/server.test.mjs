@@ -2151,6 +2151,7 @@ test('quota sync hardening: stale/partial upsert guard, fresh equal-% confirmati
   const app = createApp({
     db,
     adminKey: 'hardening-admin-key',
+    envDefaults: { upstreamUsageAlarms: true }, // upstream's own alarms, off on our boards
     publicBaseUrl: 'https://hardening.example.com',
     fetchFn: mockFetch,
     nowFn: () => now,
@@ -2988,6 +2989,7 @@ test('anti-tamper attribution v0.6.43: pool-specific & gradual cycle gaps, ghost
   const app = createApp({
     db,
     adminKey: 'audit-attr-key',
+    envDefaults: { upstreamUsageAlarms: true }, // upstream's own alarms, off on our boards
     publicBaseUrl: 'https://audit.example.com',
     nowFn: () => now,
   });
@@ -3202,7 +3204,7 @@ test('advanced anti-tamper v0.6.45: multi-drop time-slice correlation, anonymous
     webhooks.push({ url, body: JSON.parse(opts.body) });
     return new Response(JSON.stringify({ code: 0 }), { status: 200 });
   };
-  const app = createApp({ db, adminKey: 'adv_key', nowFn: () => now, fetchFn });
+  const app = createApp({ db, adminKey: 'adv_key', envDefaults: { upstreamUsageAlarms: true }, nowFn: () => now, fetchFn });
   const req = (path, { method = 'GET', headers = {}, body } = {}) =>
     app(
       new Request(`https://adv.example${path}`, {
@@ -3466,6 +3468,7 @@ test('solo-window drop-rate calibration: catches Day-1 0.6x proportional scaling
   const app = createApp({
     db,
     adminKey: 'solo-rate-admin',
+    envDefaults: { upstreamUsageAlarms: true }, // upstream's own alarms, off on our boards
     publicBaseUrl: 'https://solo.example.com',
     nowFn: () => now,
   });
@@ -4071,7 +4074,14 @@ test('over-quota lock policy v0.6.51: 3-tier policy, auto-lock with manager/prov
   bobStatus = await (await req('/api/member/status', { headers: { Authorization: `Bearer ${bob.token}` } })).json();
   assert.equal(bobStatus.lock.locked, true);
 
-  now += 5 * 60_000;
+  // Family branch: it counts only once the client was told, has synced since, and ten minutes have passed (lock-told.mjs).
+  now += 60_000;
+  await req('/api/sync', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bob.token}` },
+    body: { deviceId: 'dev_bob', account: { emailHash: bobHash }, syncedAt: now, usageThroughAt: now, lookbackDays: 31, odometer: { dbFiles: 1, allTimeSteps: 20, allTimeTokens: 5_000_000 }, buckets: [] },
+  });
+  now += 11 * 60_000;
   webhooks.length = 0;
   await req('/api/sync', {
     method: 'POST',
