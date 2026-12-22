@@ -31,7 +31,7 @@ test('stops and check times are kept locally, summarised for the self-check and 
     const cfgDir = join(home, '.config', 'agy-family');
     mkdirSync(cfgDir, { recursive: true });
     writeFileSync(join(cfgDir, 'lock-state.json'), JSON.stringify({ checkedAt: NOW - 120_000, lock: { locked: false }, budget: { thirdParty: { headroomUsd: 0.6087, headroomPct: 2, usdPerStep: 0.14 } } }));
-    writeFileSync(join(cfgDir, 'pool-steps.log'), `${NOW - 120_000}|thirdParty|1\n${NOW - 120_000}|thirdParty|2\n${NOW - 999_999}|thirdParty|3\n`);
+    writeFileSync(join(cfgDir, 'pool-steps.log'), `${NOW - 120_000}|thirdParty|${NOW - 90_000}\n${NOW - 120_000}|thirdParty|${NOW - 60_000}\n${NOW - 999_999}|thirdParty|${NOW - 900_000}\n`);
     const report = collectGuardReport({ home, now: NOW });
     assert.equal(report.stops.length, 3);
     assert.equal(report.figureAgeMin, 2);

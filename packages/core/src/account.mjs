@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { writeTextAtomic } from './atomic-file.mjs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { estimateUsageUsd } from './pricing.mjs';
@@ -101,10 +102,10 @@ export function writeActiveAccountCache(
       emailHash: cleanHash,
       source: entry.source,
       observedAt: now,
-      ...(slot === 'desktop' || slot === 'cli' ? { [slot]: entry } : {}),
+      ...(slot === 'desktop' || slot === 'ide' || slot === 'cli' ? { [slot]: entry } : {}),
     };
     mkdirSync(dirname(cacheFile), { recursive: true });
-    writeFileSync(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    writeTextAtomic(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     try {
       chmodSync(cacheFile, 0o600);
     } catch {
@@ -119,7 +120,7 @@ export function writeActiveAccountCache(
 function readActiveAccountCache(home, now) {
   try {
     const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
-    if (!existsSync(cacheFile)) return { any: '', desktop: '', cli: '', systemCred: null };
+    if (!existsSync(cacheFile)) return { any: '', desktop: '', ide: '', cli: '', systemCred: null };
     const cached = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
     const fresh = (entry) =>
       entry &&
@@ -139,11 +140,12 @@ function readActiveAccountCache(home, now) {
     return {
       any: fresh(cached),
       desktop: fresh(cached.desktop),
+      ide: fresh(cached.ide),
       cli: fresh(cached.cli),
       systemCred,
     };
   } catch {
-    return { any: '', desktop: '', cli: '', systemCred: null };
+    return { any: '', desktop: '', ide: '', cli: '', systemCred: null };
   }
 }
 
@@ -168,7 +170,7 @@ function writeSystemCredentialAccountCache(emailHash, { home = homedir(), scopeF
       },
     };
     mkdirSync(dirname(cacheFile), { recursive: true });
-    writeFileSync(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    writeTextAtomic(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     try {
       chmodSync(cacheFile, 0o600);
     } catch {
@@ -293,8 +295,8 @@ function safeMtimeMs(filePath) {
 // the app's settings does not change it (a member switched and kept being reported on the family account).
 const DESKTOP_HUB_RPC = '/exa.language_server_pb.LanguageServerService/GetUserStatus';
 
-export function desktopHubDir(home = homedir()) {
-  return join(home, '.gemini', 'antigravity', 'daemon');
+export function desktopHubDir(home = homedir(), app = 'antigravity') {
+  return join(home, '.gemini', app, 'daemon');
 }
 
 function isPidAlive(pid) {
@@ -308,9 +310,9 @@ function isPidAlive(pid) {
   }
 }
 
-export async function readEmailFromDesktopHub({ home = homedir(), fetchFn = globalThis.fetch, timeoutMs = 2500, isAlive = isPidAlive, maxHubs = 3 } = {}) {
+export async function readEmailFromDesktopHub({ home = homedir(), app = 'antigravity', fetchFn = globalThis.fetch, timeoutMs = 2500, isAlive = isPidAlive, maxHubs = 3 } = {}) {
   if (typeof fetchFn !== 'function') return { email: '', port: 0, running: false, dir: false, files: 0, live: 0 };
-  const dir = desktopHubDir(home);
+  const dir = desktopHubDir(home, app);
   let names = [];
   try {
     names = readdirSync(dir).filter((n) => /^hub_\d+\.json$/.test(n));
@@ -448,19 +450,25 @@ export function readEmailFromOAuthTokenFile(tokPath) {
     }
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return { email: '', mtimeMs: 0 };
+    const token = parsed.token && typeof parsed.token === 'object' ? parsed.token : parsed;
     const email =
-      normalizeEmail(parsed.id_token_email || parsed.email || parsed.token?.email || '') ||
-      decodeJwtEmailUnsafe(parsed.id_token || parsed.token?.id_token || '');
+      normalizeEmail(parsed.id_token_email || parsed.email || parsed.account?.email || token.email || token.id_token_email || '') ||
+      decodeJwtEmailUnsafe(parsed.id_token || parsed.idToken || token.id_token || token.idToken || '');
     return { email, mtimeMs: email ? safeMtimeMs(tokPath) : 0 };
   } catch {
     return { email: '', mtimeMs: 0 };
   }
 }
 
+// Newer Antigravity versions write the same record under a name ending in `-unified` (upstream #44); whichever was
+// written last is the current one.
+export const OAUTH_TOKEN_FILE_NAMES = ['antigravity-oauth-token', 'antigravity-oauth-token-unified'];
+
 export function readEmailFromCliTokenFile(home) {
   const candidates = [
-    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    ...OAUTH_TOKEN_FILE_NAMES.map((name) => join(home, '.gemini', 'antigravity-cli', name)),
     join(home, '.gemini', 'jetski-standalone-oauth-token'),
+    join(home, '.gemini', 'jetski-standalone-oauth-token-unified'),
   ];
   let best = { email: '', mtimeMs: 0 };
   for (const tokPath of candidates) {
@@ -499,7 +507,7 @@ export function inspectHostedRootAuth(conversationsDir) {
   }
 
   let best = { email: '', mtimeMs: 0 };
-  for (const filename of ['antigravity-oauth-token', 'acp_token.json']) {
+  for (const filename of [...OAUTH_TOKEN_FILE_NAMES, 'acp_token.json']) {
     const res = readEmailFromOAuthTokenFile(join(appDataDir, filename));
     if (res.email && res.mtimeMs >= best.mtimeMs) {
       best = res;
@@ -598,6 +606,7 @@ export async function detectLocalActiveAccountHash({
   freshSystemCredential = false,
   execFileSyncFn = undefined,
   desktopHub = undefined,
+  ideHub = false,
 } = {}) {
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
   const explicitHint = normalizeSha256Hex(hintEmailHash) || hashEmailSha256(hintEmail) || '';
@@ -629,12 +638,14 @@ export async function detectLocalActiveAccountHash({
     }
   }
   if (hubHash) guiSurfaces.push({ hash: hubHash, source: hubSource, mtimeMs: now, live: true });
+  let desktopAppHash = hubHash;
   // Otherwise the app's stored record (`app_storage.json` -> `agy.onboarding.lastLoginUsername`).
   for (const appStoragePath of hubHash ? [] : defaultDesktopAppStoragePaths({ home, platform, env })) {
     const res = readEmailFromDesktopAppStorage(appStoragePath);
     const h = hashEmailSha256(res.email) || '';
     if (h) {
       guiSurfaces.push({ hash: h, source: 'desktop-app-storage', mtimeMs: res.mtimeMs });
+      desktopAppHash = h;
       break;
     }
   }
@@ -644,11 +655,33 @@ export async function detectLocalActiveAccountHash({
     ...(ideStateDbPath ? [ideStateDbPath] : []),
     ...defaultIdeStateDbPaths({ home, platform, env }),
   ];
+  let ideStateHash = '';
+  let ideStatePath = '';
   for (const candidate of ideStateDbCandidates) {
     const h = hashEmailSha256(await readEmailFromIdeStateDb(candidate, sqlJsModule)) || '';
     if (h) {
       guiSurfaces.push({ hash: h, source: 'ide-state', mtimeMs: safeMtimeMs(candidate) });
+      ideStateHash = h;
+      ideStatePath = candidate;
       break;
+    }
+  }
+  // The 1.x fork keeps its conversations where the Desktop App does, so where the app itself left no record, the fork's
+  // is the one that speaks for that folder.
+  const legacyIdePath = ideStateDbCandidates[ideStateDbCandidates.length - 1];
+  if (!desktopAppHash) {
+    desktopAppHash = ideStatePath === legacyIdePath
+      ? ideStateHash
+      : hashEmailSha256(await readEmailFromIdeStateDb(legacyIdePath, sqlJsModule)) || '';
+  }
+  // The standalone IDE's own language server, asked like the Desktop App's when it leaves the same file in its folder.
+  let ideLiveHash = '';
+  if (ideHub) {
+    try {
+      const hub = typeof ideHub === 'function' ? await ideHub({ home }) : await readEmailFromDesktopHub({ home, app: 'antigravity-ide' });
+      ideLiveHash = hashEmailSha256(hub?.email || '') || '';
+    } catch {
+      ideLiveHash = '';
     }
   }
 
@@ -696,8 +729,17 @@ export async function detectLocalActiveAccountHash({
     }
   }
 
-  const resolvedDesktop = ideHash || cached.desktop || explicitHint || cliHash || cached.any || null;
+  const resolvedDesktop = ideHash || cached.desktop || cached.ide || explicitHint || cliHash || cached.any || null;
   const resolvedCli = explicitHint || cliHash || cached.cli || ideHash || cached.any || null;
+
+  // Each app by its own evidence, never by another app's: what the share guard goes by. (With the fallbacks above, a
+  // locked member's CLI was let through because the Desktop App was on a personal account.) Null: this app left no
+  // evidence of its own.
+  const strictBySource = {
+    desktop: desktopAppHash || cached.desktop || null,
+    ide: ideLiveHash || ideStateHash || cached.ide || null,
+    cli: explicitHint || cliHash || cached.cli || null,
+  };
 
   let primaryHash = null;
   let primarySource = 'none';
@@ -708,8 +750,8 @@ export async function detectLocalActiveAccountHash({
     if (ideHash) {
       primaryHash = ideHash;
       primarySource = ideSource;
-    } else if (cached.desktop) {
-      primaryHash = cached.desktop;
+    } else if (cached.desktop || cached.ide) {
+      primaryHash = cached.desktop || cached.ide;
       primarySource = 'ide-cache';
     } else if (cliHash) {
       primaryHash = cliHash;
@@ -762,6 +804,7 @@ export async function detectLocalActiveAccountHash({
       desktop: resolvedDesktop,
       cli: resolvedCli,
     },
+    strictBySource,
     surfaces,
     desktopHub: hubState,
   };
@@ -813,6 +856,9 @@ function pruneMapByHour(obj, minHourMs) {
  * - `mismatch` (`activeEmailHash` present and != `expectedEmailHash`): accumulates any token/step growth
  *   since the last verified snapshot into persistent `excluded` offsets, and omits non-family buckets
  *   so non-family account usage is never uploaded.
+ *   What was used on the family account before the switch and has not been sent yet is still family usage: the ledger
+ *   knows it apart from the personal growth (lastRaw is saved right after every turn), so those buckets are returned
+ *   with exactly that part. Only when it is known what the board already has, and never during a recount.
  * - `verified` (`activeEmailHash === expectedEmailHash`): subtracts accumulated `excluded` offsets per bucket
  *   and updates `lastRaw` watermarks, so switching away and switching back within the same hour preserves
  *   exact family-only attribution.
@@ -825,6 +871,7 @@ export function applyAccountAttributionFilter(
     activeBySource = null,
     syncedHashes = null,
     ledger = null,
+    sendEarlierFamilyUsage = true,
     now = Date.now(),
   } = {},
 ) {
@@ -837,6 +884,7 @@ export function applyAccountAttributionFilter(
       accountStatus: 'unbound',
       pausedByMismatch: false,
       hasMismatchSource: false,
+      earlierFamilyBuckets: 0,
       nextLedger: ledger || null,
     };
   }
@@ -853,6 +901,8 @@ export function applyAccountAttributionFilter(
   const prevSynced = syncedHashes && typeof syncedHashes === 'object' ? syncedHashes : {};
 
   let hasMismatchSource = Boolean(primaryActive && primaryActive !== expected);
+  let earlierFamilyBuckets = 0;
+  const canSendEarlier = Boolean(sendEarlierFamilyUsage && validPrev && syncedHashes && typeof syncedHashes === 'object');
   const adjusted = [];
 
   for (const b of rawBuckets || []) {
@@ -887,7 +937,11 @@ export function applyAccountAttributionFilter(
         };
       }
       nextLastRaw[key] = cur;
-      continue;
+      if (!canSendEarlier) continue;
+      const sent = parseFingerprintSnap(prevSynced[key]);
+      const ex = nextExcluded[key];
+      if (!Object.keys(cur).some((field) => cur[field] - ex[field] > sent[field])) continue;
+      earlierFamilyBuckets += 1;
     }
 
     nextLastRaw[key] = cur;
@@ -934,6 +988,7 @@ export function applyAccountAttributionFilter(
     accountStatus,
     pausedByMismatch,
     hasMismatchSource,
+    earlierFamilyBuckets,
     nextLedger: {
       expectedEmailHash: expected,
       initialized: true,

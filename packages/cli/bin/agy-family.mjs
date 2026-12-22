@@ -43,8 +43,10 @@ import {
 } from '../../core/src/index.mjs';
 import { openUrlInSystemBrowser } from '../src/browser.mjs';
 import { cancelPendingSync, drainPendingSync, wakePendingSync, withClientSyncLock } from '../src/pending-sync.mjs';
+import { refreshOwnHooks, stableNodePath } from '../src/hook-upkeep.mjs';
+import { APP_ACCOUNTS_FILE, checkpointUsage, rememberAppAccounts, syncAndSettleAccount } from '../src/usage-checkpoint.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
-import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
+import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
 import { localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-build.mjs';
 import { diagForReport, makeClientDiagBuilder } from '../src/diagnostics.mjs';
@@ -69,8 +71,10 @@ import {
   readManagedState,
   removeManagedInstall,
 } from '../src/managed-install.mjs';
-import { startNodeServer } from '../../server-node/src/server.mjs';
 import {
+  agyHooksPath,
+  buildHookCommand,
+  detectHookSurface,
   handlePreInvocation,
   handleStop,
   inspectAntigravityIntegration,
@@ -255,7 +259,7 @@ function adoptIntoManagedInstall() {
     if (res.changed && inspectAntigravityIntegration().hookEnabled) {
       installAntigravityIntegration({ executable: process.execPath, cliPath: hookCliPath() });
       if (inspectStatusLineTap().installed) {
-        installStatusLineTap({ executable: process.execPath, cliPath: hookCliPath() });
+        installStatusLineTap({ executable: stableNodePath(process.execPath), cliPath: hookCliPath() });
       }
     }
   } catch {
@@ -334,7 +338,7 @@ async function runMasterQuotaSync({
 
 function runSyncOnce(options) {
   if (options.dryRun) return uploadUsage(options);
-  return withClientSyncLock(options.home || homedir(), () => uploadUsage(options));
+  return withClientSyncLock(options.home || homedir(), () => syncAndSettleAccount(() => uploadUsage(options)));
 }
 
 async function uploadUsage({
@@ -344,7 +348,6 @@ async function uploadUsage({
   quiet = false,
   lookbackDays = 31,
   home = homedir(),
-  noProbe = false,
   forceQuota = false,
   trustHosted = false,
   assertCurrent,
@@ -363,37 +366,25 @@ async function uploadUsage({
   }
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId || '', persist: !dryRun });
   if (!dryRun && cfg.url && cfg.token) await maybeRefreshSyncBinding(cfg, home, deviceId);
-  // Through the official agy only (see buildSyncPayload): no Cloud Code calls with the local sign-in.
-  if (!dryRun && !noProbe) {
-    if (cfg?.url && cfg?.token) {
-      try {
-        const pRes = await probeLiveQuotaViaAgyCli({
-          home,
-          expectedEmailHash: cfg.expectedEmailHash || '',
-          minAgeMs: Math.max(60_000, resolveSyncIntervalSeconds({ home }) * 1000),
-          force: forceQuota,
-        });
-        if (!quiet && forceQuota) {
-          if (pRes.captured) console.log('✓ Probed live family subscription quota via agy CLI.');
-          else if (!pRes.probed && pRes.reason !== 'cache-fresh') console.log(`ℹ Live quota probe skipped (${pRes.reason}).`);
-        }
-      } catch {
-        // Usage sync still runs from the local cache.
-      }
-    }
+  // A member's device does not read the quota (1.0.17): the family's server does, every 10 minutes
+  // (scripts/server-quota-reader.mjs). Starting agy for it held up every upload by up to 18 seconds. Figures that agy
+  // hands to the status line anyway still go along, for when the server's reader is down.
+  if (forceQuota && !quiet && !dryRun && !readMasterConfig({ home })) {
+    console.log('ℹ The family server reads the quota every 10 minutes; this device no longer does.');
   }
 
   const cache = readJsonSafe(scanCachePath(home));
   const prevHashes = dryRun ? null : readJsonSafe(syncedHashesPath(home));
   const prevLedger = readJsonSafe(accountLedgerPath(home));
 
-  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, stats } = await buildSyncPayload({
+  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, detectedAccount, stats } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
     clientVersion: CLI_VERSION_LABEL,
     buildClientDiag: makeClientDiagBuilder({ home, baseVersion: CLI_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
     home,
     fileCache: cache,
+    scanFailures: readJsonSafe(join(configBaseDir(home), SCAN_FAILURES_FILE)),
     syncedHashes: prevHashes,
     expectedEmailHash: cfg.expectedEmailHash || '',
     accountLedger: prevLedger,
@@ -409,6 +400,7 @@ async function uploadUsage({
   }
 
   checkSession();
+  if (!dryRun) saveScanFailures(home, scan.nextFailures);
   if (scan.readFailed) throw new Error('Conversation scan incomplete. Usage will be retried.');
   if (dryRun) {
     console.log(JSON.stringify(payload, null, 2));
@@ -432,6 +424,7 @@ async function uploadUsage({
   if (nextAccountLedger) {
     writePrivateJson(accountLedgerPath(home), nextAccountLedger);
   }
+  rememberAppAccounts(home, detectedAccount, cfg.expectedEmailHash);
   let res;
   try {
     res = await pushClientSync({ cfg, payload, nextSyncedHashes, attributedHashes, scan, home, assertCurrent: checkSession });
@@ -443,8 +436,8 @@ async function uploadUsage({
   }
   checkSession();
   const localSavedAt = Date.now();
-  writePrivateJson(lastResultPath(home), { ...res, localSavedAt });
-  writeLockStateFromSyncResult(res, { cfg, home, now: localSavedAt });
+  const savedResult = saveLastResult(home, { ...res, localSavedAt });
+  writeLockStateFromSyncResult(savedResult, { cfg, home, now: localSavedAt });
   saveFamilyFeed(configBaseDir(home), res?.family, localSavedAt);
   rememberServerSyncInterval({ home, intervalSeconds: res?.syncIntervalSeconds });
   if (res.usageSyncComplete) noteAutoSyncCompleted({ home });
@@ -529,7 +522,7 @@ async function uploadUsage({
     }
     if (verNotice) console.warn(verNotice);
   }
-  return res;
+  return stats.earlierFamilyUsage ? { ...res, earlierFamilyUsage: true } : res;
 }
 
 // A PreInvocation check slower than this is recorded as an error (it delays the member's model call).
@@ -673,7 +666,7 @@ async function runHookCommand(eventArg) {
       const hookEmail = extractEmailFromHookPayload(payload);
       if (hookEmail) {
         const h = hashEmailSha256(hookEmail);
-        if (h) writeActiveAccountCache(h, { home: homedir(), slot: 'cli', source: 'hook' });
+        if (h) writeActiveAccountCache(h, { home: homedir(), slot: detectHookSurface(payload), source: 'hook' });
       }
       const response = handleStop({
         home: homedir(),
@@ -702,7 +695,7 @@ async function performJoin({ rawInvite, noHook = false }) {
     });
     console.log(`✓ Installed /family zero-token command & auto-sync hook (${info.hooksFile})`);
     const tap = installStatusLineTap({
-      executable: process.execPath,
+      executable: stableNodePath(process.execPath),
       cliPath: hookCliPath(),
     });
     console.log(
@@ -739,7 +732,7 @@ async function bindMasterAccountLocally({
   };
   const cfgFile = writeMasterConfig(saved);
   const tap = installStatusLineTap({
-    executable: process.execPath,
+    executable: stableNodePath(process.execPath),
     cliPath: hookCliPath(),
   });
 
@@ -844,16 +837,22 @@ async function main() {
       handOff();
       return;
     }
+    // This build is the installed one: see that our hook entry is what it would write (T3 Code's copies follow in the sync).
+    if (isManagedPath(THIS_CLI_PATH)) {
+      refreshOwnHooks({ hooksFile: agyHooksPath(), launcher: managedLauncherPath(), buildCommand: buildHookCommand });
+    }
     const drained = await drainPendingSync({
       worker: args[1],
       shouldExit: () => upgraded,
       getConfig: () => inspectAntigravityIntegration().hookEnabled && readJsonSafe(clientConfigPath()),
+      checkpoint: (cfg) => checkpointUsage({ home: homedir(), cfg }),
       sync: async (cfg, assertCurrent) => {
         assertCurrent();
-        if (readMasterConfig() && readHostConfig()?.adminKey) {
-          await runMasterQuotaSync({ quiet: true }).catch(() => {});
-        }
         let syncResult;
+        // Usage first; the manager's own quota reading (which starts agy) must not hold it up.
+        const pushMasterQuota = async () => {
+          if (readMasterConfig() && readHostConfig()?.adminKey) await runMasterQuotaSync({ quiet: true }).catch(() => {});
+        };
         try {
           syncResult = await runSyncOnce({ cfg, quiet: true, assertCurrent });
         } catch (err) {
@@ -862,8 +861,10 @@ async function main() {
             recordClientError('sync', err);
             await reportNow({ cfg, deviceId: getOrCreateSharedDeviceId({ fallbackId: cfg.deviceId }), diag: diagForReport({ hookEnabled: true }) });
           }
+          await pushMasterQuota();
           throw err;
         }
+        await pushMasterQuota();
         await afterBoardContact();
         return syncResult;
       },
@@ -966,7 +967,6 @@ async function main() {
             fullSync: isFirst && fullSync,
             quiet,
             lookbackDays,
-            noProbe,
             forceQuota: forceProbeNow,
             trustHosted,
           });
@@ -1008,7 +1008,7 @@ async function main() {
         cliPath: hookCliPath(),
       });
       const tap = installStatusLineTap({
-        executable: process.execPath,
+        executable: stableNodePath(process.execPath),
         cliPath: hookCliPath(),
       });
       console.log(
@@ -1539,6 +1539,8 @@ async function main() {
       'version-reminder.json',
       'family-quota-auth.json',
       'scan-cache.json',
+      SCAN_FAILURES_FILE,
+      APP_ACCOUNTS_FILE,
       'active-account.json',
       'auto-sync.json',
       'pending-sync.db',
@@ -2346,6 +2348,8 @@ async function main() {
     const keyStr = readFlag(args, '--admin-key');
     const titleStr = readFlag(args, '--title');
     const publicUrlStr = readFlag(args, '--public-url');
+    // Only here: loading the board server took nearly half of every hook's start-up time.
+    const { startNodeServer } = await import('../../server-node/src/server.mjs');
     const inst = await startNodeServer({
       ...(portStr ? { port: Number(portStr) } : {}),
       ...(hostStr ? { host: hostStr } : {}),

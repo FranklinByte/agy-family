@@ -140,6 +140,44 @@ export function createSqlJsReader(SQL) {
   };
 }
 
+// A conversation database that can never be read (cut short by a crash, not a conversation at all, a step in a form
+// this client does not know) must not hold back everything else the member used: one such file used to fail every sync
+// for good. The same failure is given a few tries, then that file (or that one step) is left out and the rest goes on.
+// Every scan still tries again, so a file that reads once more counts once more. A busy or locked file is not a
+// failure: that always means "try again later".
+const FAILURE_TRIES = 3;
+const FAILURE_MIN_SPAN_MS = 60_000;
+// A broken file the app keeps writing to looks new each time: after this long without one good read it is left out too.
+const FAILURE_MAX_HOLD_MS = 30 * 60_000;
+
+export function isBusyReadError(err) {
+  const code = Number(err?.errcode);
+  if (Number.isInteger(code) && [5, 6].includes(code & 0xff)) return true; // SQLITE_BUSY, SQLITE_LOCKED
+  return err?.code === 'EBUSY' || err?.code === 'EAGAIN' || /\b(?:locked|busy)\b/i.test(String(err?.message || ''));
+}
+
+/** Counts failures per file or step across scans; `next` is what the caller saves for the following scan. */
+function failureLedger(previous, now) {
+  const prev = previous && typeof previous === 'object' ? previous : {};
+  const next = {};
+  return {
+    next,
+    keep(key) {
+      if (prev[key]) next[key] = prev[key];
+    },
+    /** One more failure. True once this one is to be left out instead of failing the scan. */
+    givesUp(key, signature) {
+      const p = prev[key];
+      const since = p && p.since <= now ? p.since : now;
+      const same = Boolean(p && p.sig === signature && p.first <= now);
+      const rec = { sig: signature, n: same ? p.n + 1 : 1, first: same ? p.first : now, total: (Number(p?.total) || 0) + 1, since };
+      next[key] = rec;
+      return (rec.n >= FAILURE_TRIES && now - rec.first >= FAILURE_MIN_SPAN_MS) ||
+        (rec.total >= FAILURE_TRIES && now - rec.since >= FAILURE_MAX_HOLD_MS);
+    },
+  };
+}
+
 function sessionKey(source, file, rootId = '') {
   return source + (rootId ? ':' + rootId : '') + ':' + file;
 }
@@ -346,6 +384,8 @@ export async function scanLocalUsage({
   expectedEmailHash = '',
   trustHostedSources = false,
   forceRead = false,
+  failures = null,
+  now = Date.now(),
 } = {}) {
   const activeReader = reader || (await createNodeSqliteReader());
   if (!activeReader) {
@@ -357,6 +397,8 @@ export async function scanLocalUsage({
       scannedDbs: 0,
       cachedDbs: 0,
       nextCache: fileCache || {},
+      nextFailures: failures || {},
+      skippedDbs: 0,
     };
   }
 
@@ -373,6 +415,8 @@ export async function scanLocalUsage({
   const nextCache = {};
   const entries = [];
   const filesRead = [];
+  const failed = failureLedger(failures, now);
+  const skippedFiles = new Set();
   const summaries = new Map();
   const seenFileIds = new Set();
   const skippedHostedFileIds = new Set();
@@ -512,8 +556,21 @@ export async function scanLocalUsage({
             }
           }
         }
-      } catch {
-        complete = false;
+      } catch (err) {
+        if (isBusyReadError(err) || !failed.givesUp(fullPath, 'stat:' + (err?.code || ''))) {
+          if (isBusyReadError(err)) failed.keep(fullPath);
+          complete = false;
+          continue;
+        }
+        // Left out, but what it had already counted stays counted.
+        skippedFiles.add(fullPath);
+        const known = prevCache[fullPath];
+        if (Array.isArray(known?.entries) && known.entries.every((item) => item?.source === source)) {
+          const record = { ...known, entries: [...known.entries], session: sessionKey(source, file, rootId) };
+          nextCache[fullPath] = record;
+          totalDbFiles += 1;
+          filesRead.push({ source, file, rootId, record, born: 0, birthtimeMs: 0, mtimeMs: known.mtimeMs || 0 });
+        }
         continue;
       }
       if (seenFileIds.has(fileId)) continue;
@@ -546,6 +603,10 @@ export async function scanLocalUsage({
         const record = isHostedUsageSource(source) ? { ...cached, entries: [...cached.entries] } : cached;
         nextCache[fullPath] = record;
         cachedDbs += 1;
+        if (cached.unreadable?.length) {
+          skippedFiles.add(fullPath);
+          for (const digest of cached.unreadable) failed.keep('step:' + digest);
+        }
         record.session = sessionKey(source, file, rootId);
         filesRead.push({ source, file, rootId, record, ...fileTimes });
         continue;
@@ -553,20 +614,38 @@ export async function scanLocalUsage({
 
       const dbEntries = [];
       const fingerprints = [];
+      const unreadable = [];
       let readOk = false;
       try {
         const blobs = activeReader.readStepMetadata(fullPath);
         scannedDbs += 1;
         readOk = true;
         for (const blob of blobs) {
-          const parsed = parseStepUsageMetadata(blob, { source, onUnreadable: () => { readOk = false; complete = false; } });
+          const parsed = parseStepUsageMetadata(blob, {
+            source,
+            onUnreadable: () => {
+              const digest = createHash('sha256').update(blob).digest('base64url').slice(0, 22);
+              unreadable.push(digest);
+              if (failed.givesUp('step:' + digest, 'step')) return;
+              readOk = false;
+              complete = false;
+            },
+          });
           if (parsed) {
             dbEntries.push(parsed);
             fingerprints.push(createHash('sha256').update(blob).digest('base64url').slice(0, 22));
           }
         }
-      } catch {
-        complete = false;
+      } catch (err) {
+        if (isBusyReadError(err)) {
+          failed.keep(fullPath);
+          complete = false;
+        } else if (failed.givesUp(fullPath, [stat.mtimeMs, stat.size, walMtimeMs, walSize].join(':'))) {
+          skippedFiles.add(fullPath);
+        } else {
+          complete = false;
+        }
+        for (const digest of cached?.unreadable || []) failed.keep('step:' + digest);
         // Skip locked, partial, or non-conversation DB files safely; keep prior cached entries if any.
         if (cached && Array.isArray(cached.entries) && (cached.v === SCAN_CACHE_VERSION ||
             cached.entries.every((item) => item?.source === source))) {
@@ -580,7 +659,19 @@ export async function scanLocalUsage({
 
       const record = { v: SCAN_CACHE_VERSION, mtimeMs: stat.mtimeMs, size: stat.size,
         walMtimeMs, walSize, entries: dbEntries, ...(fingerprints.length ? { fingerprints } : {}),
+        ...(unreadable.length ? { unreadable } : {}),
         ...(cached?.watermark ? { watermark: cached.watermark } : {}) };
+      if (readOk && unreadable.length) {
+        skippedFiles.add(fullPath);
+        // Steps that were readable before and no longer are: keep the fuller record, nothing already counted shrinks.
+        if (Array.isArray(cached?.entries) && cached.entries.length > dbEntries.length &&
+            cached.entries.every((item) => item?.source === source)) {
+          Object.assign(record, { mtimeMs: cached.mtimeMs, size: cached.size, walMtimeMs: cached.walMtimeMs, walSize: cached.walSize,
+            entries: [...cached.entries] });
+          if (cached.fingerprints) record.fingerprints = cached.fingerprints;
+          else delete record.fingerprints;
+        }
+      }
       if (readOk) nextCache[fullPath] = record;
       record.session = sessionKey(source, file, rootId);
       filesRead.push({ source, file, rootId, record, ...fileTimes });
@@ -637,5 +728,8 @@ export async function scanLocalUsage({
     },
     fileSummaries: [...summaries.values()],
     nextCache,
+    // Databases left out (wholly or for single steps) because they keep failing, and the tries so far for the next scan.
+    skippedDbs: skippedFiles.size,
+    nextFailures: failed.next,
   };
 }

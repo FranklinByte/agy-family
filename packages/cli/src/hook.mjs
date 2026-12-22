@@ -11,9 +11,11 @@ import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { recordClientError } from './error-log.mjs';
 import { saveFamilyFeed } from './family-feed.mjs';
 import { recordGuardStop } from './guard-log.mjs';
+import { stableNodePath } from './hook-upkeep.mjs';
+import { notePoolStep, readPoolSteps } from './pool-steps.mjs';
 import { t3AgentConfigDirs } from './t3-agent-dirs.mjs';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,7 +32,6 @@ import {
   inspectStatusLineTap,
   normalizeSha256Hex,
   noteAutoSyncCompleted,
-  probeLiveQuotaViaAgyCli,
   readLocalActiveEmailHint,
   readMasterConfig,
   rememberServerSyncInterval,
@@ -41,7 +42,8 @@ import { openUrlInSystemBrowser } from './browser.mjs';
 import { readHostsRegistry, resolveHostEntry, savedBoardCredentials } from './host.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { cancelPendingSync, wakePendingSync, withClientSyncLock } from './pending-sync.mjs';
-import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
+import { APP_ACCOUNTS_FILE, rememberAppAccounts, syncAndSettleAccount } from './usage-checkpoint.mjs';
+import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
 import {
   assessClientVersion,
   checkPreInvocationVersionReminder,
@@ -88,7 +90,7 @@ When the \`agy-family\` \`PreInvocation\` hook is active in \`~/.gemini/config/h
 Never print or expose secrets (\`AGY_FAMILY_ADMIN_KEY\`, \`host.json\`/\`hosts.json\` \`adminKey\`, \`client.json\` bearer tokens, or Google OAuth/keychain credentials).
 
 ### Common CLI Workflows (Node.js >= 22.13)
-- **Check / sync / audit**: \`agy-family status --period 7d\`, \`agy-family sync --refresh-quota\`, \`agy-family audit\`, \`agy-family ls\`, \`agy-family open\`
+- **Check / sync / audit**: \`agy-family status --period 7d\`, \`agy-family sync\`, \`agy-family audit\`, \`agy-family ls\`, \`agy-family open\`
 - **Manager deploy or upgrade (Cloudflare Workers + D1)**:
   \`agy-family deploy\` (interactive ↑/↓ wizard on first run) · \`agy-family update --server\`
 - **Bind master quota / invite member / link board**:
@@ -184,6 +186,7 @@ export function installAntigravityIntegration({
     migratedLegacySkill = true;
   }
 
+  const node = stableNodePath(executable);
   const hooksFile = agyHooksPath(home);
   const { data, error } = readHooksFile(hooksFile);
   if (error) {
@@ -196,14 +199,14 @@ export function installAntigravityIntegration({
       PreInvocation: [
         {
           type: 'command',
-          command: buildHookCommand(executable, cliPath, 'pre-invocation', platform),
+          command: buildHookCommand(node, cliPath, 'pre-invocation', platform),
           timeout: 15,
         },
       ],
       Stop: [
         {
           type: 'command',
-          command: buildHookCommand(executable, cliPath, 'stop', platform),
+          command: buildHookCommand(node, cliPath, 'stop', platform),
           timeout: 5,
         },
       ],
@@ -437,11 +440,12 @@ export function hostedAppDataDirFromPayload(payload) {
   return '';
 }
 
-function detectHookSurface(payload) {
+/** Which app this call comes from: `desktop` (Desktop App), `ide` (standalone IDE) or `cli`. */
+export function detectHookSurface(payload) {
   const hint = `${String(payload?.transcriptPath || '')} ${String(payload?.artifactDirectoryPath || '')}`.toLowerCase();
   // ACP agents (T3 Code keeps them under providers/antigravity/, which the desktop rule below would match).
   if (/[\\/]antigravity-acp[\\/]/.test(hint)) return 'cli';
-  if (/[\\/]antigravity-ide[\\/]/.test(hint)) return 'desktop';
+  if (/[\\/]antigravity-ide[\\/]/.test(hint)) return 'ide';
   if (/[\\/]antigravity-cli[\\/]/.test(hint)) return 'cli';
   if (/[\\/]antigravity[\\/]/.test(hint)) return 'desktop';
   return 'cli';
@@ -457,20 +461,22 @@ async function isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, n
     if (auth.kind === 'oauth' && auth.emailHash) return auth.emailHash !== expected;
     // An API key / Agent Platform profile never draws on the family subscription.
     if (auth.kind === 'non-oauth') return true;
+    // No readable sign-in in that folder: the CLI's account speaks for it only where the member said so (trust-hosted).
+    if (!cfg?.trustHostedSources) return false;
   }
   const surface = detectHookSurface(payload);
   try {
     const detected = await detectLocalActiveAccountHash({
       home,
-      clientKind: surface === 'desktop' ? 'extension' : 'cli',
+      clientKind: surface === 'cli' ? 'cli' : 'extension',
       expectedEmailHash: expected,
       now,
+      // Ask only what tells about this app: each of these can take seconds, and the member is waiting.
+      ...(surface === 'desktop' ? {} : { desktopHub: false }),
+      ...(surface === 'ide' ? { ideHub: true } : {}),
+      ...(surface === 'cli' ? {} : { readSystemCredential: false }),
     });
-    const slotHash = normalizeSha256Hex(
-      surface === 'desktop'
-        ? detected?.bySource?.desktop || detected?.emailHash || ''
-        : detected?.bySource?.cli || detected?.emailHash || '',
-    );
+    const slotHash = normalizeSha256Hex(detected?.strictBySource?.[surface] || '');
     return Boolean(slotHash && slotHash !== expected);
   } catch {
     return false;
@@ -505,50 +511,8 @@ export function doesLockApplyToModel(lock, modelName, now = Date.now()) {
   return scopedPools.includes(modelPool);
 }
 
-// --- Spending what is left between syncs ---
-// The board tells each member, per weekly pool, how much of their share is left (reference dollars) and what one
-// step costs. Every model call on this device (subagents included) is one step; once the steps since that figure
-// would use it up, the pool is stopped here at once instead of when the next figure arrives. Parallel hook
-// processes append one line each, so none of them can lose another's step.
-const POOL_STEP_LOG = 'pool-steps.log';
-const POOL_STEP_LOG_MAX_BYTES = 64 * 1024;
-
-function poolStepBase(lockSnap) {
-  return String(Number(lockSnap?.checkedAt || lockSnap?.syncedAt || 0) || 0);
-}
-
-export function readPoolSteps(home, lockSnap) {
-  const out = { gemini: 0, thirdParty: 0, bytes: 0 };
-  let text = '';
-  try {
-    text = readFileSync(join(clientConfigDir(home), POOL_STEP_LOG), 'utf8');
-  } catch {
-    return out;
-  }
-  out.bytes = text.length;
-  const prefix = poolStepBase(lockSnap) + '|';
-  for (const line of text.split('\n')) {
-    if (!line.startsWith(prefix)) continue;
-    const pool = line.slice(prefix.length).split('|')[0];
-    if (pool === 'gemini' || pool === 'thirdParty') out[pool]++;
-  }
-  return out;
-}
-
-export function notePoolStep(home, lockSnap, pool, now = Date.now(), knownBytes = 0) {
-  if (pool !== 'gemini' && pool !== 'thirdParty') return;
-  const file = join(clientConfigDir(home), POOL_STEP_LOG);
-  const base = poolStepBase(lockSnap);
-  try {
-    if (knownBytes > POOL_STEP_LOG_MAX_BYTES) {
-      const keep = readFileSync(file, 'utf8').split('\n').filter((l) => l.startsWith(base + '|'));
-      writeFileSync(file, keep.length ? keep.join('\n') + '\n' : '', { mode: 0o600 });
-    }
-    appendFileSync(file, `${base}|${pool}|${now}\n`, { mode: 0o600 });
-  } catch {
-    // Counting is best effort; the next figure from the board catches up anyway.
-  }
-}
+// --- Spending what is left between syncs (the count itself: pool-steps.mjs) ---
+export { notePoolStep, readPoolSteps };
 
 /**
  * A lock for the pools whose remaining share this device's steps since the last figure have used up.
@@ -690,6 +654,16 @@ function formatVersionBlockedMessage({ versionInfo, cfg } = {}) {
   );
 }
 
+// Saving what the board answered is only for the next check. If it cannot be saved, this check still goes by the
+// answer: a failed save used to end the hook with an error, and a hook that fails lets the prompt through.
+function saveLockState(lockStatePath, snap) {
+  try {
+    writeJsonAtomic(lockStatePath, snap, 0o600);
+  } catch {
+    // The next check asks the board again.
+  }
+}
+
 async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork = true }) {
   if (!cfg?.url || !cfg?.token) return null;
   const cached = readJsonSafe(lockStatePath);
@@ -717,7 +691,11 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
             : lastResServerAt >= cachedLegacySyncedAt)),
   );
 
-  let activeSnap = cachedSnap;
+  // Up to when the board has this device's usage. A probe's answer does not move it: only an upload does.
+  // (A time in the future comes from a clock that has been set back since: not used.)
+  const past = (at) => (Number(at) > 0 && Number(at) <= now + 60_000 ? Number(at) : 0);
+  const usageAt = Math.max(past(cachedSnap?.usageAt), past(lastRes?.usageScannedAt)) || past(lastResLocalAt) || past(cachedLocalAt) || now;
+  let activeSnap = cachedSnap ? { ...cachedSnap, usageAt } : cachedSnap;
   if (isLastResNewer) {
     const mergedLocalAt = Math.max(cachedLocalAt, lastResLocalAt);
     activeSnap = {
@@ -726,6 +704,7 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
       syncedAt: mergedLocalAt || lastResServerAt,
       checkedAt: mergedLocalAt || lastResServerAt,
       serverSyncedAt: Math.max(cachedServerAt, lastResServerAt),
+      usageAt,
       lock: lastResLock,
       role: lastRes.member.role || cachedSnap?.role || null,
       serverVersion: lastRes.serverVersion || cachedSnap?.serverVersion || '',
@@ -775,6 +754,7 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
         checkedAt: now,
         syncedAt: now,
         serverSyncedAt: Number(res.data.checkedAt) || 0,
+        usageAt,
         lock: res.data.lock,
         serverVersion: typeof res.data.serverVersion === 'string' ? res.data.serverVersion : '',
         minClientVersion: typeof res.data.minClientVersion === 'string' ? res.data.minClientVersion : '',
@@ -788,13 +768,13 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
         capReason: res.data.capReason,
         budget: res.data.budget ?? null,
       };
-      writeJsonAtomic(lockStatePath, nextSnap, 0o600);
+      saveLockState(lockStatePath, nextSnap);
       return nextSnap;
     }
     if (res.unsupported) {
-      writeJsonAtomic(lockStatePath, { ...(activeSnap || {}), url: cfg.url, checkedAt: now, unsupportedAt: now }, 0o600);
+      saveLockState(lockStatePath, { ...(activeSnap || {}), url: cfg.url, checkedAt: now, unsupportedAt: now });
     } else {
-      writeJsonAtomic(lockStatePath, { ...(activeSnap || {}), url: cfg.url, errorAt: now }, 0o600);
+      saveLockState(lockStatePath, { ...(activeSnap || {}), url: cfg.url, errorAt: now });
     }
   }
 
@@ -959,15 +939,31 @@ function formatStatusText(board, cfg) {
   return lines.join('\n');
 }
 
+// Whether this call is known, without asking anyone, to be on another account than the family's: from the payload, the
+// T3 / ACP folder's own sign-in, or what the last sync saw for this app. Only decides whether the call is counted.
+function isKnownPersonalCall({ cfg, payload, hookEmailHash, home }) {
+  const expected = normalizeSha256Hex(cfg?.expectedEmailHash || '');
+  if (!expected) return false;
+  if (hookEmailHash) return hookEmailHash !== expected;
+  const hostedDir = hostedAppDataDirFromPayload(payload);
+  if (hostedDir) {
+    const auth = inspectHostedRootAuth(join(hostedDir, 'conversations'));
+    return auth.kind === 'non-oauth' || Boolean(auth.kind === 'oauth' && auth.emailHash && auth.emailHash !== expected);
+  }
+  return readJsonSafe(join(clientConfigDir(home), APP_ACCOUNTS_FILE))?.[detectHookSurface(payload)] === true;
+}
+
 // The lock that applies to this model call: the board's, plus any pool whose remaining share this device has used up
-// since the board's last figure. A call that goes ahead is counted as one step of its pool.
-function effectiveLockForCall({ home, lockSnap, modelName, now }) {
+// since the board's last figure. A call that goes ahead is counted as one step of its pool, unless it is on a personal
+// account.
+function effectiveLockForCall({ cfg, payload, hookEmailHash, home, lockSnap, now }) {
+  const modelName = payload.modelName;
   const serverLock = lockSnap?.lock || null;
-  const steps = readPoolSteps(home, lockSnap);
+  const steps = readPoolSteps(home, lockSnap, now);
   const lock = combineLocks(serverLock, budgetLockFor(lockSnap, steps), now);
   if (!doesLockApplyToModel(lock, modelName, now)) {
     const pool = classifyHookModelPool(modelName);
-    if (pool && lockSnap?.budget) notePoolStep(home, lockSnap, pool, now, steps.bytes);
+    if (pool && lockSnap?.budget && !isKnownPersonalCall({ cfg, payload, hookEmailHash, home })) notePoolStep(home, lockSnap, pool, now, steps.bytes);
   }
   return lock;
 }
@@ -978,7 +974,7 @@ function noteGuardStop({ home, now, lock, lockSnap, modelName, where }) {
   const src = String(lock?.source || '');
   const why = lock?.local ? 'budget' : src === 'manual' ? 'manual' : src === 'auto-cap' ? 'cap' : 'lock';
   const b = pool !== 'all' ? lockSnap?.budget?.[pool] : null;
-  const steps = pool !== 'all' && lockSnap?.budget ? readPoolSteps(home, lockSnap)[pool] : undefined;
+  const steps = pool !== 'all' && lockSnap?.budget ? readPoolSteps(home, lockSnap, now)[pool] : undefined;
   recordGuardStop({ home, now, why, where, pool, steps, perStep: b?.usdPerStep, left: b?.headroomUsd });
 }
 
@@ -1021,7 +1017,7 @@ export async function handlePreInvocation(
     // lock state is refreshed at the start of each turn and by every background sync; what stops a runaway session
     // is this device's own count against the share left, which needs nothing from the board.
     const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: false });
-    const lock = effectiveLockForCall({ home, lockSnap, modelName: payload.modelName, now });
+    const lock = effectiveLockForCall({ cfg, payload, hookEmailHash, home, lockSnap, now });
     if (doesLockApplyToModel(lock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
@@ -1041,7 +1037,7 @@ export async function handlePreInvocation(
     if (!cfg?.url) return {};
 
     const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: true });
-    const turnLock = effectiveLockForCall({ home, lockSnap, modelName: payload.modelName, now });
+    const turnLock = effectiveLockForCall({ cfg, payload, hookEmailHash, home, lockSnap, now });
     if (doesLockApplyToModel(turnLock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
@@ -1410,7 +1406,7 @@ export async function handlePreInvocation(
 }
 
 export function runHeadlessSync(options) {
-  return withClientSyncLock(options.home || homedir(), () => uploadHeadless(options));
+  return withClientSyncLock(options.home || homedir(), () => syncAndSettleAccount(() => uploadHeadless(options)));
 }
 
 async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn = globalThis.fetch, lookbackDays = 31 } = {}) {
@@ -1422,30 +1418,27 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   const dir = clientConfigDir(home);
   const cfgPath = join(dir, 'client.json');
   const scanCachePath = join(dir, 'scan-cache.json');
+  const scanFailuresPath = join(dir, SCAN_FAILURES_FILE);
   const syncedHashesPath = join(dir, 'synced-hashes.json');
   const accountLedgerPath = join(dir, 'account-ledger.json');
   const lastResPath = join(dir, 'last-result.json');
 
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId });
   await maybeRefreshSyncBinding(cfg, home, deviceId, fetchFn);
-  // The quota, after a turn, through the official agy only: a startup probe that sends no prompt, at most every
-  // 15 minutes, with its own back-off (it used to be a Cloud Code call with the local sign-in; see buildSyncPayload).
-  try {
-    await probeLiveQuotaViaAgyCli({ home, expectedEmailHash: cfg.expectedEmailHash || '' });
-  } catch {
-    // The usage sync goes on from the cached quota.
-  }
+  // No quota reading here (1.0.17): the family's server does it. It could also take longer than the 15 seconds a hook
+  // has, and this runs inside one for /family sync and /family join.
   const cache = readJsonSafe(scanCachePath);
   const prevHashes = readJsonSafe(syncedHashesPath);
   const prevLedger = readJsonSafe(accountLedgerPath);
 
-  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger } = await buildSyncPayload({
+  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, detectedAccount, stats } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
     clientVersion: localVersionLabel(),
     buildClientDiag: makeClientDiagBuilder({ home, baseVersion: HOOK_CLIENT_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
     home,
     fileCache: cache,
+    scanFailures: readJsonSafe(scanFailuresPath),
     syncedHashes: prevHashes,
     expectedEmailHash: cfg.expectedEmailHash || '',
     accountLedger: prevLedger,
@@ -1458,11 +1451,13 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
     throw new Error('Local SQLite reader unavailable (requires Node.js >= 22.13).');
   }
   assertCurrentClient(cfg, home);
+  saveScanFailures(home, scan.nextFailures);
   if (scan.readFailed) throw new Error('对话数据库未完整读取，等待重试。');
   writeJsonAtomic(scanCachePath, scan.nextCache, 0o600);
   if (nextAccountLedger) {
     writeJsonAtomic(accountLedgerPath, nextAccountLedger, 0o600);
   }
+  rememberAppAccounts(home, detectedAccount, cfg.expectedEmailHash);
 
   let res;
   try {
@@ -1475,8 +1470,8 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   }
   assertCurrentClient(cfg, home);
   const localSavedAt = Date.now();
-  writeJsonAtomic(lastResPath, { ...res, localSavedAt }, 0o600);
-  writeLockStateFromSyncResult(res, { cfg, home, now: localSavedAt });
+  const savedResult = saveLastResult(home, { ...res, localSavedAt });
+  writeLockStateFromSyncResult(savedResult, { cfg, home, now: localSavedAt });
   saveFamilyFeed(dir, res?.family, localSavedAt);
   rememberServerSyncInterval({ home, intervalSeconds: res?.syncIntervalSeconds });
   if (res.usageSyncComplete) noteAutoSyncCompleted({ home });
@@ -1510,7 +1505,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
       );
     }
   }
-  return res;
+  return stats.earlierFamilyUsage ? { ...res, earlierFamilyUsage: true } : res;
 }
 
 export function handleStop({ home = homedir(), executable = process.execPath, cliPath, spawnFn = spawn } = {}) {

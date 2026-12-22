@@ -5,7 +5,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -18,6 +18,7 @@ import {
   normalizeSha256Hex,
   readEmailFromCliTokenFile,
 } from './account.mjs';
+import { renameFileAtomic } from './atomic-file.mjs';
 import { normalizeBaseUrl } from './invite.mjs';
 import { readAntigravitySystemCredentialSecret, resolvePowerShellBinary } from './system-credential.mjs';
 
@@ -135,7 +136,7 @@ function writeJsonAtomic(filePath, data, mode = 0o600) {
   const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode });
   try {
-    renameSync(tmp, filePath);
+    renameFileAtomic(tmp, filePath);
   } catch (err) {
     try {
       rmSync(tmp, { force: true });

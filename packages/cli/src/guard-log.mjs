@@ -11,6 +11,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { clientConfigDir } from './client-state.mjs';
+import { readPoolSteps } from './pool-steps.mjs';
 
 const GUARD_LOG = 'guard-log.jsonl';
 const HOOK_TIMES_LOG = 'hook-times.log';
@@ -134,13 +135,7 @@ export function collectGuardReport({ home = homedir(), now = Date.now() } = {}) 
   } catch {
     snap = null;
   }
-  const base = String(Number(snap?.checkedAt || snap?.syncedAt || 0) || 0);
-  const steps = { gemini: 0, thirdParty: 0 };
-  for (const line of readLines(join(clientConfigDir(home), 'pool-steps.log'))) {
-    if (!line.startsWith(base + '|')) continue;
-    const pool = line.slice(base.length + 1).split('|')[0];
-    if (pool in steps) steps[pool]++;
-  }
+  const steps = readPoolSteps(home, snap, now);
   const budget = {};
   for (const pool of ['gemini', 'thirdParty']) {
     const b = snap?.budget?.[pool];

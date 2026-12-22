@@ -129,6 +129,7 @@ export async function buildSyncPayload({
   sourceFilter = 'all',
   reader = null,
   fileCache = null,
+  scanFailures = null,
   syncedHashes = null,
   expectedEmailHash = '',
   activeEmailHash = null,
@@ -177,6 +178,8 @@ export async function buildSyncPayload({
     expectedEmailHash: cleanExpected,
     trustHostedSources: Boolean(trustHostedSources),
     forceRead: fullSync,
+    failures: scanFailures,
+    now,
   });
   const sinceMs = now - Math.max(1, Number(lookbackDays) || DEFAULT_LOOKBACK_DAYS) * 24 * 60 * 60 * 1000;
   const allBuckets = aggregateHourlyBuckets(scan.entries, { sinceMs, now });
@@ -262,6 +265,8 @@ export async function buildSyncPayload({
     activeBySource,
     syncedHashes,
     ledger: ledgerForAttribution,
+    // A recount replaces stored totals with what is sent: a few hours alone must not settle it.
+    sendEarlierFamilyUsage: !recount,
     now,
   });
   if (attr.nextLedger && (ledgerCorrected || accountLedger?.dupCorrectedRev)) {
@@ -290,7 +295,7 @@ export async function buildSyncPayload({
       ? cleanExpected
       : effectiveStatus === 'mismatch'
         ? mismatchSentinelHash
-        : primaryActiveHash || null;
+        : cleanExpected ? primaryActiveHash || null : null; // Not bound to an account: no hash of whoever is signed in.
 
   // The quota cache keeps one slot per account. While this device is on another account, the family slot is only
   // current if it was just read (the saved family sign-in can still read it); otherwise it holds what was read before
@@ -300,10 +305,19 @@ export async function buildSyncPayload({
     expectedEmailHash: cleanExpected,
     now,
   });
+  // What goes along is the figures and which bound account they are for: no masked address, no plan name, and nothing at
+  // all from a device that is not bound to an account (there is no telling whose figures those are).
   const subscriptionQuota =
-    localQuota && cleanExpected && attr.accountStatus === 'mismatch' && !(now - (Number(localQuota.observedAt) || 0) <= QUOTA_FRESH_ON_OTHER_ACCOUNT_MS)
+    !localQuota || !cleanExpected ||
+    (attr.accountStatus === 'mismatch' && !(now - (Number(localQuota.observedAt) || 0) <= QUOTA_FRESH_ON_OTHER_ACCOUNT_MS))
       ? null
-      : localQuota;
+      : {
+          emailHash: localQuota.emailHash,
+          source: localQuota.source,
+          isMasterExplicit: localQuota.isMasterExplicit,
+          observedAt: localQuota.observedAt,
+          buckets: localQuota.buckets,
+        };
 
   // Device self-check for the board's admin view (family branch). Never allowed to break a sync.
   let clientDiag = null;
@@ -314,8 +328,9 @@ export async function buildSyncPayload({
         primarySource,
         surfaces: detected.surfaces || [],
         desktopHub: detected.desktopHub || '',
-        quotaWithheld: Boolean(localQuota && !subscriptionQuota),
+        quotaWithheld: Boolean(localQuota && cleanExpected && !subscriptionQuota),
         duplicateSteps: Number(scan.duplicateSteps) || 0,
+        skippedDbs: Number(scan.skippedDbs) || 0,
       }) || null;
     } catch {
       clientDiag = null;
@@ -385,6 +400,8 @@ export async function buildSyncPayload({
       deltaSaved: Math.max(0, diff.totalBuckets - diff.changedBuckets),
       accountStatus: effectiveStatus,
       pausedByMismatch: attr.pausedByMismatch && diff.buckets.length === 0,
+      // This device is on another account now, and the buckets are what it used on the family's before.
+      earlierFamilyUsage: Boolean(attr.earlierFamilyBuckets && attr.accountStatus === 'mismatch' && diff.buckets.length),
       skippedHostedDbs: Number(scan.skippedHostedDbs) || 0,
       skippedHostedSources: Array.isArray(scan.skippedHostedSources) ? scan.skippedHostedSources : [],
     },

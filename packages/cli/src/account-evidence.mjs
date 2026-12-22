@@ -22,7 +22,7 @@ import {
   readEmailFromOAuthTokenFile,
 } from '../../core/src/account.mjs';
 import { readLocalAntigravityCredential } from '../../core/src/cloud-quota.mjs';
-import { inspectStatusLineTap, quotaProbeStatePath, readLocalQuotaCache, resolveAgyCliBinary, shouldAutoProbeQuota } from '../../core/src/quota.mjs';
+import { inspectStatusLineTap, quotaProbeStatePath, readLocalQuotaCache, readMasterConfig, resolveAgyCliBinary, shouldAutoProbeQuota } from '../../core/src/quota.mjs';
 import { readAntigravitySystemCredentialSecret } from '../../core/src/system-credential.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 
@@ -186,7 +186,9 @@ export async function collectAccountEvidence({
   await step('files', () => {
     const tokenFiles = [
       ['cli-token', join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')],
+      ['cli-token-unified', join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified')],
       ['standalone-token', join(home, '.gemini', 'jetski-standalone-oauth-token')],
+      ['standalone-token-unified', join(home, '.gemini', 'jetski-standalone-oauth-token-unified')],
     ];
     return [
       ...defaultDesktopAppStoragePaths({ home, platform, env }).map((p, i) => fileFact(`desktop-app-storage${i ? `-${i + 1}` : ''}`, p, now)),
@@ -199,7 +201,7 @@ export async function collectAccountEvidence({
       }),
       ...scopeMarkerPaths(home, platform, env).map((p, i) => fileFact(`credential-scope-marker${i ? `-${i + 1}` : ''}`, p, now)),
       fileFact('cli-settings', join(home, '.gemini', 'antigravity-cli', 'settings.json'), now),
-    ].filter((f) => f.exists || !/-\d$|-legacy$/.test(f.k));
+    ].filter((f) => f.exists || !/-\d$|-legacy$|-unified$/.test(f.k));
   });
 
   // The fixed entry older `agy` versions keep in the OS credential store (Credential Manager / keychain / secret
@@ -248,9 +250,12 @@ export async function collectAccountEvidence({
     }));
   });
 
-  // Would the client start its own quota check, and if not, why (e.g. `no-cli-login`).
+  // Would the client start its own quota check, and if not, why. Members' devices never do (1.0.17, `server-reads`);
+  // only a manager's own reading (master.json) still goes through agy.
   await step('quotaProbe', () => {
-    const decision = shouldAutoProbeQuota({ home, expectedEmailHash: expected, now, platform, env });
+    const decision = readMasterConfig({ home })
+      ? shouldAutoProbeQuota({ home, expectedEmailHash: expected, now, platform, env })
+      : { shouldProbe: false, reason: 'server-reads' };
     const state = readJsonSafe(quotaProbeStatePath(home)) || {};
     return {
       wouldRun: Boolean(decision.shouldProbe),

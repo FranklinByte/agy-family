@@ -1,6 +1,6 @@
 // State shared by terminal and slash-command joins and syncs.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -8,6 +8,7 @@ import {
   hasLocalHostedConversationDbs, normalizeSha256Hex, pushSyncPayload, readCountingRev, sameBoardUrl, writeCountingRev,
 } from '../../core/src/index.mjs';
 
+import { renameFileAtomic } from '../../core/src/atomic-file.mjs';
 import { captureUnconfirmed, pruneReplayRecords, reconcileReplayTotals } from './replay-totals.mjs';
 import { cancelPendingSync, pendingScope } from './pending-sync.mjs';
 
@@ -35,7 +36,7 @@ export function writeJsonAtomic(filePath, data, mode = undefined) {
     }
   }
   try {
-    renameSync(tmpPath, filePath);
+    renameFileAtomic(tmpPath, filePath);
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });
@@ -53,6 +54,35 @@ export function readJsonSafe(filePath) {
   } catch {
     return null;
   }
+}
+
+// Which conversation databases (or single steps) could not be read so far, and how often: see failureLedger in
+// core/scanner.mjs. Saved even when the scan failed, or the tries would never add up. Stays on this device.
+export const SCAN_FAILURES_FILE = 'scan-failures.json';
+export function saveScanFailures(home, failures) {
+  const file = join(clientConfigDir(home), SCAN_FAILURES_FILE);
+  try {
+    if (failures && Object.keys(failures).length) writeJsonAtomic(file, failures, 0o600);
+    else if (existsSync(file)) rmSync(file, { force: true });
+  } catch {
+    // The next scan counts this try again.
+  }
+}
+
+// What the board answered to a sync. The upload is already accepted at this point, so a save that fails must not turn
+// it into a failed sync (which would be repeated, and the new lock state dropped with it).
+export function saveLastResult(home, result) {
+  const file = join(clientConfigDir(home), 'last-result.json');
+  // An upload the board took only in part does not move the time up to which it has this device's usage.
+  const prev = readJsonSafe(file);
+  const usageScannedAt = Number(result?.usageScannedAt) || Number(prev?.usageScannedAt) || Number(prev?.localSavedAt) || 0;
+  const saved = { ...result, ...(usageScannedAt ? { usageScannedAt } : {}) };
+  try {
+    writeJsonAtomic(file, saved, 0o600);
+  } catch {
+    // The lock state below still gets it.
+  }
+  return saved;
 }
 
 // Keep `lock-state.json` fresh whenever ANY sync succeeds (CLI, Stop drain-pending, or /family sync),
@@ -76,6 +106,7 @@ export function writeLockStateFromSyncResult(res, { cfg, home = homedir(), now =
       checkedAt: now,
       syncedAt: now,
       serverSyncedAt,
+      usageAt: Number(res.usageScannedAt) || (prevSame ? Number(prev.usageAt) || 0 : 0) || now,
       lock: res.member.lock,
       serverVersion: typeof res.serverVersion === 'string' ? res.serverVersion : (prevSame ? prev.serverVersion || '' : ''),
       minClientVersion: typeof res.minClientVersion === 'string' ? res.minClientVersion : (prevSame ? prev.minClientVersion || '' : ''),
@@ -87,6 +118,7 @@ export function writeLockStateFromSyncResult(res, { cfg, home = homedir(), now =
       resetAt: res.member.resetAt || res.member.lock?.until || null,
       capStatus: res.member.capStatus,
       capReason: res.member.capReason,
+      budget: res.member.budget ?? null,
     };
     writeJsonAtomic(lockPath, snap, 0o600);
     return true;
@@ -298,8 +330,14 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
     ...result,
     expiredBucketCount: expired.size,
     lowerBoundBucketCount: Object.values(bases).filter(b => !b.rows).length,
-    usageSyncComplete: Boolean(outgoing.usageThroughAt && !pending.size &&
-      result.acceptedBuckets === outgoing.buckets.length &&
-      (result.usageThroughAt === undefined || result.usageThroughAt !== null)),
+    // The board has everything this device had used when the scan began.
+    ...(!pending.size && result?.acceptedBuckets === outgoing.buckets.length ? { usageScannedAt: payload.syncedAt } : {}),
+    // Done, as far as this device can tell. When the account cannot be recognised no coverage is claimed, and asking again
+    // changes nothing: the worker used to go on scanning and uploading for as long as the computer was on. The next turn
+    // syncs again anyway. (From upstream 3cdf452.)
+    usageSyncComplete: Boolean(!pending.size && result.acceptedBuckets === outgoing.buckets.length &&
+      (outgoing.usageThroughAt
+        ? result.usageThroughAt === undefined || result.usageThroughAt !== null
+        : !deferred && scan && !scan.readFailed && (Number(payload.lookbackDays) || 0) >= 7 && !payload.usageThroughAt)),
   };
 }
