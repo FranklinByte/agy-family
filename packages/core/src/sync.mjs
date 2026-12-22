@@ -265,6 +265,8 @@ export async function buildSyncPayload({
     activeBySource,
     syncedHashes,
     ledger: ledgerForAttribution,
+    // A recount replaces stored totals with what is sent: a few hours alone must not settle it.
+    sendEarlierFamilyUsage: !recount,
     now,
   });
   if (attr.nextLedger && (ledgerCorrected || accountLedger?.dupCorrectedRev)) {
@@ -389,6 +391,8 @@ export async function buildSyncPayload({
       deltaSaved: Math.max(0, diff.totalBuckets - diff.changedBuckets),
       accountStatus: effectiveStatus,
       pausedByMismatch: attr.pausedByMismatch && diff.buckets.length === 0,
+      // This device is on another account now, and the buckets are what it used on the family's before.
+      earlierFamilyUsage: Boolean(attr.earlierFamilyBuckets && attr.accountStatus === 'mismatch' && diff.buckets.length),
       skippedHostedDbs: Number(scan.skippedHostedDbs) || 0,
       skippedHostedSources: Array.isArray(scan.skippedHostedSources) ? scan.skippedHostedSources : [],
     },

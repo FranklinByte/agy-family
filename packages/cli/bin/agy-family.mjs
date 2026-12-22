@@ -43,6 +43,7 @@ import {
 } from '../../core/src/index.mjs';
 import { openUrlInSystemBrowser } from '../src/browser.mjs';
 import { cancelPendingSync, drainPendingSync, wakePendingSync, withClientSyncLock } from '../src/pending-sync.mjs';
+import { APP_ACCOUNTS_FILE, checkpointUsage, rememberAppAccounts, syncAndSettleAccount } from '../src/usage-checkpoint.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
@@ -335,7 +336,7 @@ async function runMasterQuotaSync({
 
 function runSyncOnce(options) {
   if (options.dryRun) return uploadUsage(options);
-  return withClientSyncLock(options.home || homedir(), () => uploadUsage(options));
+  return withClientSyncLock(options.home || homedir(), () => syncAndSettleAccount(() => uploadUsage(options)));
 }
 
 async function uploadUsage({
@@ -388,7 +389,7 @@ async function uploadUsage({
   const prevHashes = dryRun ? null : readJsonSafe(syncedHashesPath(home));
   const prevLedger = readJsonSafe(accountLedgerPath(home));
 
-  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, stats } = await buildSyncPayload({
+  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, detectedAccount, stats } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
     clientVersion: CLI_VERSION_LABEL,
@@ -435,6 +436,7 @@ async function uploadUsage({
   if (nextAccountLedger) {
     writePrivateJson(accountLedgerPath(home), nextAccountLedger);
   }
+  rememberAppAccounts(home, detectedAccount, cfg.expectedEmailHash);
   let res;
   try {
     res = await pushClientSync({ cfg, payload, nextSyncedHashes, attributedHashes, scan, home, assertCurrent: checkSession });
@@ -532,7 +534,7 @@ async function uploadUsage({
     }
     if (verNotice) console.warn(verNotice);
   }
-  return res;
+  return stats.earlierFamilyUsage ? { ...res, earlierFamilyUsage: true } : res;
 }
 
 // A PreInvocation check slower than this is recorded as an error (it delays the member's model call).
@@ -851,6 +853,7 @@ async function main() {
       worker: args[1],
       shouldExit: () => upgraded,
       getConfig: () => inspectAntigravityIntegration().hookEnabled && readJsonSafe(clientConfigPath()),
+      checkpoint: (cfg) => checkpointUsage({ home: homedir(), cfg }),
       sync: async (cfg, assertCurrent) => {
         assertCurrent();
         if (readMasterConfig() && readHostConfig()?.adminKey) {
@@ -1543,6 +1546,7 @@ async function main() {
       'family-quota-auth.json',
       'scan-cache.json',
       SCAN_FAILURES_FILE,
+      APP_ACCOUNTS_FILE,
       'active-account.json',
       'auto-sync.json',
       'pending-sync.db',

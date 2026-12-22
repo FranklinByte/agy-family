@@ -74,13 +74,20 @@ export function wakePendingSync({ home, cfg, cliPath, executable = process.execP
 
 // `shouldExit`: checked before each round. When it says yes (this process was just upgraded), the worker lets go
 // of the queue without dropping any pending work, so a worker running the new build can take over at once.
-export async function drainPendingSync({ home = homedir(), worker, getConfig, sync, now = Date.now, wait = sleep, shouldExit = () => false }) {
+// `checkpoint`: local work to do right after every turn, before any waiting for the sync interval or a retry (it settles
+// which account the turn was made on, see usage-checkpoint.mjs). The waits are cut shorter so a turn that ends while the
+// worker is waiting is settled within a few seconds.
+const CHECKPOINT_POLL_MS = 3_000;
+const CHECKPOINT_RETRIES = 5;
+export async function drainPendingSync({ home = homedir(), worker, getConfig, sync, checkpoint = null, now = Date.now, wait = sleep, shouldExit = () => false }) {
   if (!worker) return;
   const readOwn = () => queue(home, false, (db, row) => {
     if (row?.worker !== worker) return null;
     db.prepare('UPDATE pending SET lease_until=? WHERE worker=?').run(Date.now() + 120_000, worker);
     return row;
   });
+  let settledRevision = null;
+  let settleTries = 0;
   for (;;) {
     if (shouldExit()) {
       queue(home, false, (db) => db.prepare('UPDATE pending SET worker=NULL, pid=NULL, lease_until=0 WHERE worker=?').run(worker));
@@ -93,6 +100,17 @@ export async function drainPendingSync({ home = homedir(), worker, getConfig, sy
       queue(home, false, (db) => db.prepare('DELETE FROM pending WHERE worker=?').run(worker));
       return;
     }
+    if (checkpoint && row.revision !== settledRevision) {
+      let settled = null;
+      try { settled = await checkpoint(cfg); } catch { /* The sync itself settles it, later. */ }
+      if (settled?.reason === 'incomplete' && settleTries < CHECKPOINT_RETRIES) {
+        settleTries += 1; // A conversation database was busy: once more after the wait below.
+      } else {
+        settledRevision = row.revision;
+        settleTries = 0;
+        continue; // Time has passed: look at the queue again.
+      }
+    }
     let delay = row.retry_at - now();
     const waitingBackoff = delay > 0;
     if (delay <= 0) {
@@ -100,7 +118,7 @@ export async function drainPendingSync({ home = homedir(), worker, getConfig, sy
       if (!slot.claimed) delay = slot.lastAutoSyncAt + slot.intervalSeconds * 1000 - now();
     }
     if (delay > 0) {
-      await wait(Math.min(delay, waitingBackoff ? 5_000 : 30_000));
+      await wait(Math.min(delay, checkpoint ? CHECKPOINT_POLL_MS : waitingBackoff ? 5_000 : 30_000));
       continue;
     }
     let complete = false;
@@ -127,12 +145,13 @@ export async function drainPendingSync({ home = homedir(), worker, getConfig, sy
 
 // Manual, watch, slash and background sync share the account ledger and checkpoints.
 // SQLite releases this separate writer lock automatically if the uploader exits.
-export async function withClientSyncLock(home, run) {
+export async function withClientSyncLock(home, run, { maxWaitMs = Infinity } = {}) {
   const db = openLocalDb(home, 'upload-lock.db');
+  const giveUpAt = Date.now() + maxWaitMs;
   try {
     for (;;) {
       try { db.exec('BEGIN IMMEDIATE'); break; }
-      catch (err) { if (err.errcode !== 5) throw err; await sleep(150); }
+      catch (err) { if (err.errcode !== 5 || Date.now() >= giveUpAt) throw err; await sleep(150); }
     }
     return await run();
   } finally { db.close(); }

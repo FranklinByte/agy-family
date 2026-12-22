@@ -850,6 +850,9 @@ function pruneMapByHour(obj, minHourMs) {
  * - `mismatch` (`activeEmailHash` present and != `expectedEmailHash`): accumulates any token/step growth
  *   since the last verified snapshot into persistent `excluded` offsets, and omits non-family buckets
  *   so non-family account usage is never uploaded.
+ *   What was used on the family account before the switch and has not been sent yet is still family usage: the ledger
+ *   knows it apart from the personal growth (lastRaw is saved right after every turn), so those buckets are returned
+ *   with exactly that part. Only when it is known what the board already has, and never during a recount.
  * - `verified` (`activeEmailHash === expectedEmailHash`): subtracts accumulated `excluded` offsets per bucket
  *   and updates `lastRaw` watermarks, so switching away and switching back within the same hour preserves
  *   exact family-only attribution.
@@ -862,6 +865,7 @@ export function applyAccountAttributionFilter(
     activeBySource = null,
     syncedHashes = null,
     ledger = null,
+    sendEarlierFamilyUsage = true,
     now = Date.now(),
   } = {},
 ) {
@@ -874,6 +878,7 @@ export function applyAccountAttributionFilter(
       accountStatus: 'unbound',
       pausedByMismatch: false,
       hasMismatchSource: false,
+      earlierFamilyBuckets: 0,
       nextLedger: ledger || null,
     };
   }
@@ -890,6 +895,8 @@ export function applyAccountAttributionFilter(
   const prevSynced = syncedHashes && typeof syncedHashes === 'object' ? syncedHashes : {};
 
   let hasMismatchSource = Boolean(primaryActive && primaryActive !== expected);
+  let earlierFamilyBuckets = 0;
+  const canSendEarlier = Boolean(sendEarlierFamilyUsage && validPrev && syncedHashes && typeof syncedHashes === 'object');
   const adjusted = [];
 
   for (const b of rawBuckets || []) {
@@ -924,7 +931,11 @@ export function applyAccountAttributionFilter(
         };
       }
       nextLastRaw[key] = cur;
-      continue;
+      if (!canSendEarlier) continue;
+      const sent = parseFingerprintSnap(prevSynced[key]);
+      const ex = nextExcluded[key];
+      if (!Object.keys(cur).some((field) => cur[field] - ex[field] > sent[field])) continue;
+      earlierFamilyBuckets += 1;
     }
 
     nextLastRaw[key] = cur;
@@ -971,6 +982,7 @@ export function applyAccountAttributionFilter(
     accountStatus,
     pausedByMismatch,
     hasMismatchSource,
+    earlierFamilyBuckets,
     nextLedger: {
       expectedEmailHash: expected,
       initialized: true,

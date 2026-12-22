@@ -41,6 +41,7 @@ import { openUrlInSystemBrowser } from './browser.mjs';
 import { readHostsRegistry, resolveHostEntry, savedBoardCredentials } from './host.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { cancelPendingSync, wakePendingSync, withClientSyncLock } from './pending-sync.mjs';
+import { rememberAppAccounts, syncAndSettleAccount } from './usage-checkpoint.mjs';
 import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
 import {
   assessClientVersion,
@@ -1423,7 +1424,7 @@ export async function handlePreInvocation(
 }
 
 export function runHeadlessSync(options) {
-  return withClientSyncLock(options.home || homedir(), () => uploadHeadless(options));
+  return withClientSyncLock(options.home || homedir(), () => syncAndSettleAccount(() => uploadHeadless(options)));
 }
 
 async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn = globalThis.fetch, lookbackDays = 31 } = {}) {
@@ -1453,7 +1454,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   const prevHashes = readJsonSafe(syncedHashesPath);
   const prevLedger = readJsonSafe(accountLedgerPath);
 
-  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger } = await buildSyncPayload({
+  const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, detectedAccount, stats } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
     clientVersion: localVersionLabel(),
@@ -1479,6 +1480,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   if (nextAccountLedger) {
     writeJsonAtomic(accountLedgerPath, nextAccountLedger, 0o600);
   }
+  rememberAppAccounts(home, detectedAccount, cfg.expectedEmailHash);
 
   let res;
   try {
@@ -1526,7 +1528,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
       );
     }
   }
-  return res;
+  return stats.earlierFamilyUsage ? { ...res, earlierFamilyUsage: true } : res;
 }
 
 export function handleStop({ home = homedir(), executable = process.execPath, cliPath, spawnFn = spawn } = {}) {
