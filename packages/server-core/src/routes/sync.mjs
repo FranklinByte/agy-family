@@ -17,6 +17,7 @@ import { archiveQuotaReading, deviceAccountStatements, maybeRefreshQuotaEvidence
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
+import { isRelabelledHour } from '../relabelled.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { randomId, sha256Hex } from '../crypto.mjs';
@@ -465,6 +466,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       const normalizedHour = Math.floor(hourMs / 3_600_000) * 3_600_000;
       const source = normalizeUsageSource(b.source);
       if (expectedEmailHash && (accountStatus !== 'verified' || reportedAccountStatus === 'unbound') && isHostedUsageSource(source)) continue;
+      if (isRelabelledHour(body.client, b)) continue;
       let model = normalizeModelName(b.model).replace(/[\x00-\x1f\x7f]/g, '').trim() || 'Unknown';
       if (!isKnownModelRate(model, rateCheckOpts)) {
         if (unknownModelsSeen.size >= MAX_UNKNOWN_MODELS_PER_SYNC && !unknownModelsSeen.has(model)) {
