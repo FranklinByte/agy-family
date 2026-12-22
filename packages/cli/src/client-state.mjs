@@ -332,8 +332,12 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
     lowerBoundBucketCount: Object.values(bases).filter(b => !b.rows).length,
     // The board has everything this device had used when the scan began.
     ...(!pending.size && result?.acceptedBuckets === outgoing.buckets.length ? { usageScannedAt: payload.syncedAt } : {}),
-    usageSyncComplete: Boolean(outgoing.usageThroughAt && !pending.size &&
-      result.acceptedBuckets === outgoing.buckets.length &&
-      (result.usageThroughAt === undefined || result.usageThroughAt !== null)),
+    // Done, as far as this device can tell. When the account cannot be recognised no coverage is claimed, and asking again
+    // changes nothing: the worker used to go on scanning and uploading for as long as the computer was on. The next turn
+    // syncs again anyway. (From upstream 3cdf452.)
+    usageSyncComplete: Boolean(!pending.size && result.acceptedBuckets === outgoing.buckets.length &&
+      (outgoing.usageThroughAt
+        ? result.usageThroughAt === undefined || result.usageThroughAt !== null
+        : !deferred && scan && !scan.readFailed && (Number(payload.lookbackDays) || 0) >= 7 && !payload.usageThroughAt)),
   };
 }

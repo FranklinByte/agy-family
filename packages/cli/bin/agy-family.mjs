@@ -70,7 +70,6 @@ import {
   readManagedState,
   removeManagedInstall,
 } from '../src/managed-install.mjs';
-import { startNodeServer } from '../../server-node/src/server.mjs';
 import {
   detectHookSurface,
   handlePreInvocation,
@@ -2342,6 +2341,8 @@ async function main() {
     const keyStr = readFlag(args, '--admin-key');
     const titleStr = readFlag(args, '--title');
     const publicUrlStr = readFlag(args, '--public-url');
+    // Only here: loading the board server took nearly half of every hook's start-up time.
+    const { startNodeServer } = await import('../../server-node/src/server.mjs');
     const inst = await startNodeServer({
       ...(portStr ? { port: Number(portStr) } : {}),
       ...(hostStr ? { host: hostStr } : {}),

@@ -186,7 +186,9 @@ export async function collectAccountEvidence({
   await step('files', () => {
     const tokenFiles = [
       ['cli-token', join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')],
+      ['cli-token-unified', join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified')],
       ['standalone-token', join(home, '.gemini', 'jetski-standalone-oauth-token')],
+      ['standalone-token-unified', join(home, '.gemini', 'jetski-standalone-oauth-token-unified')],
     ];
     return [
       ...defaultDesktopAppStoragePaths({ home, platform, env }).map((p, i) => fileFact(`desktop-app-storage${i ? `-${i + 1}` : ''}`, p, now)),
@@ -199,7 +201,7 @@ export async function collectAccountEvidence({
       }),
       ...scopeMarkerPaths(home, platform, env).map((p, i) => fileFact(`credential-scope-marker${i ? `-${i + 1}` : ''}`, p, now)),
       fileFact('cli-settings', join(home, '.gemini', 'antigravity-cli', 'settings.json'), now),
-    ].filter((f) => f.exists || !/-\d$|-legacy$/.test(f.k));
+    ].filter((f) => f.exists || !/-\d$|-legacy$|-unified$/.test(f.k));
   });
 
   // The fixed entry older `agy` versions keep in the OS credential store (Credential Manager / keychain / secret

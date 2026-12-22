@@ -450,19 +450,25 @@ export function readEmailFromOAuthTokenFile(tokPath) {
     }
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return { email: '', mtimeMs: 0 };
+    const token = parsed.token && typeof parsed.token === 'object' ? parsed.token : parsed;
     const email =
-      normalizeEmail(parsed.id_token_email || parsed.email || parsed.token?.email || '') ||
-      decodeJwtEmailUnsafe(parsed.id_token || parsed.token?.id_token || '');
+      normalizeEmail(parsed.id_token_email || parsed.email || parsed.account?.email || token.email || token.id_token_email || '') ||
+      decodeJwtEmailUnsafe(parsed.id_token || parsed.idToken || token.id_token || token.idToken || '');
     return { email, mtimeMs: email ? safeMtimeMs(tokPath) : 0 };
   } catch {
     return { email: '', mtimeMs: 0 };
   }
 }
 
+// Newer Antigravity versions write the same record under a name ending in `-unified` (upstream #44); whichever was
+// written last is the current one.
+export const OAUTH_TOKEN_FILE_NAMES = ['antigravity-oauth-token', 'antigravity-oauth-token-unified'];
+
 export function readEmailFromCliTokenFile(home) {
   const candidates = [
-    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    ...OAUTH_TOKEN_FILE_NAMES.map((name) => join(home, '.gemini', 'antigravity-cli', name)),
     join(home, '.gemini', 'jetski-standalone-oauth-token'),
+    join(home, '.gemini', 'jetski-standalone-oauth-token-unified'),
   ];
   let best = { email: '', mtimeMs: 0 };
   for (const tokPath of candidates) {
@@ -501,7 +507,7 @@ export function inspectHostedRootAuth(conversationsDir) {
   }
 
   let best = { email: '', mtimeMs: 0 };
-  for (const filename of ['antigravity-oauth-token', 'acp_token.json']) {
+  for (const filename of [...OAUTH_TOKEN_FILE_NAMES, 'acp_token.json']) {
     const res = readEmailFromOAuthTokenFile(join(appDataDir, filename));
     if (res.email && res.mtimeMs >= best.mtimeMs) {
       best = res;
