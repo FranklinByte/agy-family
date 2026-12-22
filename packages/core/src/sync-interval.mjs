@@ -3,9 +3,10 @@
 // file to throttle auto-sync. A local CLI flag never overrides the board interval.
 // Until a sync response has been saved (offline, or not synced yet), the interval is 180s.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { writeTextAtomic } from './atomic-file.mjs';
 import {
   clampSyncIntervalSeconds,
   DEFAULT_SYNC_INTERVAL_SECONDS,
@@ -24,14 +25,7 @@ export function syncSchedulePath(home = homedir()) {
 
 function writeJsonAtomic(filePath, data) {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(data)}\n`, { encoding: 'utf8', mode: 0o600 });
-  try {
-    chmodSync(tmp, 0o600);
-  } catch {
-    // Ignore chmod errors on non-POSIX systems.
-  }
-  renameSync(tmp, filePath);
+  writeTextAtomic(filePath, `${JSON.stringify(data)}\n`, { mode: 0o600 });
   try {
     chmodSync(filePath, 0o600);
   } catch {

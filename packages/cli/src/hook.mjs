@@ -41,7 +41,7 @@ import { openUrlInSystemBrowser } from './browser.mjs';
 import { readHostsRegistry, resolveHostEntry, savedBoardCredentials } from './host.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { cancelPendingSync, wakePendingSync, withClientSyncLock } from './pending-sync.mjs';
-import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
+import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
 import {
   assessClientVersion,
   checkPreInvocationVersionReminder,
@@ -690,6 +690,16 @@ function formatVersionBlockedMessage({ versionInfo, cfg } = {}) {
   );
 }
 
+// Saving what the board answered is only for the next check. If it cannot be saved, this check still goes by the
+// answer: a failed save used to end the hook with an error, and a hook that fails lets the prompt through.
+function saveLockState(lockStatePath, snap) {
+  try {
+    writeJsonAtomic(lockStatePath, snap, 0o600);
+  } catch {
+    // The next check asks the board again.
+  }
+}
+
 async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork = true }) {
   if (!cfg?.url || !cfg?.token) return null;
   const cached = readJsonSafe(lockStatePath);
@@ -788,13 +798,13 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
         capReason: res.data.capReason,
         budget: res.data.budget ?? null,
       };
-      writeJsonAtomic(lockStatePath, nextSnap, 0o600);
+      saveLockState(lockStatePath, nextSnap);
       return nextSnap;
     }
     if (res.unsupported) {
-      writeJsonAtomic(lockStatePath, { ...(activeSnap || {}), url: cfg.url, checkedAt: now, unsupportedAt: now }, 0o600);
+      saveLockState(lockStatePath, { ...(activeSnap || {}), url: cfg.url, checkedAt: now, unsupportedAt: now });
     } else {
-      writeJsonAtomic(lockStatePath, { ...(activeSnap || {}), url: cfg.url, errorAt: now }, 0o600);
+      saveLockState(lockStatePath, { ...(activeSnap || {}), url: cfg.url, errorAt: now });
     }
   }
 
@@ -1478,7 +1488,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   }
   assertCurrentClient(cfg, home);
   const localSavedAt = Date.now();
-  writeJsonAtomic(lastResPath, { ...res, localSavedAt }, 0o600);
+  saveLastResult(home, { ...res, localSavedAt });
   writeLockStateFromSyncResult(res, { cfg, home, now: localSavedAt });
   saveFamilyFeed(dir, res?.family, localSavedAt);
   rememberServerSyncInterval({ home, intervalSeconds: res?.syncIntervalSeconds });

@@ -44,7 +44,7 @@ import {
 import { openUrlInSystemBrowser } from '../src/browser.mjs';
 import { cancelPendingSync, drainPendingSync, wakePendingSync, withClientSyncLock } from '../src/pending-sync.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
-import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
+import { assertCurrentClient, clientConfigDir as configBaseDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from '../src/client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from '../src/version-notice.mjs';
 import { localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-build.mjs';
 import { diagForReport, makeClientDiagBuilder } from '../src/diagnostics.mjs';
@@ -445,7 +445,7 @@ async function uploadUsage({
   }
   checkSession();
   const localSavedAt = Date.now();
-  writePrivateJson(lastResultPath(home), { ...res, localSavedAt });
+  saveLastResult(home, { ...res, localSavedAt });
   writeLockStateFromSyncResult(res, { cfg, home, now: localSavedAt });
   saveFamilyFeed(configBaseDir(home), res?.family, localSavedAt);
   rememberServerSyncInterval({ home, intervalSeconds: res?.syncIntervalSeconds });

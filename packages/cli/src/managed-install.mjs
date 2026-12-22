@@ -10,10 +10,11 @@
 // Nothing here needs npm or administrator rights.
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { renameFileAtomic } from '../../core/src/atomic-file.mjs';
 import { parseLocalVersionLabel } from '../../core/src/local-build.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 
@@ -167,7 +168,7 @@ function refreshLauncher(home, buildDir) {
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.${process.pid}.tmp`;
   writeFileSync(tmp, next);
-  renameSync(tmp, dest);
+  renameFileAtomic(tmp, dest);
 }
 
 function pruneBuilds(home, keepDirs) {
@@ -204,7 +205,7 @@ function installPrepared(home, label, populate, { now, selfTestFn }) {
     populate(tmpDir);
     const test = selfTestFn(tmpDir, label);
     if (!test.ok) return { ok: false, error: test.error };
-    renameSync(tmpDir, finalDir);
+    renameFileAtomic(tmpDir, finalDir);
     refreshLauncher(home, finalDir);
     activate(home, { label, dir: dirName }, now);
     return { ok: true, dir: finalDir };

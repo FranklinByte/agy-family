@@ -1,6 +1,6 @@
 // State shared by terminal and slash-command joins and syncs.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -8,6 +8,7 @@ import {
   hasLocalHostedConversationDbs, normalizeSha256Hex, pushSyncPayload, readCountingRev, sameBoardUrl, writeCountingRev,
 } from '../../core/src/index.mjs';
 
+import { renameFileAtomic } from '../../core/src/atomic-file.mjs';
 import { captureUnconfirmed, pruneReplayRecords, reconcileReplayTotals } from './replay-totals.mjs';
 import { cancelPendingSync, pendingScope } from './pending-sync.mjs';
 
@@ -35,7 +36,7 @@ export function writeJsonAtomic(filePath, data, mode = undefined) {
     }
   }
   try {
-    renameSync(tmpPath, filePath);
+    renameFileAtomic(tmpPath, filePath);
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });
@@ -65,6 +66,17 @@ export function saveScanFailures(home, failures) {
     else if (existsSync(file)) rmSync(file, { force: true });
   } catch {
     // The next scan counts this try again.
+  }
+}
+
+// What the board answered to a sync. The upload is already accepted at this point, so a save that fails must not turn
+// it into a failed sync (which would be repeated, and the new lock state dropped with it).
+export function saveLastResult(home, result) {
+  try {
+    writeJsonAtomic(join(clientConfigDir(home), 'last-result.json'), result, 0o600);
+    return true;
+  } catch {
+    return false;
   }
 }
 

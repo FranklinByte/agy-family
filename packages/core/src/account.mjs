@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { writeTextAtomic } from './atomic-file.mjs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { estimateUsageUsd } from './pricing.mjs';
@@ -104,7 +105,7 @@ export function writeActiveAccountCache(
       ...(slot === 'desktop' || slot === 'cli' ? { [slot]: entry } : {}),
     };
     mkdirSync(dirname(cacheFile), { recursive: true });
-    writeFileSync(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    writeTextAtomic(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     try {
       chmodSync(cacheFile, 0o600);
     } catch {
@@ -168,7 +169,7 @@ function writeSystemCredentialAccountCache(emailHash, { home = homedir(), scopeF
       },
     };
     mkdirSync(dirname(cacheFile), { recursive: true });
-    writeFileSync(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    writeTextAtomic(cacheFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     try {
       chmodSync(cacheFile, 0o600);
     } catch {
