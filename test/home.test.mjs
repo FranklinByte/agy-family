@@ -14,7 +14,7 @@ const now = Date.now();
 const RESET = now + 4 * DAY;
 function home({ me = '', lang = 'zh', open = null, wide = false } = {}) {
   const els = {};
-  for (const id of ['app', 'home', 'homeWho', 'homePeople', 'homeMember', 'homeStats', 'homeDays', 'homeRules', 'rulesLine']) els[id] = { innerHTML: '', textContent: '', firstChild: null, contains: () => false, addEventListener() {}, classList: { toggle() {} }, querySelector: () => null };
+  for (const id of ['app', 'home', 'homeWho', 'homePeople', 'homeView', 'homeMember', 'homeStats', 'homeDays', 'homeRules', 'rulesLine']) els[id] = { innerHTML: '', textContent: '', firstChild: null, contains: () => false, addEventListener() {}, classList: { toggle() {} }, querySelector: () => null };
   const ctx = vm.createContext({
     window: { innerHeight: 1000, matchMedia: () => ({ matches: wide, addEventListener() {} }) },
     lang, myMemberId: me, console, Date, Math, Number, Object, Array, Infinity, String, isFinite, lastBoardData: null, expandedMemberId: open,
@@ -82,8 +82,14 @@ test('with room beside the list the details open there, and the list does not gr
   assert.doesNotMatch(p.els.homePeople.innerHTML, /detail-cell-/);
   assert.match(p.els.homeMember.innerHTML, /<b>Ben<\/b>.*data-hm="close".*id="detail-cell-Ben"/);
   assert.equal(p.els.homeMember.hidden, false);
+  // Above it, and on the row, it says whose figures these are: the family's or one member's.
+  const shown = () => [...p.els.homeView.innerHTML.matchAll(/data-hm-view="(\w*)" aria-pressed="true"/g)].map((x) => x[1]);
+  assert.deepEqual(shown(), ['Ben']);
+  assert.match(p.els.homePeople.innerHTML, /is-open"[^>]*><div class="hm-person-row" data-member-id="Ben".*?>正在看</);
   p.ctx.expandedMemberId = null;
   p.render(d);
+  assert.deepEqual(shown(), ['']);
+  assert.doesNotMatch(p.els.homePeople.innerHTML, /is-open|正在看/);
   assert.deepEqual([p.els.homeMember.innerHTML, p.els.homeMember.hidden], ['', true]);
 });
 
@@ -159,7 +165,7 @@ test('signed in with /family open, a member gets their own device checks and nob
 
 test('the page keeps every control the scripts wire up, and its script parses', () => {
   const html = renderDashboardHtml();
-  for (const id of ['home', 'homeWho', 'homePeople', 'homeMember', 'homeSide', 'homeStats', 'homeDays', 'homeRules', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
+  for (const id of ['home', 'homeWho', 'homePeople', 'homeView', 'homeMember', 'homeSide', 'homeStats', 'homeDays', 'homeRules', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
     assert.equal(html.split(' id="' + id + '"').length, 2, id);
   }
   // Light or dark is one click away, not inside the menu.

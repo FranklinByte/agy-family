@@ -72,6 +72,7 @@ function renderActivityChart(d) {
     } else {
       head.textContent = t('hourlyTitle');
     }
+    if (homeOn(d)) head.textContent = (lang === 'zh' ? '全车' : 'Everyone: ') + head.textContent;
   }
 
   const list = focus

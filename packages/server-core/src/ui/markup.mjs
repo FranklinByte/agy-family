@@ -195,6 +195,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   <div id="homeRules" class="only-sub"></div>
   </div>
   <aside class="hm-right" id="homeSide" data-part="days">
+    <div class="hm-view only-sub" id="homeView"></div>
     <section class="panel-card hm-member only-sub" id="homeMember" hidden></section>
     <div class="hm-all">
       <div id="homeStats" class="only-sub"></div>

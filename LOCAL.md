@@ -203,6 +203,9 @@ else's usage is missing; (2) after the first install, fixing things must not req
   each day, 24 hours and models on the right. A click anywhere on a row, or on its 详情 button, puts that member's full
   details in the right column (`#homeMember`); on smaller screens they open right below the row. Either way they have two
   halves, 用量和设备 and 怎么算的 (`loadMemberDetail` fills one `#detail-cell-<id>`, which is moved, not rendered again).
+  Whose figures the right column shows is said three times over, because the owner could not tell the family's from one
+  member's: the switch above it (`#homeView`: 全车 or a member), a frame and header in that member's colour, and the row itself in
+  that colour with 正在看 on its button. A tinted row means only that; one's own row carries just the tag 你.
   Two complaints of the owner's to keep to: "还不如直接就展示全部人的…查看详情藏得那么深" (no folds around members or their details) and
   "内容太长，很多时候要鼠标滚动长" (2000x993 and 1366x768 show all of it without scrolling, details open or not; a phone went from
   2927 to about 1500px). In short windows and on small screens the charts take turns (`#homeParts`) instead of stacking.
