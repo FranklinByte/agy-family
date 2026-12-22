@@ -2,7 +2,8 @@
 // used of each weekly pool so far this cycle. From the last half hour of them the board tells what was used but does not
 // show in Google's figure yet (usageNotInFigure in quota-timeline.mjs). Usage itself is stored per hour, too coarse for it:
 // everything within the hour of a reading used to count as already in the reading, so a burst could go unseen until the
-// next hour. Kept for two days.
+// next hour. Kept for over a year: they are also the only record of who was using the pool in which ten minutes, which is
+// what has to be shown should the account ever be blocked (account-incidents.mjs).
 
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { carryBucketsToSeatHolders, loadDepartedMembers } from '../seat-transfer.mjs';
@@ -13,7 +14,7 @@ import { quotaWeightOf } from './quota-weights.mjs';
 
 const HOUR = 3_600_000;
 const WEEK = 168 * HOUR;
-const KEEP_MS = 48 * HOUR;
+const KEEP_MS = 400 * 24 * HOUR;
 
 export const CREATE_USAGE_MARKS_SQL = `CREATE TABLE IF NOT EXISTS quota_usage_marks (
   pool TEXT NOT NULL,
@@ -23,6 +24,7 @@ export const CREATE_USAGE_MARKS_SQL = `CREATE TABLE IF NOT EXISTS quota_usage_ma
   usage_json TEXT NOT NULL,
   PRIMARY KEY (pool, at)
 )`;
+export const CREATE_USAGE_MARKS_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_quota_usage_marks_at ON quota_usage_marks (at)';
 
 /** `reading` is one server reading as normalised by the board (geminiWeeklyPct …). */
 export async function recordUsageMarks(db, reading, { settings = {}, now = Date.now(), settledFromMs = SETTLED_FROM_MS } = {}) {

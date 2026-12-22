@@ -84,6 +84,8 @@ export const ALLOWED_SETTINGS_KEYS = new Set([
   'splitByTimeFromMs',
   // Family branch: how much weekly quota a model takes against its list price (stats/quota-weights.mjs), null = built in.
   'quotaWeights',
+  // Family branch: points of the Gemini week per weighted reference dollar (stats/quota-daily-check.mjs), null = built in.
+  'quotaReferenceRate',
 ]);
 
 export const SESSION_COOKIE_NAME = 'agf_session';

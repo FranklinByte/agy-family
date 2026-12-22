@@ -307,6 +307,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         </div>
         <nav class="sidebar-nav" id="adminTabs">
           <button data-tab="members" class="active"><span data-i18n="tabMembers">家庭成员</span></button>
+          <button data-tab="evidence"><span data-i18n="tabEvidence">证据与对账</span></button>
           <button data-tab="master"><span data-i18n="tabMaster">主号订阅</span></button>
           <button data-tab="rules"><span data-i18n="tabRules">配额与规则</span></button>
           <button data-tab="notices"><span data-i18n="tabNotices">公告管理</span></button>
@@ -345,9 +346,14 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
 
       <div id="adminContent" class="settings-body" style="display:none">
         <!-- Tab 1: Members -->
+        <div class="tab-pane" id="pane-evidence">
+          <div id="adminEvidence"></div>
+          <div id="adminQuotaAudit" class="device-health-box" style="display:none"></div>
+          <div id="adminRemoved"></div>
+        </div>
+
         <div class="tab-pane active" id="pane-members">
           <div id="adminDeviceHealth" class="device-health-box" style="display:none"></div>
-          <div id="adminQuotaAudit" class="device-health-box" style="display:none"></div>
           <div class="sec-h" data-i18n="addMember">添加家庭成员</div>
           <div class="row-2">
             <div class="field"><label data-i18n="name">成员姓名 / 昵称</label><input id="newMemberName" placeholder="如：小明" /></div>

@@ -10,6 +10,8 @@ import { loadDeviceIpHistory } from '../device-ips.mjs';
 import { sanitizeQuotaWeights } from '../stats/quota-weights.mjs';
 import { recordUsageMarks } from '../stats/quota-marks.mjs';
 import { SERVER_READER_DEVICE } from '../stats/quota-timeline.mjs';
+import { ackIncidents, buildEvidence, keepEvidenceNow, keepRemovedMember, listIncidents, listRemovedMembers, loadRemovedMember, noteReaderSuccess, recordReaderFailure } from '../stats/account-incidents.mjs';
+import { listDailyChecks, maybeRunDailyChecks } from '../stats/quota-daily-check.mjs';
 import { REMOVED_USAGE_KEEP_MS, ackQuotaEvidence, archiveQuotaReading, loadQuotaReadingLog, maybeRefreshQuotaEvidence, recordQuotaReadings, refreshQuotaEvidence } from '../stats/quota-audit.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
@@ -753,6 +755,8 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     }
 
     if (request.method === 'DELETE') {
+      // What they did stays on record for the owner. If that fails, so does the deletion.
+      await keepRemovedMember(db, id, { settings: await loadSettings(db, envDefaults), now });
       await runBatchedWrites(db, [
         // The last two weeks of their usage stay as nobody's: without them, what they used of the running week would be
         // billed to the others and even look like quota nobody claimed. Pruned later (quota-audit.mjs).
@@ -923,6 +927,14 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     }
     // Readings come every ten minutes: half of that, so none of them is skipped for being a second early.
     await maybeRefreshQuotaEvidence(db, { settings, now, fetchFn, everyMs: 5 * 60_000 });
+    if (normWithLabel.source === 'server-agy') {
+      try {
+        await noteReaderSuccess(db, { settings, now });
+      } catch (err) {
+        console.error('[agy-family] account incident not closed:', err?.message || err);
+      }
+      await maybeRunDailyChecks(db, { settings, now });
+    }
     await maybeAlertLowMasterQuota({ db, masterQuota: masterSubscriptionQuota, settings, now, fetchFn });
     if (masterSubscriptionQuota?.configured) {
       const todayBoard = await buildBoardPayload(db, { period: 'today', envDefaults, now });
@@ -1007,6 +1019,35 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const settings = await loadSettings(db, envDefaults);
     const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh';
     return adminJsonRes(await refreshQuotaEvidence(db, { settings, now, lang, fetchFn }));
+  }
+
+  // The server's own reader could not read the quota: why, in agy's words (account-incidents.mjs).
+  if (request.method === 'POST' && path === '/api/admin/quota-reader-failure') {
+    const body = await readJsonBody(request);
+    const settings = await loadSettings(db, envDefaults);
+    return adminJsonRes({ ok: true, ...(await recordReaderFailure(db, { error: String(body?.error || '').slice(0, 6000), settings, now, fetchFn })) });
+  }
+
+  // Account incidents with what happened before them, the daily reconciliation, and members who were deleted.
+  if (request.method === 'GET' && path === '/api/admin/evidence') {
+    const settings = await loadSettings(db, envDefaults);
+    await maybeRunDailyChecks(db, { settings, now });
+    return adminJsonRes({ ...(await listIncidents(db, now)), daily: await listDailyChecks(db), removed: await listRemovedMembers(db) });
+  }
+  if (request.method === 'POST' && path === '/api/admin/evidence') {
+    const body = await readJsonBody(request);
+    const settings = await loadSettings(db, envDefaults);
+    if (body?.dryRun) return adminJsonRes({ ok: true, evidence: await buildEvidence(db, { to: now, now, settings }) });
+    return adminJsonRes({ ok: true, id: await keepEvidenceNow(db, { note: body?.note, settings, now }) }, 201);
+  }
+  if (request.method === 'POST' && path === '/api/admin/evidence/ack') {
+    await ackIncidents(db, { now });
+    return adminJsonRes({ ok: true });
+  }
+  const removedMatch = path.match(/^\/api\/admin\/removed-members\/([^/]+)$/);
+  if (request.method === 'GET' && removedMatch) {
+    const record = await loadRemovedMember(db, safeDecodeURIComponent(removedMatch[1]));
+    return record ? adminJsonRes(record) : adminJsonRes({ error: 'Not found.' }, 404);
   }
 
   // The owner has seen the records: the banner on their board goes away, the records stay.

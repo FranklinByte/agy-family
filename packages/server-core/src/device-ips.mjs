@@ -3,7 +3,7 @@
 // is overwritten on every sync. Shown in 家庭组管理 → 设备状态, never on the public board.
 
 // Entries not seen for this long are dropped; a device keeps at most this many addresses in the owner's view.
-export const DEVICE_IP_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
+export const DEVICE_IP_RETENTION_MS = 400 * 24 * 60 * 60 * 1000;
 export const DEVICE_IP_LIST_LIMIT = 30;
 
 export const CREATE_DEVICE_IP_HISTORY_SQL = `CREATE TABLE IF NOT EXISTS device_ip_history (

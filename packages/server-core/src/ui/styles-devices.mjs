@@ -66,6 +66,20 @@ export const STYLES_DEVICES = `
   .qa-body { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
   .qa-person { width: 100%; }
   .qa-name { font-size: 12px; font-weight: 600; color: var(--ink); }
+  .ev-text { font-size: 12.5px; color: var(--body); line-height: 1.65; margin-top: 6px; }
+  .ev-text.is-warn { color: var(--warn); }
+  .ev-item { border: 1px solid var(--hairline); border-radius: 8px; padding: 9px 12px; margin-top: 8px; background: var(--surface-card); }
+  .ev-item.is-bad { border-color: var(--danger); }
+  .ev-item > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink); }
+  .ev-item h5 { font-size: 12.5px; font-weight: 600; margin: 12px 0 4px; color: var(--ink); }
+  .ev-quote { font-size: 12px; background: var(--canvas-soft); border-left: 3px solid var(--danger); padding: 6px 10px; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ev-scroll { max-height: 250px; overflow: auto; border: 1px solid var(--hairline-soft); border-radius: 6px; }
+  #pane-evidence table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 12.5px; }
+  #pane-evidence th, #pane-evidence td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--hairline-soft); vertical-align: top; }
+  #pane-evidence th { color: var(--muted); font-weight: 500; background: var(--surface-card); }
+  #pane-evidence td.mono { white-space: nowrap; }
+  #pane-evidence tr.is-flag td { background: var(--warn-bg); }
+  .ev-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .ver-quiet { font-size: 11px; color: var(--muted); letter-spacing: 0.01em; }
   .dh-errs { margin-top: 3px; }
   .dh-errs summary { cursor: pointer; color: var(--body); font-size: 11.5px; }

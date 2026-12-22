@@ -1,4 +1,4 @@
-// Unclaimed quota drops (family branch), in the owner's console under 家庭成员: stretches where the family quota fell
+// Unclaimed quota drops (family branch), in the owner's console under 证据与对账: stretches where the family quota fell
 // while nobody reported any usage, each written down for good with its evidence and a ready-to-paste text for the
 // members' group; and the banner on the owner's board when a new one turns up.
 // This is inlined into the page script as text, so it must not contain backticks, dollar-brace or backslashes.
@@ -159,7 +159,7 @@ function renderQuotaAudit(data) {
   box.style.display = 'block';
   box.innerHTML =
     '<div class="dh-head"><div>' +
-      '<span class="dh-title">' + esc(lang === 'zh' ? '额度核对' : 'Quota check') + '</span>' +
+      '<span class="dh-title">' + esc(lang === 'zh' ? '无人认领的额度' : 'Unclaimed quota') + '</span>' +
       '<span class="dh-summary ' + (standing.length ? 'is-bad' : 'is-ok') + '">' + esc(summary) + '</span>' +
       (waiting ? '<span class="dh-sub">' + esc(lang === 'zh' ? waiting + ' 段等待设备同步' : waiting + ' waiting for devices') + '</span>' : '') +
     '</div>' +
@@ -220,9 +220,9 @@ document.getElementById('quotaEvidenceBanner').addEventListener('click', async (
   if (e.target.closest('[data-qa-open]')) {
     // Opening the console loads the audit, which then scrolls to it and opens the newest record.
     quotaAuditFocusPending = true;
-    pendingAdminTab = 'members';
+    pendingAdminTab = 'evidence';
     document.getElementById('adminBtn').click();
-    if (hasAdminAuth()) activateAdminTab('members');
+    if (hasAdminAuth()) activateAdminTab('evidence');
     return;
   }
   if (!e.target.closest('[data-qa-ack]')) return;

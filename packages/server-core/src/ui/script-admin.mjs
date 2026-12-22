@@ -168,6 +168,7 @@ async function loadAdmin() {
   adminMembersCache = data.members || [];
   try { renderAdminDeviceHealth(data); } catch {}
   loadQuotaAudit();
+  loadEvidence();
   adminPricingTable = data.pricingTable || [];
   adminCustomPricing = (data.settings.customPricing && typeof data.settings.customPricing === 'object') ? { ...data.settings.customPricing } : {};
   adminServerVersion = data.serverVersion || '';
@@ -1712,7 +1713,7 @@ document.getElementById('adminMemberList').addEventListener('click', async (e) =
   if (act === 'delete') {
     const ok = await showConfirmDialog({
       title: lang === 'zh' ? '移除家庭成员' : 'Remove family member',
-      message: lang === 'zh' ? '确认移除该成员并清空其统计数据？移除后其登录会话将立即失效。' : 'Remove this member and clear their usage records? Their web session will be revoked immediately.',
+      message: lang === 'zh' ? '确认移除该成员？TA 会从看板上消失，登录立即失效。设备、登录账号、IP、异常记录和近期用量会先存档，在「证据与对账」里还能查到。' : 'Remove this member? They disappear from the board and are signed out. Their devices, accounts, addresses, events and recent usage are filed first, under Evidence.',
       confirmText: lang === 'zh' ? '确认移除' : 'Remove',
     });
     if (!ok) return;

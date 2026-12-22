@@ -383,11 +383,9 @@ function homePut(id, html) {
 function renderHome(d) {
   document.getElementById('app')?.classList.toggle('is-sub', homeOn(d));
   if (!homeOn(d)) return;
-  // For the owner: three readings missed in a row. Members see figures from each other's devices meanwhile.
-  const reader = Number(d.serverReaderAt) || 0;
-  const stopped = reader && Date.now() - reader > 35 * 60000
-    ? '<div class="hm-alert"><b>' + esc(hz('服务器从 ' + homeWhen(reader) + ' 起没读到额度', 'The server has not read the quota since ' + homeWhen(reader))) + '</b><span>' + esc(hz('份额先按车友设备的读数算，会粗一些。多半是主号在服务器上的登录过期了，重新登录一次就好。', 'Shares go by the devices of members meanwhile. Most likely the sign-in on the server has expired.')) + '</span></div>' : '';
-  homePut('home', stopped + '<section class="hm-card"><div class="hm-cars">' + HOME_POOLS.map(([k, n, i]) => homeCarPool(k, n, i, d)).join('') + '</div></section>');
+  // Only the owner gets these (script-evidence.mjs): the server cannot read the quota, a day that does not add up.
+  const notes = ownerNotes(d);
+  homePut('home', notes + '<section class="hm-card"><div class="hm-cars">' + HOME_POOLS.map(([k, n, i]) => homeCarPool(k, n, i, d)).join('') + '</div></section>');
   const models = document.querySelector?.('[data-i18n="modelTitle"]');
   if (models) models.textContent = hz('全车用了哪些模型', 'Models everyone used');
   homePut('homeWho', homeWho(d));
@@ -425,6 +423,10 @@ document.getElementById('app')?.addEventListener('click', (e) => {
   } else if (el.hasAttribute('data-hm-view')) {
     const id = at('data-hm-view') || expandedMemberId;
     if (id && (!at('data-hm-view') || id !== expandedMemberId)) toggleMemberExpand(id);
+  } else if (at('data-hm') === 'evidence') {
+    openEvidence();
+  } else if (at('data-hm') === 'evidence-ack') {
+    ackEvidence();
   } else if (at('data-hm') === 'close') {
     if (expandedMemberId) toggleMemberExpand(expandedMemberId);
   } else if (at('data-hm-tab')) {

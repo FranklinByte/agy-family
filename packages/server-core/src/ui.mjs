@@ -14,6 +14,7 @@ import { STYLES_HOME } from './ui/styles-home.mjs';
 import { SCRIPT_CONTROLS } from './ui/script-controls.mjs';
 import { SCRIPT_DEVICES } from './ui/script-devices.mjs';
 import { SCRIPT_QUOTA_AUDIT } from './ui/script-quota-audit.mjs';
+import { SCRIPT_EVIDENCE } from './ui/script-evidence.mjs';
 import { SCRIPT_NOTICES } from './ui/script-notices.mjs';
 import { renderScriptCore } from './ui/script-core.mjs';
 import { STYLES_BASE } from './ui/styles-base.mjs';
@@ -65,6 +66,7 @@ ${SCRIPT_ADMIN}
 ${SCRIPT_NOTICES}
 ${SCRIPT_DEVICES}
 ${SCRIPT_QUOTA_AUDIT}
+${SCRIPT_EVIDENCE}
 ${SCRIPT_CONTROLS}
 </script>
 </body>

@@ -100,7 +100,7 @@ else's usage is missing; (2) after the first install, fixing things must not req
   Correction (12-22): only `quota_reading_log` holds the full precision. `quota_readings` (the lows, also used for the evidence)
   is rounded to 0.1, so the evidence threshold in effect is 0.3 points, not 0.05. Left so: finer lows would be noise. A drop
   the server's readings show as back within three hours is no evidence, and an incident is recorded once.
-- **Unclaimed quota drops = evidence** (`stats/quota-audit.mjs`, 家庭组管理 → 额度核对, `GET /api/admin/quota-audit`),
+- **Unclaimed quota drops = evidence** (`stats/quota-audit.mjs`, 家庭组管理 → 证据与对账, `GET /api/admin/quota-audit`),
   reworked 2026-12-18 for the owner's plan to seat a 6th Google-family member who must not use Antigravity (no client
   for them; "上车不能用反重力，违者清退"): with every Antigravity user's devices on the client, quota that disappears
   while nobody reports anything is someone using the family account without it.
@@ -127,6 +127,23 @@ else's usage is missing; (2) after the first install, fixing things must not req
     the owner's board (`payload.quotaEvidence`, admin only) with 查看证据 / 知道了 (`POST /api/admin/quota-evidence/ack`;
     records stay). Refreshed after member syncs at most every 10 min (`maybeRefreshQuotaEvidence`, deferred) and on
     every open of 额度核对. 复制证据 gives the text for the members' group. Nothing is taken from anyone's share.
+- **Account incidents** (`stats/account-incidents.mjs`, 2026-12-22, owner: "把账号搞封了，能否记录…依次是谁在用"). When the server
+  reader fails, `scripts/server-quota-reader.mjs` posts agy's own words to `POST /api/admin/quota-reader-failure` (scrubbed of
+  addresses, tokens, query strings). `classifyReaderError` tells tos / verify / ineligible / denied / signin / network / other
+  apart (wording taken from the agy 1.6.1 binary and users' reports; a real block has not been seen here). A block is written
+  down at once, a lost sign-in or unknown error from the second failure on (a suspended Google account may look like that), a
+  dead network never. Kept for good in `account_incidents`: the 72 hours before, by ten minutes (from `quota_usage_marks`), by
+  hour, order of last use, devices, accounts, addresses, tampering, unclaimed drops. Rebuilt for a day while uploads still
+  arrive. The owner's page says what is wrong; the owner can also keep a record by hand (a member's own account was blocked:
+  the client does not recognise that yet). The page always says that the last user need not be the one to blame.
+- **Daily reconciliation** (`stats/quota-daily-check.mjs`): per Beijing day, what the Gemini week lost for good (server readings,
+  dips given back, resets inside the day) against reported usage x 0.044 points per weighted dollar (`quotaReferenceRate`).
+  The first three days with server readings: 15.4/15.2, 6.6/6.9, 5.3/6.2. Suspicious from 4 points and 30%, or over the last
+  seven judged days from 5 points and 20% (hiding any one member's usage of 12-19..21 is caught by the week, big days by the
+  day). Waits a day for devices that have not synced; never touches a share; over nearly every day = Google changed the quota.
+- **What is kept**: ten-minute marks, account states and addresses 400 days. Deleting a member first files their devices,
+  accounts, addresses, events and 120 days of hourly usage in `removed_member_records` (400 days, no e-mail, no token); if
+  that fails nothing is deleted. All of it, with 无人认领的额度, is in the console under 证据与对账 (`ui/script-evidence.mjs`).
 - **Family notices** (`packages/server-core/src/notices.mjs`, `ui/script-notices.mjs`, `ui/styles-notices.mjs`):
   the admin posts plain-text notices under 家庭组管理 → 公告管理 (`/api/admin/notices`); everyone who can open the
   board reads them from the 公告 button or at `/notices` (`GET /api/notices`, same access rule as the board).
@@ -265,7 +282,7 @@ else's usage is missing; (2) after the first install, fixing things must not req
   The unclaimed-drop audit (额度核对) keeps a departed member (marked 已下车) for stretches that began before they left,
   so what they used still claims the drops it caused (2026-12-18: wyf6492's hours had turned two drops "unclaimed").
 - **Device IP history** (`packages/server-core/src/device-ips.mjs`, table `device_ip_history`): every address a
-  device synced from, with first/last seen and sync count (kept 180 days), listed under 家庭组管理 → 设备状态 for the
+  device synced from, with first/last seen and sync count (kept 400 days), listed under 家庭组管理 → 设备状态 for the
   owner only (`/api/admin/overview` → `devices[].ipHistory`); never on the public board.
 - **New model ids** (2026-12-19, Gemini Helium = `MODEL_PLACEHOLDER_M556`–`M559`, released 12-18): an id missing from
   `MODEL_ENUM_MAP` arrives as `Model #NNNN`, gets a guessed price and counts in no weekly pool. To map one, read

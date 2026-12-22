@@ -22,7 +22,9 @@ import { ackNotices, listNotices, loadNoticeSummary, recordNoticeViews, resolveN
 import { ensureSchema } from './schema.mjs';
 import { hideSeatHandOver } from './seat-transfer.mjs';
 import { loadSelfChecks, withoutSuspects } from './self-check.mjs';
+import { incidentSummary } from './stats/account-incidents.mjs';
 import { quotaEvidenceSummary } from './stats/quota-audit.mjs';
+import { dailyCheckSummary } from './stats/quota-daily-check.mjs';
 import { SERVER_READER_DEVICE } from './stats/quota-timeline.mjs';
 import {
   buildBoardCsv,
@@ -218,6 +220,12 @@ export function createApp({
             // When the server last read the quota itself: the owner is told if it stops (the sign-in may have run out).
             const r = await db.get('SELECT MAX(observed_at) AS at FROM quota_reading_log WHERE device_id = ?', [SERVER_READER_DEVICE]);
             if (Number(r?.at)) payload.serverReaderAt = Number(r.at);
+          } catch {
+            // Optional.
+          }
+          try {
+            payload.accountIncident = await incidentSummary(db);
+            payload.dailySuspect = await dailyCheckSummary(db);
           } catch {
             // Optional.
           }

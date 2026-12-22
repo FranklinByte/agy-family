@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 
+import { SCRIPT_EVIDENCE } from '../packages/server-core/src/ui/script-evidence.mjs';
 import { SCRIPT_HOME } from '../packages/server-core/src/ui/script-home.mjs';
 import { renderDashboardHtml } from '../packages/server-core/src/ui.mjs';
 import { checkDevice, withoutSuspects } from '../packages/server-core/src/self-check.mjs';
@@ -14,7 +15,7 @@ const now = Date.now();
 const RESET = now + 4 * DAY;
 function home({ me = '', lang = 'zh', open = null, wide = false } = {}) {
   const els = {};
-  for (const id of ['app', 'home', 'homeWho', 'homePeople', 'homeView', 'homeMember', 'homeStats', 'homeDays', 'homeRules', 'rulesLine']) els[id] = { innerHTML: '', textContent: '', firstChild: null, contains: () => false, addEventListener() {}, classList: { toggle() {} }, querySelector: () => null };
+  for (const id of ['app', 'home', 'homeWho', 'homePeople', 'homeView', 'homeMember', 'homeStats', 'homeDays', 'homeRules', 'rulesLine', 'pane-evidence']) els[id] = { innerHTML: '', textContent: '', firstChild: null, contains: () => false, addEventListener() {}, classList: { toggle() {} }, querySelector: () => null };
   const ctx = vm.createContext({
     window: { innerHeight: 1000, matchMedia: () => ({ matches: wide, addEventListener() {} }) },
     lang, myMemberId: me, console, Date, Math, Number, Object, Array, Infinity, String, isFinite, lastBoardData: null, expandedMemberId: open,
@@ -23,7 +24,7 @@ function home({ me = '', lang = 'zh', open = null, wide = false } = {}) {
     ownerLast: (l) => [...l].sort((a, b) => Number(a.quotaImmune || false) - Number(b.quotaImmune || false)), compareSemver: (a, b) => (a === b ? 0 : a < b ? -1 : 1),
     document: { getElementById: (id) => els[id] || null, addEventListener() {}, activeElement: null }, localStorage: { setItem() {} },
   });
-  vm.runInContext(SCRIPT_HOME, ctx);
+  vm.runInContext(SCRIPT_HOME + SCRIPT_EVIDENCE, ctx);
   return { ctx, els, render: (d) => { ctx.renderHome(d); ctx.renderHomePeople(d); return ['home', 'homeWho', 'homePeople', 'homeMember', 'homeStats', 'homeDays', 'homeRules'].map((id) => els[id].innerHTML).join(''); } };
 }
 const key = (i) => new Date(now - i * DAY + 8 * 36e5).toISOString().slice(0, 10);
@@ -104,6 +105,12 @@ test('the owner is told when the server has stopped reading the quota', () => {
   assert.doesNotMatch(home().render({ ...d, serverReaderAt: now - 12 * 60_000 }), /没读到额度/);
   assert.match(home().render({ ...d, serverReaderAt: now - 50 * 60_000 }), /没读到额度/);
   assert.doesNotMatch(home().render(d), /没读到额度/, 'visitors are not told');
+  // Once the reader has said why, that is what the owner reads.
+  const inc = (x) => home().render({ ...d, serverReaderAt: now - 50 * 60_000, accountIncident: { id: 'i', startedAt: now - 40 * 60_000, endedAt: null, acked: false, kept: true, error: '', ...x } });
+  assert.match(inc({ kind: 'tos', error: 'TOS_VIOLATION' }), /is-bad"><b>主号的 Antigravity 可能被停用了：违规封停<.*TOS_VIOLATION.*已经存证/);
+  assert.match(inc({ kind: 'signin' }), /登录失效了.*重新登录一次/);
+  assert.match(inc({ kind: 'network', kept: false }), /连不上 Google/);
+  assert.match(home().render({ ...d, dailySuspect: { day: '2026-12-23', drop: 21, expected: 15 } }), /对账：12-23 Gemini 多掉了 6 点.*只是嫌疑/);
 });
 
 test('self-check: one quiet line when all is well; open, with the command, when the member has to do something', () => {

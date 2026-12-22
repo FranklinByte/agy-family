@@ -10,7 +10,9 @@ import {
   CREATE_QUOTA_EVIDENCE_SQL,
   CREATE_QUOTA_READINGS_SQL,
 } from './stats/quota-audit.mjs';
-import { CREATE_USAGE_MARKS_SQL } from './stats/quota-marks.mjs';
+import { CREATE_USAGE_MARKS_INDEX_SQL, CREATE_USAGE_MARKS_SQL } from './stats/quota-marks.mjs';
+import { CREATE_ACCOUNT_INCIDENTS_SQL, CREATE_REMOVED_RECORDS_SQL } from './stats/account-incidents.mjs';
+import { CREATE_DAILY_CHECKS_SQL } from './stats/quota-daily-check.mjs';
 import { CREATE_LOCK_TOLD_SQL } from './lock-told.mjs';
 import { archivePrejoinUsage } from './prejoin-usage.mjs';
 import { ADD_SEAT_COLUMNS_SQL } from './seat-transfer.mjs';
@@ -175,6 +177,10 @@ export const SCHEMA_STATEMENTS = Object.freeze([
   CREATE_QUOTA_READING_LOG_INDEX_SQL,
   CREATE_QUOTA_EVIDENCE_SQL,
   CREATE_USAGE_MARKS_SQL,
+  CREATE_USAGE_MARKS_INDEX_SQL,
+  CREATE_ACCOUNT_INCIDENTS_SQL,
+  CREATE_REMOVED_RECORDS_SQL,
+  CREATE_DAILY_CHECKS_SQL,
   CREATE_LOCK_TOLD_SQL,
   CREATE_ACCOUNT_OVERRIDES_SQL,
   CREATE_DEVICE_COUNTING_SQL,

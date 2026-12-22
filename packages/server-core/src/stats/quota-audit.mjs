@@ -13,7 +13,7 @@
 //                       reset window (devices send stale cached values, and Google's weekly figure sometimes creeps
 //                       back up): so a drop in it is always quota really spent (kept 400 days)
 //   quota_reading_log   the archive: every reading every device sent, all four pools, full precision (400 days)
-//   device_account_log  per device, which account state its syncs reported and from when to when (kept 60 days)
+//   device_account_log  per device, which account state its syncs reported and from when to when (kept 400 days)
 //   usage_buckets       hourly usage per device and model (already there)
 
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
@@ -28,7 +28,7 @@ const RESET_TOLERANCE = 10 * MIN;
 
 // Kept long enough to settle a dispute about any past week.
 export const QUOTA_READING_RETENTION_MS = 400 * DAY;
-export const ACCOUNT_LOG_RETENTION_MS = 60 * DAY;
+export const ACCOUNT_LOG_RETENTION_MS = 400 * DAY;
 // Usage of a member who was removed from the board: kept this long, so the running week still adds up.
 export const REMOVED_USAGE_KEEP_MS = 15 * DAY;
 // An unchanged reading is still stored after this long, so a later drop can be placed in a short stretch of time.
@@ -349,6 +349,42 @@ function spread(list, n) {
   return out;
 }
 
+/** Members, their devices and the devices' account states since `since`, for whereaboutsDuring. */
+export async function loadWhereabouts(db, { since }) {
+  // The owner last, as everywhere on the board. Members who handed their seat on (seat-transfer.mjs) within the
+  // window are listed for the stretches that began before they left.
+  const members = (await db.all(
+    "SELECT id, name, role, active, left_at, created_at FROM members WHERE active = 1 OR (left_at IS NOT NULL AND left_at >= ?) ORDER BY (role = 'manager') ASC, created_at ASC",
+    [since],
+  ).catch(() => db.all("SELECT id, name, role, created_at FROM members WHERE active = 1 ORDER BY (role = 'manager') ASC, created_at ASC"))) || [];
+  const devices = (await db.all(
+    `SELECT d.member_id, d.device_id, d.platform, d.last_seen_at, c.through_at FROM member_devices d
+     LEFT JOIN device_sync_coverage c ON c.member_id = d.member_id AND c.device_id = d.device_id`,
+  )) || [];
+  const accountLog = (await db.all('SELECT member_id, device_id, status, first_at, last_at FROM device_account_log WHERE last_at >= ?', [since]).catch(() => [])) || [];
+  return { members, devices, accountLog };
+}
+
+/** What every member's devices were doing in [from, to). Members who joined after `end` or left before `start` are left out. */
+export function whereaboutsDuring({ members, devices, accountLog }, { from, to, start, end, now = Date.now(), zh = true }) {
+  return members
+    .filter((m) => (!m.left_at || Number(m.left_at) > start) && (!m.created_at || Number(m.created_at) <= end))
+    .map((m) => ({
+      memberId: m.id,
+      name: m.name,
+      role: m.role,
+      ...(m.left_at ? { leftAt: Number(m.left_at) } : {}),
+      devices: devices.filter((d) => d.member_id === m.id).map((d) => deviceNote({
+        device: d,
+        accountRows: accountLog.filter((r) => r.member_id === m.id && r.device_id === d.device_id),
+        from,
+        to,
+        now,
+        zh,
+      })),
+    }));
+}
+
 /**
  * The owner's report over the last `days`. `lang` only picks the wording of the device notes.
  * Returns { generatedAt, since, rule, pools: [{ key, label, readings, from, stretches }], members } where `stretches`
@@ -360,18 +396,9 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
   void settings;
   const zh = lang !== 'en';
   const since = now - days * DAY;
-  // The owner last, as everywhere on the board. Members who handed their seat on (seat-transfer.mjs) within the
-  // window are listed for the stretches that began before they left.
-  const members = (await db.all(
-    "SELECT id, name, role, active, left_at, created_at FROM members WHERE active = 1 OR (left_at IS NOT NULL AND left_at >= ?) ORDER BY (role = 'manager') ASC, created_at ASC",
-    [since - DAY],
-  ).catch(() => db.all("SELECT id, name, role, created_at FROM members WHERE active = 1 ORDER BY (role = 'manager') ASC, created_at ASC"))) || [];
+  const ctx = await loadWhereabouts(db, { since: since - DAY });
+  const { members } = ctx;
   const nameOf = new Map(((await db.all('SELECT id, name FROM members').catch(() => [])) || []).map((m) => [m.id, m.name]));
-  const devices = (await db.all(
-    `SELECT d.member_id, d.device_id, d.platform, d.last_seen_at, c.through_at FROM member_devices d
-     LEFT JOIN device_sync_coverage c ON c.member_id = d.member_id AND c.device_id = d.device_id`,
-  )) || [];
-  const accountLog = (await db.all('SELECT member_id, device_id, status, first_at, last_at FROM device_account_log WHERE last_at >= ?', [since - DAY]).catch(() => [])) || [];
   // Everyone's usage counts as a claim, whoever reported it (a removed member's too): this errs towards "claimed".
   const rawBuckets = (await db.all(
     `SELECT member_id, device_id, bucket_hour_ms, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps
@@ -432,19 +459,7 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
       if (drop < (fine ? MIN_UNCLAIMED_PCT_FINE : MIN_UNCLAIMED_PCT)) continue;
       const from = g.start - CLAIM_LOOKBACK_MS;
       const to = g.end + CLOCK_SLACK_MS;
-      const people = members
-        .filter((m) => (!m.left_at || Number(m.left_at) > g.start) && (!m.created_at || Number(m.created_at) <= g.end))
-        .map((m) => {
-          const notes = devices.filter((d) => d.member_id === m.id).map((d) => deviceNote({
-            device: d,
-            accountRows: accountLog.filter((r) => r.member_id === m.id && r.device_id === d.device_id),
-            from,
-            to,
-            now,
-            zh,
-          }));
-          return { memberId: m.id, name: m.name, role: m.role, ...(m.left_at ? { leftAt: Number(m.left_at) } : {}), devices: notes };
-        });
+      const people = whereaboutsDuring(ctx, { from, to, start: g.start, end: g.end, now, zh });
       const open = people.some((p) => p.devices.some((d) => d.kind === 'pending'));
       // Devices that could still have been the ones using it: the evidence says so plainly.
       const unaccounted = [];

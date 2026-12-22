@@ -26,7 +26,8 @@ const POOLS = ['gemini-weekly', 'gemini-5h', '3p-weekly', '3p-5h'];
 /** `agy usage --json` → the board's quota payload buckets. Throws when the output is not usable. */
 export function bucketsFromUsage(usage) {
   const groups = usage?.command?.data?.groups;
-  if (usage?.status !== 'SUCCESS' || !Array.isArray(groups)) throw new Error('agy usage did not succeed');
+  // agy's own words are what tells a blocked account from anything else, so they go along.
+  if (usage?.status !== 'SUCCESS' || !Array.isArray(groups)) throw new Error('agy usage did not succeed: ' + JSON.stringify(usage ?? null).slice(0, 2000));
   const buckets = {};
   for (const g of groups) {
     for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
@@ -50,10 +51,25 @@ function runAgy(args, { bin, home, proxy }) {
   if (proxy) Object.assign(env, { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost' });
   return new Promise((resolve, reject) => {
     execFile(bin, args, { env, cwd: home, timeout: 120_000, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(`agy ${args.join(' ')} failed: ${String(stderr || err.message).trim().slice(0, 200)}`));
+      if (err) reject(new Error(`agy failed (${args[0]}, exit ${err.code ?? err.signal ?? '?'}${err.killed ? ', timed out' : ''}): ${[stderr, stdout].map((x) => String(x || '').trim()).filter(Boolean).join(' | ').slice(0, 2000) || 'no message'}`));
       else resolve(String(stdout));
     });
   });
+}
+
+/** Tells the board why there is no reading (account-incidents.mjs). The board keeps it without addresses or tokens. */
+export async function reportFailure({ boardUrl, adminKey, error, fetchFn = fetch }) {
+  try {
+    const res = await fetchFn(`${boardUrl}/api/admin/quota-reader-failure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey },
+      body: JSON.stringify({ error: String(error).slice(0, 5000) }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function main() {
@@ -64,10 +80,22 @@ async function main() {
   if (!bin || !home || !boardUrl || !adminKey) throw new Error('AGY_BIN, AGY_HOME, BOARD_URL and ADMIN_KEY are required');
   const opts = { bin, home, proxy: process.env.AGY_PROXY || '' };
 
-  const email = emailFromStatus(await runAgy(['login', '--status'], opts));
-  if (!email) throw new Error('agy is not signed in');
-  const observedAt = Date.now();
-  const buckets = bucketsFromUsage(JSON.parse(await runAgy(['usage', '--json'], opts)));
+  let email;
+  let observedAt;
+  let buckets;
+  try {
+    const status = await runAgy(['login', '--status'], opts);
+    email = emailFromStatus(status);
+    if (!email) throw new Error('agy is not signed in: ' + status.trim().slice(0, 500));
+    observedAt = Date.now();
+    const out = await runAgy(['usage', '--json'], opts);
+    let usage;
+    try { usage = JSON.parse(out); } catch { throw new Error('agy usage: ' + out.trim().slice(0, 2000)); }
+    buckets = bucketsFromUsage(usage);
+  } catch (err) {
+    await reportFailure({ boardUrl, adminKey, error: String(err?.message || err) });
+    throw err;
+  }
   const payload = { source: 'server-agy', observedAt, emailHash: hashEmailSha256(email), buckets };
 
   const res = await fetch(`${boardUrl}/api/admin/master-quota`, {
@@ -87,7 +115,8 @@ async function main() {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   main().catch((err) => {
-    console.error(String(err?.message || err));
+    // The system log is no place for the account's address.
+    console.error(String(err?.message || err).replace(/[^\s"'<>()]+@[^\s"'<>()]+/g, '<email>').slice(0, 600));
     process.exit(1);
   });
 }
