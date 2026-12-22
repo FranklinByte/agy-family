@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-import { codeFingerprint, fingerprintBuildDir } from '../packages/core/src/code-fingerprint.mjs';
+import { CODE_FP_ROOTS, codeFingerprint, fingerprintBuildDir, isFingerprintedPath } from '../packages/core/src/code-fingerprint.mjs';
 import { collectCodeIntegrity, hookCommandTarget } from '../packages/cli/src/diagnostics.mjs';
 import { summarizeByMember } from '../packages/server-core/src/stats/quota-audit.mjs';
 import { assessClientDevice } from '../packages/core/src/device-health.mjs';
@@ -131,4 +132,28 @@ test('unclaimed drops are summed up per member by where their devices were', () 
   assert.deepEqual(bob, { memberId: 'b', name: 'Bob', role: 'member', stretches: 3, unclaimedPct: 11.5, otherAccount: { n: 0, pct: 0 }, silent: { n: 1, pct: 6 }, reported: 0, clean: 2 });
   // Without any device the board knows nothing about what they did: out of touch.
   assert.deepEqual([cho.stretches, cho.silent, cho.clean], [1, { n: 1, pct: 4 }, 0]);
+});
+
+test('an untouched client that npm installed passes although npm changed a line ending; anything else does not', async () => {
+  const { isReleaseCode } = await import('../packages/server-core/src/client-download.mjs');
+  assert.equal(isReleaseCode('2c96ee1e53257808', '2c96ee1e53257808'), true);
+  assert.equal(isReleaseCode('2c96ee1e53257808', '7a718f20e102661c'), true, '1.0.19 as npm writes it');
+  assert.equal(isReleaseCode('2c96ee1e53257808', '7829a36d79ac310d'), false, 'the npm copy of another release');
+  assert.equal(isReleaseCode('2c96ee1e53257808', 'bbbbbbbbbbbbbbbb'), false);
+  assert.equal(isReleaseCode('', ''), false);
+  assert.equal(isReleaseCode('aaaaaaaaaaaaaaaa', undefined), false);
+});
+
+test('the client code has one line ending, so npm installs exactly what the release was fingerprinted from', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const withCrlf = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+      const child = rel + '/' + e.name;
+      if (e.isDirectory()) walk(child);
+      else if (isFingerprintedPath(child) && readFileSync(join(root, child)).includes('\r\n')) withCrlf.push(child);
+    }
+  };
+  for (const r of CODE_FP_ROOTS) walk(r);
+  assert.deepEqual(withCrlf, []);
 });

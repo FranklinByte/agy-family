@@ -5,7 +5,7 @@
 // event the owner sees, plus an alert) rather than acted on: a member can edit their own machine, and what matters is
 // that it shows. Compared only when the board knows the release's fingerprint (from its manifest, 1.0.13 on).
 
-import { knownClientCodeFp } from './client-download.mjs';
+import { isReleaseCode, knownClientCodeFp } from './client-download.mjs';
 import { randomId } from './crypto.mjs';
 import { sendDedupedAlert } from './webhooks.mjs';
 
@@ -19,7 +19,7 @@ export async function checkClientIntegrity(db, diag) {
   if (diag.code) {
     const known = await knownClientCodeFp(db, diag.build);
     if (known) {
-      diag.codeOk = diag.code === known;
+      diag.codeOk = isReleaseCode(known, diag.code);
       if (!diag.codeOk) findings.push({ kind: 'client.modified', what: 'code', expected: known });
     }
   }

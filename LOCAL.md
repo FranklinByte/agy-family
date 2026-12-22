@@ -87,6 +87,12 @@ else's usage is missing; (2) after the first install, fixing things must not req
   Desktop App hub facts. Someone who edits the client can also fake its report; the backstop stays Google's pool
   figures (额度核对, which also sums the recorded unclaimed drops by member: on another account / out of touch /
   synced with no family use).
+  1.0.17 to 1.0.19 were packed with CRLF and npm turns the CRLF after a bin file's `#!` line into LF, so an untouched
+  `npm i -g` copy had another fingerprint (a false `client.modified` for tpry344, 2026-12-23): `isReleaseCode` in
+  `client-download.mjs` knows those three. Since then `.gitattributes` keeps the tree on LF and the release script refuses CRLF.
+- **Moved conversations** (`evaluateSessionWatermarks`): when an original goes away and its branch or Side Question copy
+  goes on, the client counts the shared steps under the copy. A vanished or shrunken conversation is no `session.wipe`
+  when one conversation of the same report gained at least its steps and tokens. Seen 2026-12-23 (130 steps became 130 + 7).
 - **本周期 = the weekly quota window** (`getPeriodWindow(..., { weeklyResetAt })`, `stats/board.mjs`): the board's
   default range since 2026-12-14 (owner's request — the page used to open on 今日, which looked like a reset at
   midnight). It runs from Google's last weekly reset to now; without a known reset it falls back to the monthly

@@ -40,6 +40,28 @@ export function fmtBoardHourZh(hourMs, timezoneOffsetMin = 480) {
 const MAX_SESSION_WATERMARKS_STORED = 96;
 const MAX_SESSION_WATERMARKS_INCOMING = 64;
 
+/**
+ * A conversation's steps can move to another file: a branch or a Side Question copy goes on after its original is gone,
+ * and the client then counts the shared steps there. Nothing was deleted, so it is no evidence. Each lost conversation
+ * is matched to one conversation of the same report that gained at least its steps and its tokens since the last one;
+ * a gain is used up by what it explains, and several small conversations never add up to an explanation.
+ */
+function takeMovedConversations(lost, prevMap, incomingList) {
+  const gains = incomingList.map((cur) => ({
+    steps: cur.steps - Math.max(0, Math.floor(Number(prevMap[cur.id]?.s) || 0)),
+    tokens: cur.tokens - Math.max(0, Math.floor(Number(prevMap[cur.id]?.t) || 0)),
+  }));
+  const moved = new Set();
+  for (const l of [...lost].sort((a, b) => b.steps - a.steps)) {
+    const fits = gains.filter((g) => g.steps >= l.steps && g.tokens >= l.tokens).sort((a, b) => a.steps - b.steps)[0];
+    if (!fits || !(l.tokens > 0)) continue;
+    fits.steps -= l.steps;
+    fits.tokens -= l.tokens;
+    moved.add(l.id);
+  }
+  return moved;
+}
+
 export function evaluateSessionWatermarks({ prevJson, incomingSessions, now }) {
   const DAY_MS = 24 * 3_600_000;
   let prevMap = {};
@@ -82,6 +104,7 @@ export function evaluateSessionWatermarks({ prevJson, incomingSessions, now }) {
   let shrunkenCount = 0;
   let shrunkenSteps = 0;
 
+  const lost = [];
   const nextMap = {};
   for (const [id, rawPrev] of Object.entries(prevMap)) {
     if (!/^[a-f0-9]{8,16}$/.test(id) || !rawPrev || typeof rawPrev !== 'object') continue;
@@ -93,8 +116,7 @@ export function evaluateSessionWatermarks({ prevJson, incomingSessions, now }) {
 
     if (cur) {
       if (!alreadyFlagged && prevS >= 8 && cur.steps <= prevS - 5 && cur.steps < prevS * 0.75) {
-        shrunkenCount += 1;
-        shrunkenSteps += prevS - cur.steps;
+        lost.push({ id, steps: prevS - cur.steps, tokens: Math.max(0, prevT - cur.tokens), cur });
         nextMap[id] = { s: Math.max(prevS, cur.steps), t: Math.max(prevT, cur.tokens), ts: Math.max(prevTs, cur.lastTsMs), f: 1 };
       } else {
         nextMap[id] = {
@@ -107,12 +129,26 @@ export function evaluateSessionWatermarks({ prevJson, incomingSessions, now }) {
     } else {
       const withinSafeWindow = prevTs >= recentWindowStart && (!hitCap || prevTs > minIncomingTs);
       if (!alreadyFlagged && withinSafeWindow && prevS >= 8) {
-        vanishedCount += 1;
-        vanishedSteps += prevS;
+        lost.push({ id, steps: prevS, tokens: prevT, cur: null });
         nextMap[id] = { s: prevS, t: prevT, ts: prevTs, f: 1 };
       } else if (prevTs >= now - 35 * DAY_MS) {
         nextMap[id] = { s: prevS, t: prevT, ts: prevTs, ...(alreadyFlagged ? { f: 1 } : {}) };
       }
+    }
+  }
+
+  const moved = takeMovedConversations(lost, prevMap, incomingList);
+  for (const l of lost) {
+    if (moved.has(l.id)) {
+      // Forget the old mark: the steps are followed under their new conversation, and may come back here.
+      if (l.cur) nextMap[l.id] = { s: l.cur.steps, t: l.cur.tokens, ts: l.cur.lastTsMs };
+      else delete nextMap[l.id];
+    } else if (l.cur) {
+      shrunkenCount += 1;
+      shrunkenSteps += l.steps;
+    } else {
+      vanishedCount += 1;
+      vanishedSteps += l.steps;
     }
   }
 

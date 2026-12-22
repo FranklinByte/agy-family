@@ -1,0 +1,3 @@
+# One line ending everywhere. A client release is packed from this working tree, and npm rewrites a CRLF after the
+# `#!` line when it installs a package: the installed code would then no longer match the release's fingerprint.
+* text=auto eol=lf

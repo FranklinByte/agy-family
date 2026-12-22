@@ -20,7 +20,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FAMILY_VERSION } from '../packages/core/src/local-build.mjs';
-import { codeFingerprint } from '../packages/core/src/code-fingerprint.mjs';
+import { codeFingerprint, isFingerprintedPath } from '../packages/core/src/code-fingerprint.mjs';
 import { readNpmTarball } from '../packages/cli/src/managed-install.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -95,6 +95,11 @@ for (const required of ['packages/core/src/oauth-client.json', 'packages/cli/src
 
 // 4. Manifest + stable-name copy.
 const bytes = readFileSync(tarball);
+const packedFiles = readNpmTarball(bytes);
+// npm rewrites a CRLF after a bin file's `#!` line on install, so the installed code would not match codeFp and the
+// board would report an untouched client as modified (1.0.17 to 1.0.19). .gitattributes keeps this tree on LF.
+const withCrlf = packedFiles.filter((f) => isFingerprintedPath(f.path) && f.data.includes('\r\n')).map((f) => f.path);
+if (withCrlf.length) fail(`${withCrlf.length} packed file(s) have Windows line endings (${withCrlf.slice(0, 3).join(', ')}). Convert them to LF and build again.`);
 const manifest = {
   name: 'agy-family',
   version: label,
@@ -102,7 +107,7 @@ const manifest = {
   size: bytes.length,
   sha256: createHash('sha256').update(bytes).digest('hex'),
   // Fingerprint of the client code in this build; members' clients report theirs and the board compares them.
-  codeFp: codeFingerprint(readNpmTarball(bytes)),
+  codeFp: codeFingerprint(packedFiles),
   publishedAt: new Date().toISOString(),
 };
 if (!/^[a-f0-9]{16}$/.test(manifest.codeFp)) fail('Could not fingerprint the client code in the tarball.');

@@ -8,7 +8,7 @@
 // skips the rollback and odometer alarms, and records how much came off. Only the released code may do this (its
 // fingerprint matches the build's), and only once per device and revision.
 
-import { knownClientCodeFp } from './client-download.mjs';
+import { isReleaseCode, knownClientCodeFp } from './client-download.mjs';
 import { UPSERT_BUCKET_SQL } from './http-utils.mjs';
 import { PREJOIN_TABLE } from './prejoin-usage.mjs';
 
@@ -92,7 +92,7 @@ export async function decideRecount(db, { body, member, deviceId, deviceDiag, ac
   let codeOk = sameBuild ? diag.codeOk : undefined;
   if (sameBuild && typeof codeOk !== 'boolean' && diag.code) {
     const known = await knownClientCodeFp(db, diag.build);
-    if (known) codeOk = diag.code === known;
+    if (known) codeOk = isReleaseCode(known, diag.code);
   }
   if (typeof codeOk !== 'boolean') return { recount: false, settle: false, row };
   return codeOk ? { recount: true, settle: true, row } : { recount: false, settle: true, declined: true, row };

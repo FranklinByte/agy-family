@@ -208,6 +208,20 @@ export async function knownClientCodeFp(db, label) {
   }
 }
 
+// Three releases were packed with Windows line endings, and npm turns the one after a bin file's `#!` line into LF when
+// it installs a package (`npm i -g …/agy-family.tgz`; the client's own updates write the files as packed). Release
+// fingerprint → the fingerprint npm's untouched copy has. Releases after 1.0.19 are packed with LF and need no entry.
+const NPM_INSTALLED_FPS = new Map([
+  ['07bbf983fd682bee', 'f6b7e42368ae63c3'], // 1.0.17
+  ['e6bdfc4cb6672ea4', '7829a36d79ac310d'], // 1.0.18
+  ['2c96ee1e53257808', '7a718f20e102661c'], // 1.0.19
+]);
+
+/** Is `code` the fingerprint of the release's untouched code, however it was installed? */
+export function isReleaseCode(releaseFp, code) {
+  return Boolean(releaseFp && code) && (code === releaseFp || code === NPM_INSTALLED_FPS.get(releaseFp));
+}
+
 // The labels are also kept in the board's database. Each Worker instance has its own memory, and a fresh one
 // starts empty; with the database every instance answers with the newest label any instance has seen.
 export const CREATE_CLIENT_BUILDS_SQL = `CREATE TABLE IF NOT EXISTS client_builds (
