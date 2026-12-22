@@ -539,6 +539,17 @@ async function loadMemberDetail(memberId, opts) {
 
     // ---- Subscription mode: what a member needs at a glance ----
     const subQ = isSubMode && q.subscription ? q.subscription : null;
+    // What a day took of the weekly quota: from the quota readings inside this cycle (the figures of 这周每天用掉多少额度),
+    // from reference cost for the days before it, which have no readings any more.
+    const dayPoolPct = (x, key) => {
+      const p = subQ && subQ[key];
+      if (!p || !x) return 0;
+      const at = Number(x.dayStartMs) || 0;
+      if (p.daily && Number(p.cycleStartMs) > 0 && at + 86_400_000 > Number(p.cycleStartMs)) {
+        return Number(p.daily[new Date(at + boardTzOffsetMin * 60000).toISOString().slice(0, 10)]) || 0;
+      }
+      return (Number(key === 'gemini' ? x.geminiUsd : x.thirdPartyUsd) || 0) * (Number(p.ratePctPerUsd) || 0);
+    };
     const memberLock = d.lock || null;
     const poolLockedFor = (poolKey) => Boolean(memberLock?.locked &&
       (!Array.isArray(memberLock.lockedPools) || memberLock.lockedPools.length === 0 || (poolKey && memberLock.lockedPools.includes(poolKey))));
@@ -580,13 +591,13 @@ async function loadMemberDetail(memberId, opts) {
         // Pace from the last three days (today included), not from the start of the week: a member who used a lot
         // early on and then stopped was told they were heading over the share (owner, 2026-12-17). Until the week is
         // three days old, the week so far is the window.
-        const usdKey = poolObj.poolKey === 'thirdParty' ? 'thirdPartyUsd' : 'geminiUsd';
+        const dayKey = poolObj.poolKey === 'thirdParty' ? 'thirdParty' : 'gemini';
         const ratePct = Number(poolObj.ratePctPerUsd) || 0;
         const days3 = Array.isArray(d.daily7d) ? d.daily7d.slice(-3) : [];
         const winStart = days3.length === 3 ? Number(days3[0].dayStartMs) || 0 : 0;
-        const recent = ratePct > 0 && winStart > 0 && start > 0 && winStart >= start && winStart < nowMs;
+        const recent = (ratePct > 0 || poolObj.daily) && winStart > 0 && start > 0 && winStart >= start && winStart < nowMs;
         const winMs = recent ? nowMs - winStart : elapsed;
-        const winPct = recent ? days3.reduce((s, x) => s + (Number(x[usdKey]) || 0), 0) * ratePct : used;
+        const winPct = recent ? days3.reduce((s, x) => s + dayPoolPct(x, dayKey), 0) : used;
         const basis = recent
           ? (lang === 'zh' ? '按最近 3 天的节奏' : 'At the pace of the last 3 days')
           : (lang === 'zh' ? '按本周目前的节奏' : 'At the pace so far this week');
@@ -794,10 +805,7 @@ async function loadMemberDetail(memberId, opts) {
         '</div>' +
       '</div>';
 
-    const rateG = Number(subQ?.gemini?.ratePctPerUsd) || 0;
-    const rateC = Number(subQ?.thirdParty?.ratePctPerUsd) || 0;
-    const toPoolPct = (usd, rate) => Math.round((Number(usd) || 0) * rate * 100) / 100;
-    const dayPools = d7List.map((x) => ({ g: toPoolPct(x.geminiUsd, rateG), c: toPoolPct(x.thirdPartyUsd, rateC) }));
+    const dayPools = d7List.map((x) => ({ g: Math.round(dayPoolPct(x, 'gemini') * 100) / 100, c: Math.round(dayPoolPct(x, 'thirdParty') * 100) / 100 }));
     const fmtDayPct = (v) => (v <= 0 ? '0%' : v < 0.1 ? '<0.1%' : (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + '%');
     // A share is weekly per pool, so a day's fair use is a seventh of it.
     const dailyAllow = !q.immune && quotaPct > 0 ? Math.round((quotaPct / 7) * 10) / 10 : 0;
@@ -879,7 +887,7 @@ async function loadMemberDetail(memberId, opts) {
     const estTip = lang === 'zh' ? '未知新模型枚举，按保守参考单价估算' : 'Fallback model pricing';
     const modList = d.modelBreakdown || [];
     const modRows = modList.length
-      ? '<div class="detail-model-list">' + modList.slice(0, 4).map((m, i) => {
+      ? '<div class="detail-model-list">' + modList.slice(0, 8).map((m, i) => {
           const rTip = m.rate ? (lang === 'zh' ? '单价 (每 1M In/Out/Cache)：' : 'Rate/1M: ') + fmtRateShort(m.rate) : '';
           const c = CURSOR_TIMELINE_COLORS[i % CURSOR_TIMELINE_COLORS.length];
           const w = Math.max(3, Math.min(100, Number(m.sharePct) || 0));
@@ -995,6 +1003,7 @@ async function loadMemberDetail(memberId, opts) {
           }
           body = parts.join(lang === 'zh' ? '，加上 ' : ', plus ') + (lang === 'zh' ? '，合计 ≈ ' : ', total ≈ ') + used + '%';
         }
+        if (lang === 'zh' && memberId !== myMemberId) body = body.split('你').join('TA'); // anyone can open anyone
         return '<div class="audit-formula"><span class="audit-fam">' + famLabelHtml(fam) + '</span><span class="audit-formula-body">' + esc(body) + '</span></div>';
       };
       const dayRowsHtml = d7List.map((x, idx) => {
@@ -1021,8 +1030,9 @@ async function loadMemberDetail(memberId, opts) {
       const hourAxis = hourly.map((h, i) => '<span>' + (i % 6 === 0 ? String(new Date(Number(h.hourMs)).getHours()).padStart(2, '0') + ':00' : '') + '</span>').join('');
       const thinkTxt = (tb.thinkingTokens || 0) > 0 ? (lang === 'zh' ? '（含思考 ' + fmtTok(tb.thinkingTokens) + '）' : ' (incl. thinking ' + fmtTok(tb.thinkingTokens) + ')') : '';
       const auditSummary = periodLbl + ' ' + (d.periodSteps || 0) + (lang === 'zh' ? ' 轮 · ' : ' steps · ') + fmtTok(d.periodTokens || 0) + ' tokens · ' + (lang === 'zh' ? '参考 ' : 'ref ') + fmtUsd(d.periodUsd || 0);
-      let auditOpen = false;
-      try { auditOpen = localStorage.getItem('agf_audit_open') === '1'; } catch {}
+      // Whoever opens the details came to look: this part is open too, until they close it.
+      let auditOpen = true;
+      try { auditOpen = localStorage.getItem('agf_audit_open') !== '0'; } catch {}
       auditSectHtml =
         '<details class="audit-sect"' + (auditOpen ? ' open' : '') + '>' +
           '<summary><span class="audit-title">' + esc(lang === 'zh' ? '核对明细' : 'Check the numbers') + '</span>' +
@@ -1125,7 +1135,8 @@ async function loadMemberDetail(memberId, opts) {
       });
     }
 
-    focusedMemberDetail = d;
+    // Our page keeps the charts below on everyone: they are out of sight when a row is opened.
+    focusedMemberDetail = homeOn(lastBoardData) ? null : d;
     if (lastBoardData) {
       renderActivityChart(lastBoardData);
       renderModelBreakdown(lastBoardData);
@@ -1336,6 +1347,7 @@ function syncSortHeaders() {
 }
 
 function renderMemberRows(d) {
+  if (renderHomePeople(d)) return; // our boards: script-home.mjs
   syncSortHeaders();
   const tbody = document.getElementById('memberRows');
   const ribbonStrip = document.getElementById('ribbonStrip');

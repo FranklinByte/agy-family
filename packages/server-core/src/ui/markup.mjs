@@ -55,7 +55,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   </div>
 </header>
 
-<main class="shell" id="app">
+<main class="shell is-sub" id="app">
   <!-- Optional Single-Line Reconciliation Notice -->
   <div class="callout" role="status" id="noticeBanner"></div>
   <div class="callout" role="status" id="deviceHealthBanner"></div>
@@ -63,59 +63,10 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   <div class="callout" role="status" id="coverageBanner"></div>
   <div class="callout" role="status" id="myStatusBanner"></div>
 
-  <div id="home"><div class="hm-grid" aria-hidden="true"><div class="hm-side"><section class="hm-me is-pick"><div class="skel" style="width:88px;height:12px"></div><div class="skel" style="width:72%;height:26px;margin-top:14px"></div><div class="skel" style="width:90%;height:13px;margin-top:12px"></div><div class="skel" style="width:100%;height:74px;margin-top:20px"></div></section></div><div class="hm-main"><section class="hm-card" style="padding:20px"><div class="skel" style="width:100%;height:62px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div><div class="skel" style="width:100%;height:30px;margin-top:18px"></div></section></div></div></div>
+  <!-- .only-sub: boards that read the owner's real quota (all of ours). .only-classic: the upstream table, for boards that do not. -->
+  <div id="home" class="only-sub"><section class="hm-card" aria-hidden="true" style="padding:20px"><div class="skel" style="width:120px;height:14px"></div><div class="skel" style="width:100%;height:58px;margin-top:16px"></div></section></div>
 
-  <details class="full-board" id="fullBoard">
-  <summary><span data-i18n="fullBoard">完整数据：Tokens、参考金额、每小时走势、模型价格</span><svg class="hm-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
-  <div class="header-controls">
-    <div class="range-picker" id="rangePicker">
-      <button type="button" class="range-trigger" id="rangeTrigger" aria-haspopup="dialog" aria-expanded="false">
-        <svg class="range-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <rect x="2" y="3.2" width="12" height="10.8" rx="2" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M2 6.5H14M5.3 1.8V4.2M10.7 1.8V4.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-        </svg>
-        <span class="range-label" id="rangeLabel">今日</span>
-        <span class="range-dates mono" id="rangeDates"></span>
-        <svg class="range-chev" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M4.5 6.5L8 10L11.5 6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
-      <div class="range-popover" id="rangePopover" role="dialog" aria-label="Date range">
-        <div class="range-presets" id="periodPresets">
-          <div class="range-presets-title" id="rangePresetsTitle">快捷范围</div>
-          <button type="button" data-p="today" data-i18n="today">今日</button>
-          <button type="button" data-p="yesterday" id="presetYesterdayBtn">昨日</button>
-          <button type="button" data-p="7d" data-i18n="week">近 7 天</button>
-          <button type="button" data-p="cycle" class="active" data-i18n="cycle" title="从本周额度重置时算起，和周额度对齐">本周期</button>
-          <button type="button" data-p="30d" data-i18n="days30">30 天</button>
-        </div>
-        <div class="range-cal">
-          <div class="cal-head">
-            <button type="button" class="cal-nav-btn" id="calPrevBtn" aria-label="Previous month">‹</button>
-            <span class="cal-month-title mono" id="calMonthTitle"></span>
-            <button type="button" class="cal-nav-btn" id="calNextBtn" aria-label="Next month">›</button>
-          </div>
-          <div class="cal-weekdays" id="calWeekdays"></div>
-          <div class="cal-days" id="calDays"></div>
-          <div class="cal-foot">
-            <span class="cal-summary mono" id="calSummary"></span>
-            <button type="button" class="btn btn-primary btn-sm" id="calApplyBtn">应用</button>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="seg-group" id="sourceFilter">
-      <button data-src="all" class="active" data-i18n="srcAll">全部</button>
-      <button data-src="desktop" data-i18n="srcIde">桌面 IDE</button>
-      <button data-src="cli">CLI</button>
-      <button data-src="orca" hidden>Orca</button>
-      <button data-src="t3code" hidden>T3 Code</button>
-      <button data-src="acp" hidden>ACP</button>
-    </div>
-  </div>
-
-  <!-- Row 1: metric cards -->
-  <section class="kpi-grid">
+  <section class="kpi-grid only-classic">
     <button type="button" class="kpi-card clickable" id="masterQuotaBtn">
       <div class="kpi-head">
         <span id="kpiMasterTitle" data-i18n="kpiMaster">主号订阅额度</span>
@@ -160,16 +111,63 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
     </div>
   </section>
 
-  <!-- Row 2: Left Member Ledger + Right Telemetry Stack -->
-  <section class="workspace-grid">
-    <div class="panel-card">
-      <div class="panel-load-line" aria-hidden="true"></div>
-      <div class="panel-head">
-        <div class="panel-title-wrap">
-          <h2 class="panel-h2" data-i18n="membersPanelTitle">成员配额与已上报用量</h2>
-          <span class="panel-caption" id="rulesLine"></span>
+  <!-- Everyone, one row each; a row opens that member's details in place -->
+  <section class="panel-card hm-members" id="membersPanel">
+    <div class="panel-load-line" aria-hidden="true"></div>
+    <div class="hm-members-head">
+      <div class="hm-title"><h2 data-i18n="membersTitle">家庭成员</h2><span id="rulesLine"></span></div>
+      <div class="header-controls">
+        <div class="range-picker" id="rangePicker">
+          <button type="button" class="range-trigger" id="rangeTrigger" aria-haspopup="dialog" aria-expanded="false">
+            <svg class="range-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2" y="3.2" width="12" height="10.8" rx="2" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M2 6.5H14M5.3 1.8V4.2M10.7 1.8V4.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+            <span class="range-label" id="rangeLabel">今日</span>
+            <span class="range-dates mono" id="rangeDates"></span>
+            <svg class="range-chev" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 6.5L8 10L11.5 6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <div class="range-popover" id="rangePopover" role="dialog" aria-label="Date range">
+            <div class="range-presets" id="periodPresets">
+              <div class="range-presets-title" id="rangePresetsTitle">快捷范围</div>
+              <button type="button" data-p="today" data-i18n="today">今日</button>
+              <button type="button" data-p="yesterday" id="presetYesterdayBtn">昨日</button>
+              <button type="button" data-p="7d" data-i18n="week">近 7 天</button>
+              <button type="button" data-p="cycle" class="active" data-i18n="cycle" title="从本周额度重置时算起，和周额度对齐">本周期</button>
+              <button type="button" data-p="30d" data-i18n="days30">30 天</button>
+            </div>
+            <div class="range-cal">
+              <div class="cal-head">
+                <button type="button" class="cal-nav-btn" id="calPrevBtn" aria-label="Previous month">‹</button>
+                <span class="cal-month-title mono" id="calMonthTitle"></span>
+                <button type="button" class="cal-nav-btn" id="calNextBtn" aria-label="Next month">›</button>
+              </div>
+              <div class="cal-weekdays" id="calWeekdays"></div>
+              <div class="cal-days" id="calDays"></div>
+              <div class="cal-foot">
+                <span class="cal-summary mono" id="calSummary"></span>
+                <button type="button" class="btn btn-primary btn-sm" id="calApplyBtn">应用</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="seg-group" id="sourceFilter">
+          <button data-src="all" class="active" data-i18n="srcAll">全部</button>
+          <button data-src="desktop" data-i18n="srcIde">桌面 IDE</button>
+          <button data-src="cli">CLI</button>
+          <button data-src="orca" hidden>Orca</button>
+          <button data-src="t3code" hidden>T3 Code</button>
+          <button data-src="acp" hidden>ACP</button>
         </div>
       </div>
+    </div>
+    <div class="only-sub">
+      <div id="homeWho"></div>
+      <div id="homePeople" class="hm-people"><div class="hm-skel-row"><div class="skel" style="width:70%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div></div><div class="hm-skel-row"><div class="skel" style="width:70%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div></div><div class="hm-skel-row"><div class="skel" style="width:70%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div></div><div class="hm-skel-row"><div class="skel" style="width:70%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div></div><div class="hm-skel-row"><div class="skel" style="width:70%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div><div class="skel" style="width:100%;height:34px"></div></div></div>
+    </div>
+    <div class="only-classic">
       <div class="ribbon-strip" id="ribbonStrip">
         <div class="ribbon-track" id="shareRibbon"></div>
         <div class="legend-list" id="shareLegend"></div>
@@ -189,8 +187,13 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         </table>
       </div>
     </div>
+  </section>
 
-    <div class="telemetry-col">
+  <!-- When it was used, and on what -->
+  <div id="homeStats" class="only-sub"></div>
+  <section class="hm-charts">
+    <div class="hm-charts-col">
+      <div id="homeDays" class="only-sub"></div>
       <div class="panel-card">
         <div class="panel-load-line" aria-hidden="true"></div>
         <div class="panel-head">
@@ -210,7 +213,8 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
           </div>
         </div>
       </div>
-
+    </div>
+    <div class="hm-charts-col">
       <div class="panel-card">
         <div class="panel-head">
           <h2 class="panel-h2" data-i18n="modelTitle">模型使用占比</h2>
@@ -223,8 +227,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
       </div>
     </div>
   </section>
-
-  </details>
+  <div id="homeRules" class="only-sub"></div>
 
   <footer class="foot">
     <span data-i18n="privacyNote">隐私承诺：客户端仅只读扫描本地 SQLite 数值元数据，绝不上传 Prompt、代码、文件路径或 Google 凭据。</span>

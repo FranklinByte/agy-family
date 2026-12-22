@@ -12,22 +12,24 @@ import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 const DAY = 864e5;
 const now = Date.now();
 const RESET = now + 4 * DAY;
-function home({ me = '', lang = 'zh' } = {}) {
-  const el = { innerHTML: '', firstChild: null, contains: () => false, addEventListener() {}, open: false };
+function home({ me = '', lang = 'zh', open = null } = {}) {
+  const els = {};
+  for (const id of ['app', 'home', 'homeWho', 'homePeople', 'homeStats', 'homeDays', 'homeRules', 'rulesLine']) els[id] = { innerHTML: '', textContent: '', firstChild: null, contains: () => false, addEventListener() {}, classList: { toggle() {} }, querySelector: () => null };
   const ctx = vm.createContext({
-    lang, myMemberId: me, console, Date, Math, Number, Object, Array, Infinity, String, isFinite, lastBoardData: null, expandedMemberId: null,
+    lang, myMemberId: me, console, Date, Math, Number, Object, Array, Infinity, String, isFinite, lastBoardData: null, expandedMemberId: open,
     esc: (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'), fmtAgo: () => '3 小时前', FAM_ICON_SVG: { gemini: '', claude: '' },
+    fmtTok: (n) => n + ' tok', fmtUsd: (n) => '$' + n, regionName: (x) => x || '', sourceParts: () => [], renderClientStateTag: () => '', renderDeviceLagChip: () => '',
     ownerLast: (l) => [...l].sort((a, b) => Number(a.quotaImmune || false) - Number(b.quotaImmune || false)), compareSemver: (a, b) => (a === b ? 0 : a < b ? -1 : 1),
-    document: { getElementById: (id) => (id === 'home' ? el : null), addEventListener() {}, activeElement: null }, localStorage: { setItem() {} },
+    document: { getElementById: (id) => els[id] || null, addEventListener() {}, activeElement: null }, localStorage: { setItem() {} },
   });
   vm.runInContext(SCRIPT_HOME, ctx);
-  return { ctx, render: (d) => { ctx.renderHome(d); return el.innerHTML; } };
+  return { ctx, els, render: (d) => { ctx.renderHome(d); ctx.renderHomePeople(d); return ['home', 'homeWho', 'homePeople', 'homeStats', 'homeDays', 'homeRules'].map((id) => els[id].innerHTML).join(''); } };
 }
 const key = (i) => new Date(now - i * DAY + 8 * 36e5).toISOString().slice(0, 10);
 const pool = (used, extra = {}) => ({ available: true, memberQuotaPct: 25, memberPoolPct: used, poolConsumedPct: 40, poolRemainingPct: 60, resetAt: RESET, cycleStartMs: RESET - 7 * DAY, daily: {}, audit: {}, ...extra });
 const member = (name, g, c, extra = {}) => ({ id: name, name, color: '#123', quotaPct: 25, subscriptionUsage: { gemini: g, thirdParty: c }, lock: { locked: false }, recentDevices: [], accountStatus: 'verified', ...extra });
 const data = (members, extra = {}) => ({ summary: { quotaMode: 'subscription' }, rules: { timezoneOffsetMin: 480 }, members, clientBuilds: { stable: '1.0.17' }, viewer: {}, ...extra });
-const answer = (m, extra) => { const h = home({ me: m.name }).render(data([m, member('Other', pool(1), pool(1))], extra)); return [/<h2>(.*?)<\/h2>/.exec(h)[1], /<\/h2><p>(.*?)<\/p>/.exec(h)[1], h]; };
+const answer = (m, extra) => { const h = home({ me: m.name }).render(data([m, member('Other', pool(1), pool(1))], extra)); const v = /class="hm-verdict"><b>(.*?)<\/b><span>(.*?)<\/span>/.exec(h); return [v[1], v[2], h]; };
 
 test('the first line answers: can I go on using it, and until when', () => {
   let [t, b] = answer(member('Ann', pool(5, { daily: { [key(1)]: 2 } }), pool(0)));
@@ -50,12 +52,32 @@ test('the first line answers: can I go on using it, and until when', () => {
   assert.equal(t, '你是主号，不设份额');
 });
 
-test('a visitor who has not said who they are is asked once, and still sees the whole family', () => {
-  const h = home().render(data([member('Ann', pool(5), pool(0)), member('Ben', pool(3), pool(2))]));
+test('everyone is listed at once, with their figures, whoever is looking', () => {
+  const d = data([member('Own', pool(0), pool(0), { quotaImmune: true }), member('Ann', pool(5), pool(0), { usedTokens: 700, steps: 3, usedUsd: 2 }), member('Ben', pool(12.5), pool(2))]);
+  const order = (h) => [...h.matchAll(/hm-person-row" data-member-id="(\w+)"/g)].map((x) => x[1]);
+  let h = home().render(d);
+  assert.deepEqual(order(h), ['Ben', 'Ann', 'Own'], 'most of the share used first, the owner last');
   assert.match(h, /你是哪位？/);
-  assert.match(h, /data-hm-me="Ann"/);
-  assert.match(h, /每个人用了多少/);
-  assert.match(h, /还剩 <strong>60%<\/strong>/);
+  assert.equal(h.split('详情<').length, 4, 'each row says where its details are');
+  for (const t of ['12.5%', '剩 12.5%', '700 tok', '3 轮 · 参考 $2', '还剩 <strong>60%</strong>']) assert.ok(h.includes(t), t);
+  h = home({ me: 'Ann' }).render(d);
+  assert.deepEqual(order(h), ['Ann', 'Ben', 'Own'], 'the reader first');
+  assert.doesNotMatch(h, /你是哪位？/);
+  assert.equal(order(home({ me: 'Own' }).render(d)).at(-1), 'Own');
+});
+
+test('a row that is open holds the details right below it', () => {
+  const d = data([member('Ann', pool(5), pool(0)), member('Ben', pool(3), pool(2))]);
+  assert.doesNotMatch(home().render(d), /detail-cell-/);
+  const h = home({ open: 'Ben' }).render(d);
+  assert.match(h, /data-member-id="Ben".*aria-expanded="true".*id="detail-cell-Ben"/);
+  assert.equal(h.split('id="detail-cell-').length, 2);
+});
+
+test('a locked pool says so in its own column', () => {
+  const h = home().render(data([member('Ann', pool(26), pool(3), { lock: { locked: true, source: 'auto-quota', lockedPools: ['gemini'], until: RESET } })]));
+  assert.match(h, /26%<\/b><small>\/ 25%<\/small><span>已锁/);
+  assert.match(h, /3%<\/b><small>\/ 25%<\/small><span>剩 22%/);
 });
 
 test('the owner is told when the server has stopped reading the quota', () => {
@@ -124,9 +146,12 @@ test('signed in with /family open, a member gets their own device checks and nob
 
 test('the page keeps every control the scripts wire up, and its script parses', () => {
   const html = renderDashboardHtml();
-  for (const id of ['home', 'fullBoard', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
+  for (const id of ['home', 'homeWho', 'homePeople', 'homeStats', 'homeDays', 'homeRules', 'refreshBtn', 'autoRefreshSelect', 'rangeTrigger', 'sourceFilter', 'noticeBtn', 'guideBtn', 'adminBtn', 'langBtn', 'themeBtn', 'exportCsvBtn', 'boardVersionBadge', 'memberRows', 'hourlyChart', 'modelList']) {
     assert.equal(html.split(' id="' + id + '"').length, 2, id);
   }
+  // Members, their details and the charts are on the page itself, not inside something to be unfolded first.
+  const main = html.slice(html.indexOf('<main'), html.indexOf('</main>'));
+  assert.doesNotMatch(main, /<details/);
   new vm.Script(html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>')));
 });
 
@@ -142,4 +167,23 @@ test('the page itself scrolls: nothing pins it to one screen', () => {
     if (!names.includes('html')) assert.doesNotMatch(body, /(^|[;\s])(height|max-height):\s*100/, sel.trim());
   }
   assert.ok(seen > 2);
+});
+
+test('本周期 in a member\'s details is the week the board shows, not the calendar month', async () => {
+  const db = createSqliteAdapter(':memory:');
+  const app = createApp({ db, adminKey: 'k', fetchFn: async () => new Response('{}') });
+  const call = async (path, method = 'GET', body, headers = {}) => (await app(new Request('https://b.example.com' + path, { method, headers: { 'X-Admin-Key': 'k', 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined }))).json();
+  const ann = await call('/api/admin/members', 'POST', { name: 'Ann' });
+  await db.run('UPDATE members SET created_at = ?', [Date.now() - 20 * DAY]); // usage from before joining is kept apart
+  const H = 36e5;
+  const hour = Math.floor(Date.now() / H) * H;
+  const reset = hour + 5 * 24 * H; // the week began two days ago
+  const buckets = [[hour - H, 4], [hour - 72 * H, 9]].map(([hourMs, steps]) => ({ hourMs, source: 'cli', model: 'Gemini 4 Neon', inputTokens: 1000, outputTokens: 10, cacheReadTokens: 0, thinkingTokens: 0, steps, estUsd: 1 }));
+  const sent = await call('/api/sync', 'POST', { deviceId: 'dev_ann_000001', client: { kind: 'cli', version: '1.0.17' }, syncedAt: Date.now(), usageThroughAt: Date.now(), lookbackDays: 7, odometer: { dbFiles: 1, allTimeSteps: 13, allTimeTokens: 2020 }, buckets }, { Authorization: 'Bearer ' + ann.token });
+  await call('/api/admin/master-quota', 'POST', { geminiWeeklyPct: 90, geminiWeeklyResetAt: reset, thirdPartyWeeklyPct: 100, thirdPartyWeeklyResetAt: reset });
+  assert.equal(sent.error, undefined);
+  const board = await call('/api/board?period=cycle');
+  const detail = await call('/api/board/member/' + ann.member.id + '?period=cycle');
+  assert.equal(board.members[0].steps, 4);
+  assert.equal(detail.periodSteps, 4);
 });

@@ -1,15 +1,17 @@
-// The page members land on (family branch, 2026-12-22). Most visits last half a minute, so it answers, in this order: can I
-// go on using it (and until when), is my device set up right, how much is left for everyone, who used what. Everything else
-// is folded: each day, how shares are worked out, models and prices, and the full dashboard as it was.
+// The page members land on (family branch, 2026-12-22): what is left for everyone, then every member in a row with their
+// figures in plain sight. A click anywhere on a row, or on its 详情 button, opens that member's full details in place.
+// Whoever has said who they are is listed first, with one sentence (can I go on, until when) and their device check.
+// Then when it was used and on what. Nothing about members is folded away: the first version hid the details two levels
+// deep and the owner could not find them.
 // This is inlined into the page script as text, so it must not contain backticks, dollar-brace or backslashes.
 
 export const SCRIPT_HOME = `// --- Home ---
-let homeOpenId = '';
 let homeTrendPool = 'gemini';
 let homePicking = false;
-let homeLastHtml = '';
+const homeHtml = {};
 const homeFolds = {};
 const HOME_POOLS = [['gemini', 'Gemini', 'gemini'], ['thirdParty', 'Claude', 'claude']];
+const HOME_CHEV = '<svg class="hm-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const hz = (zh, en) => (lang === 'zh' ? zh : en);
 const homeRound = (v) => Math.round((Number(v) || 0) * 10) / 10;
 const homePct = (v) => homeRound(v) + '%';
@@ -96,25 +98,6 @@ function homeVerdict(m, d) {
   const resetAt = Math.min(...pools.map(([, p]) => Number(p.resetAt) || Infinity));
   return { tone: 'ok', title: hz('放心用', 'You are fine'), body: Number.isFinite(resetAt) ? hz('照这几天的用法，够用到' + homeWhen(resetAt) + ' 重置。', 'At this pace it lasts until the reset ' + homeWhen(resetAt) + '.') : '' };
 }
-function homeMyPool(key, name, icon, m, d) {
-  const p = m.subscriptionUsage && m.subscriptionUsage[key];
-  if (!p || !p.available) return '';
-  const share = Number(p.memberQuotaPct) || 0;
-  const used = homeRound(p.memberPoolPct);
-  const locked = homeLocks(m).pools.includes(key);
-  const left = homeLeft(p);
-  const over = used > share && share > 0;
-  const tone = locked || over ? 'over' : share > 0 && left / share <= 0.2 ? 'warn' : 'ok';
-  const w = share > 0 ? Math.min(100, (used / share) * 100) : used > 0 ? 100 : 0;
-  const inh = p.inherited && Number(p.inherited.pct) > 0 ? hz('，其中 ' + (p.inherited.from || []).join('、') + ' 用了 ' + homePct(p.inherited.pct), ', ' + homePct(p.inherited.pct) + ' of it by ' + (p.inherited.from || []).join(', ')) : '';
-  return '<div class="hm-mine is-' + tone + '">' +
-    '<div class="hm-mine-name">' + FAM_ICON_SVG[icon] + '<span>' + name + '</span></div>' +
-    '<div class="hm-mine-left"><span>' + (over ? hz('超出', 'over by') : hz('还能用', 'left')) + '</span><b>' + (over ? homeRound(used - share) : left) + '</b><i>%</i></div>' +
-    '<div class="hm-bar"><span style="width:' + w.toFixed(1) + '%"></span></div>' +
-    '<div class="hm-mine-sub">' + esc(hz('用了 ' + homePct(used) + '，份额 ' + homePct(share) + inh, 'used ' + homePct(used) + ' of a ' + homePct(share) + ' share' + inh)) + '</div>' +
-  '</div>';
-}
-
 // --- 自检 ---
 const HOME_FIX = {
   guard: () => [hz('额度用完时的拦截没装好', 'The guard is not in place'), hz('超额后不会自动停，可能被算成绕过。运行一次就能修好：', 'It would not stop when your share is used up. Run once:'), 'agy-family hook on'],
@@ -170,24 +153,22 @@ function homeSelfCheck(m, d) {
 // Folds keep the state the visitor gave them across refreshes.
 function homeFold(id, openByDefault, head, side, body) {
   const open = homeFolds[id] === undefined ? openByDefault : homeFolds[id];
-  return '<details class="hm-fold" data-hm-fold="' + id + '"' + (open ? ' open' : '') + '><summary><span class="hm-fold-head">' + head + '</span><span class="hm-fold-side">' + side + '</span><svg class="hm-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><div class="hm-fold-body">' + body + '</div></details>';
+  return '<details class="hm-fold" data-hm-fold="' + id + '"' + (open ? ' open' : '') + '><summary><span class="hm-fold-head">' + head + '</span><span class="hm-fold-side">' + side + '</span>' + HOME_CHEV + '</summary><div class="hm-fold-body">' + body + '</div></details>';
 }
 
-function homeMe(d) {
+// Asked once, in one line above the list; everybody is listed either way.
+function homeWho(d) {
   const members = ownerLast(d.members || []);
-  const me = !homePicking && myMemberId ? members.find((m) => m.id === myMemberId) : null;
-  if (!me) {
-    if (!members.length) return '';
-    return '<section class="hm-me is-pick"><h2>' + esc(hz('你是哪位？', 'Who are you?')) + '</h2><p>' + esc(hz('选一下，以后打开就直接看到你自己的额度。', 'Pick yourself once; this page then opens with your own quota.')) + '</p><div class="hm-picks">' +
-      members.map((m) => '<button type="button" data-hm-me="' + esc(m.id) + '"><span class="dot" style="background:' + esc(m.color) + '"></span>' + esc(m.name) + '</button>').join('') + '</div></section>';
-  }
-  const v = homeVerdict(me, d);
-  const signedIn = d.viewer && d.viewer.memberId === me.id;
-  return '<section class="hm-me is-' + v.tone + '">' +
-    '<div class="hm-me-who"><span class="dot" style="background:' + esc(me.color) + '"></span><span>' + esc(me.name) + '</span>' + (signedIn ? '' : '<button type="button" class="hm-link" data-hm="pick">' + esc(hz('不是你？', 'Not you?')) + '</button>') + '</div>' +
-    '<h2>' + esc(v.title) + '</h2><p>' + esc(v.body) + '</p>' +
-    (me.quotaImmune ? '' : '<div class="hm-mines">' + HOME_POOLS.map(([k, n, i]) => homeMyPool(k, n, i, me, d)).join('') + '</div>') +
-    homeSelfCheck(me, d) + '</section>';
+  if (!homePicking && members.some((m) => m.id === myMemberId)) return '';
+  return '<div class="hm-ask"><b>' + esc(hz('你是哪位？', 'Who are you?')) + '</b>' +
+    members.map((m) => '<button type="button" data-hm-me="' + esc(m.id) + '"><span class="dot" style="background:' + esc(m.color) + '"></span>' + esc(m.name) + '</button>').join('') +
+    '<span class="hm-note">' + esc(hz('点一次就记住：你会排在最前面，并直接告诉你还够不够用。', 'Pick once: you are then listed first, with whether your share will last.')) + '</span></div>';
+}
+function homeMine(m, d) {
+  const v = homeVerdict(m, d);
+  const signedIn = d.viewer && d.viewer.memberId === m.id;
+  return '<div class="hm-mine is-' + v.tone + '"><div class="hm-verdict"><b>' + esc(v.title) + '</b><span>' + esc(v.body) + '</span>' +
+    (signedIn ? '' : '<button type="button" class="hm-link" data-hm="pick">' + esc(hz('不是你？', 'Not you?')) + '</button>') + '</div>' + homeSelfCheck(m, d) + '</div>';
 }
 
 // --- the whole car ---
@@ -198,13 +179,20 @@ function homeCarPool(key, name, icon, d) {
   const total = members.reduce((s, x) => s + x.used, 0) + pool.departed;
   const rest = pool.used - total > 1 ? pool.used - total : 0;
   const scale = total + rest > 100 ? 100 / (total + rest) : 1;
-  const seg = (w, color, tip, label, cls) => '<span class="' + (cls || '') + '" style="width:' + (w * scale).toFixed(2) + '%' + (color ? ';background:' + esc(color) : '') + '" title="' + esc(tip) + '">' + (w * scale >= (String(label).length * (/[^ -~]/.test(label) ? 12 : 7) + 16) / 3.2 ? '<em>' + esc(label) + '</em>' : '') + '</span>';
+  // Name and figure where they fit, the figure alone where only that does.
+  const wide = Number((document.getElementById('home') || {}).clientWidth) || 340;
+  const px = (wide > 800 ? (wide - 74) / 2 : wide - 42) / 100;
+  const need = (t) => Array.from(String(t)).reduce((n, ch) => n + (ch > '~' ? 12.5 : 6.9), 7);
+  const seg = (w, color, tip, label, cls, id) => {
+    const txt = [label + ' ' + homePct(w), homePct(w)].find((t) => need(t) <= w * scale * px);
+    return '<span class="' + (cls || '') + '"' + (id ? ' data-hm-open="' + esc(id) + '"' : '') + ' style="width:' + (w * scale).toFixed(2) + '%' + (color ? ';background:' + esc(color) : '') + '" title="' + esc(tip) + '">' + (txt ? '<em>' + esc(txt) + '</em>' : '') + '</span>';
+  };
   const mq = d.masterSubscriptionQuota && d.masterSubscriptionQuota[key];
   const five = mq && mq.fiveHourPct !== null && mq.fiveHourPct !== undefined ? Number(mq.fiveHourPct) : null;
   return '<div class="hm-car">' +
     '<div class="hm-car-top">' + FAM_ICON_SVG[icon] + '<b>' + name + '</b><span class="hm-car-left' + (pool.left < 20 ? ' is-warn' : '') + '">' + esc(hz('还剩 ', '')) + '<strong>' + homePct(pool.left) + '</strong>' + esc(hz('', ' left')) + '</span></div>' +
     '<div class="hm-car-bar" role="img" aria-label="' + esc(name + ' ' + hz('已用 ', 'used ') + homePct(pool.used)) + '">' +
-      members.map((x) => seg(x.used, x.m.color, x.m.name + ' ' + homePct(x.used), x.m.name)).join('') +
+      members.map((x) => seg(x.used, x.m.color, x.m.name + ' ' + homePct(x.used), x.m.name, '', x.m.id)).join('') +
       (pool.departed > 0 ? seg(pool.departed, '', hz('已经下车的成员用的 ', 'used by someone who left ') + homePct(pool.departed), hz('已下车', 'left'), 'is-gone') : '') +
       (rest ? seg(rest, '', hz('没人上报的 ', 'reported by nobody ') + homePct(rest), hz('没人上报', 'unreported'), 'is-gone') : '') +
     '</div>' +
@@ -213,58 +201,98 @@ function homeCarPool(key, name, icon, d) {
   '</div>';
 }
 function homeCell(p, m, key) {
-  if (!p || !p.available) return '<span class="hm-cell">—</span>';
+  const fam = '<i class="hm-cell-fam">' + FAM_ICON_SVG[key === 'gemini' ? 'gemini' : 'claude'] + '</i>';
+  if (!p || !p.available) return '<div class="hm-cell"><div class="hm-cell-top">' + fam + '<small>' + esc(hz('还没有读数', 'no reading yet')) + '</small></div></div>';
   const share = Number(p.memberQuotaPct) || 0;
   const used = homeRound(p.memberPoolPct);
   const immune = m.quotaImmune || !share;
-  const tone = immune ? '' : used > share ? ' is-over' : used / share >= 0.8 ? ' is-warn' : '';
-  return '<span class="hm-cell' + tone + '"><i class="hm-cell-fam">' + FAM_ICON_SVG[key === 'gemini' ? 'gemini' : 'claude'] + '</i><b>' + used + '</b>' + (immune ? '' : '<small>/ ' + homeRound(share) + '</small>') +
-    '<span class="hm-bar"><span style="width:' + (immune ? Math.min(100, used) : Math.min(100, (used / share) * 100)).toFixed(1) + '%"></span></span></span>';
-}
-function homeStatus(m) {
   const locks = homeLocks(m);
-  if (locks.manual) return ['over', hz('已暂停', 'paused')];
-  if (locks.any) return ['over', locks.all ? hz('已锁', 'locked') : homeFam(locks.pools[0]) + hz(' 已锁', ' locked')];
-  if (m.accountStatus === 'mismatch') return ['idle', hz('在用自己的号', 'on own account')];
-  if (m.presence === 'online' || m.online) return ['ok', hz('在用', 'active')];
-  return ['', m.lastSeenAt ? fmtAgo(m.lastSeenAt) : hz('没连上', 'not connected')];
+  const locked = !locks.manual && locks.pools.includes(key);
+  const left = homeRound(share - used);
+  const tone = immune ? '' : locked || used > share ? ' is-over' : used / share >= 0.8 ? ' is-warn' : '';
+  const side = immune ? '' : locked ? hz('已锁', 'locked') : left > 0 ? hz('剩 ' + left + '%', left + '% left') : left < 0 ? hz('超出 ' + -left + '%', -left + '% over') : hz('用完了', 'used up');
+  return '<div class="hm-cell' + tone + '"><div class="hm-cell-top">' + fam + '<b>' + used + '%</b>' + (immune ? '' : '<small>/ ' + homeRound(share) + '%</small>') + '<span>' + esc(side) + '</span></div>' +
+    '<div class="hm-bar"><span style="width:' + (immune ? Math.min(100, used) : Math.min(100, (used / share) * 100)).toFixed(1) + '%"></span></div></div>';
 }
-function homePerson(m, d) {
-  const u = m.subscriptionUsage || {};
-  const parts = [];
-  for (const [key, name] of HOME_POOLS) {
-    const p = u[key];
-    if (!p || !p.available || !(Number(p.memberPoolPct) > 0)) continue;
-    const a = p.audit || {};
-    const bits = [];
-    if (a.soloPct > 0) bits.push(hz('只有 TA 在用时掉的 ', 'while only they used it ') + homePct(a.soloPct));
-    if (a.sharedPct > 0) bits.push(hz('和别人同时用时分到 ', 'their part while others used it too ') + homePct(a.sharedPct));
-    if (a.afterPct > 0) bits.push(hz('刚用、读数还没显示的 ', 'just used, not in the figure yet ') + homePct(a.afterPct));
-    if (a.method === 'timeline' && bits.length) parts.push('<p><b>' + name + ' ' + homePct(p.memberPoolPct) + '</b>' + esc(hz('：', ': ') + bits.join(hz('，', ', '))) + '</p>');
-  }
-  const daily = (u.gemini && u.gemini.daily) || {};
-  const models = (m.topModels || []).slice(0, 3).map((x) => x.model || x.name).filter(Boolean).join(hz('、', ', '));
-  const devs = (m.recentDevices || []).map((x) => (x.platform || '') + ' ' + (x.tag || '')).join(hz('、', ', '));
-  return '<div class="hm-person-more">' + (parts.join('') || '<p>' + esc(hz('这周还没用。', 'Nothing used this week.')) + '</p>') +
-    (Object.keys(daily).length ? '<p>' + esc(hz('每天的 Gemini：', 'Gemini by day: ') + Object.keys(daily).sort().map((k) => k.slice(5).replace('-', '/') + ' ' + homePct(daily[k])).join(hz('，', ', '))) + '</p>' : '') +
-    (models ? '<p>' + esc(hz('主要用 ', 'Mostly ') + models) + '</p>' : '') + (devs ? '<p>' + esc(hz('设备 ', 'Devices ') + devs) + '</p>' : '') +
-    '<button type="button" class="hm-link" data-hm-full="' + esc(m.id) + '">' + esc(hz('看 TA 的完整明细', 'Full details')) + '</button></div>';
+const homeTry = (f) => { try { return f() || ''; } catch { return ''; } };
+function homeTags(m, d) {
+  const tag = (cls, txt, tip) => '<span class="ntag ' + cls + '"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + esc(txt) + '</span>';
+  const locks = homeLocks(m);
+  const from = Array.isArray(m.seatFrom) && m.seatFrom[0];
+  return (m.id === myMemberId ? tag('ntag-me', hz('你', 'you')) : '') + (m.quotaImmune ? tag('ntag-gray', hz('主号', 'owner')) : '') +
+    (from ? tag('ntag-gray', hz('接替 ', 'took over from ') + from.name, hz(from.name + ' 本周用掉的额度算在这个车位上', 'what ' + from.name + ' used this week counts against this seat')) : '') +
+    (locks.manual ? tag('ntag-over', hz('已暂停', 'paused'), m.lock.reason || '') : '') +
+    (m.integrityFlags7d > 0 ? tag('ntag-over', hz('风险 ', 'risk ') + m.integrityFlags7d, hz('近 7 天有异常记录，点开详情看说明', 'see the details')) : '');
+}
+// Two quiet lines under the name: seen when and on which account; which computer.
+function homeAbout(m, d) {
+  const p = m.presence || (m.online ? 'online' : 'offline');
+  const seen = m.lastSeenAt ? (p === 'online' ? hz('在线 ', 'online ') : p === 'idle' ? hz('闲置 ', 'idle ') : hz('离线 ', 'offline ')) + fmtAgo(m.lastSeenAt) : hz('还没连上', 'not connected yet');
+  const acct = m.accountStatus === 'verified' ? '<span class="is-good">' + esc(hz('✓ 家庭号', '✓ family account')) + '</span>'
+    : m.accountStatus === 'mismatch' ? '<span class="is-warn">' + esc(hz('在用自己的号，不计入', 'on their own account, not counted')) + '</span>'
+    : m.accountStatus === 'unknown' ? '<span>' + esc(hz('账号待确认', 'account not checked yet')) + '</span>' : '';
+  const dev = [m.lastPlatform, homeTry(() => regionName(m.lastCountry)), m.lastDeviceTag, m.deviceCount > 1 ? hz('共 ' + m.deviceCount + ' 台', m.deviceCount + ' devices') : ''].filter(Boolean).join(' · ');
+  const ver = homeTry(() => renderClientStateTag(m, d));
+  const lag = homeTry(() => renderDeviceLagChip(m, d));
+  return '<div class="hm-sub"><span class="hm-live is-' + p + '">' + esc(seen) + '</span>' + acct + '</div>' +
+    (dev || ver || lag ? '<div class="hm-sub">' + (dev ? '<span>' + esc(dev) + '</span>' : '') + ver + lag + '</div>' : '');
 }
 function homePeople(d) {
   const members = ownerLast(d.members || []);
-  const score = (m) => (m.quotaImmune ? -1 : Math.max(...HOME_POOLS.map(([k]) => { const p = m.subscriptionUsage && m.subscriptionUsage[k]; return p && p.available && p.memberQuotaPct > 0 ? p.memberPoolPct / p.memberQuotaPct : 0; })));
+  // Whoever is looking first (the owner stays last), then by how much of the share is used.
+  const score = (m) => (m.quotaImmune ? -1 : m.id === myMemberId ? 1e9 : Math.max(...HOME_POOLS.map(([k]) => { const p = m.subscriptionUsage && m.subscriptionUsage[k]; return p && p.available && p.memberQuotaPct > 0 ? p.memberPoolPct / p.memberQuotaPct : 0; })));
+  const range = homeTry(() => document.getElementById('rangeLabel').textContent);
   const rows = members.map((m, i) => ({ m, i })).sort((a, b) => (score(b.m) - score(a.m)) || (a.i - b.i)).map(({ m }) => {
-    const [tone, txt] = homeStatus(m);
-    const open = homeOpenId === m.id;
-    return '<li class="hm-person' + (m.id === myMemberId ? ' is-me' : '') + '"><button type="button" class="hm-person-row" data-hm-person="' + esc(m.id) + '" aria-expanded="' + open + '">' +
-      '<span class="hm-name"><span class="dot" style="background:' + esc(m.color) + '"></span><b>' + esc(m.name) + '</b>' + (m.id === myMemberId ? '<small>' + esc(hz('你', 'you')) + '</small>' : '') + (m.quotaImmune ? '<small>' + esc(hz('主号', 'owner')) + '</small>' : '') + '</span>' +
-      homeCell(m.subscriptionUsage && m.subscriptionUsage.gemini, m, 'gemini') + homeCell(m.subscriptionUsage && m.subscriptionUsage.thirdParty, m, 'thirdParty') +
-      '<span class="hm-status is-' + tone + '">' + esc(txt) + '</span></button>' + (open ? homePerson(m, d) : '') + '</li>';
+    const open = expandedMemberId === m.id;
+    const u = m.subscriptionUsage || {};
+    const top = m.topModels && m.topModels[0];
+    const parts = homeTry(() => sourceParts(m.sources).join(' / '));
+    return '<li class="hm-person' + (m.id === myMemberId ? ' is-me' : '') + (open ? ' is-open' : '') + '"><div class="hm-person-row" data-member-id="' + esc(m.id) + '">' +
+      '<div class="hm-who"><div class="hm-name"><span class="dot" style="background:' + esc(m.color) + '"></span><b>' + esc(m.name) + '</b>' + homeTags(m, d) + '</div>' + homeAbout(m, d) + '</div>' +
+      homeCell(u.gemini, m, 'gemini') + homeCell(u.thirdParty, m, 'thirdParty') +
+      '<div class="hm-use"><b>' + esc(m.usedTokens > 0 ? homeTry(() => fmtTok(m.usedTokens)) : '0') + '</b><small>' + esc((m.steps || 0) + hz(' 轮 · 参考 ', ' turns · ref ') + homeTry(() => fmtUsd(m.usedUsd || 0))) + '</small></div>' +
+      '<div class="hm-use is-model"><b>' + esc(top ? top.model : '—') + '</b><small>' + esc([top && m.topModels.length > 1 && top.sharePct !== undefined ? hz('占 ', '') + top.sharePct + '%' : '', parts].filter(Boolean).join(' · ')) + '</small></div>' +
+      '<button type="button" class="btn hm-open" aria-expanded="' + open + '" aria-label="' + esc(m.name + ' ' + hz('详情', 'details')) + '">' + esc(open ? hz('收起', 'Close') : hz('详情', 'Details')) + HOME_CHEV + '</button></div>' +
+      (m.id === myMemberId && !homePicking ? homeMine(m, d) : '') +
+      (open ? '<div class="hm-detail" id="detail-cell-' + esc(m.id) + '"></div>' : '') + '</li>';
   }).join('');
-  return '<div class="hm-people"><div class="hm-people-head"><span>' + esc(hz('每个人用了多少（%）', 'Who used what (%)')) + '</span><span>Gemini</span><span>Claude</span><span></span></div><ul>' + rows + '</ul></div>';
+  return '<div class="hm-people-head"><span>' + esc(hz('成员', 'Member')) + '</span><span>' + FAM_ICON_SVG.gemini + esc(hz('Gemini 本周已用', 'Gemini, this week')) + '</span><span>' + FAM_ICON_SVG.claude + esc(hz('Claude 本周已用', 'Claude, this week')) + '</span><span>' +
+    esc('Tokens' + (range ? hz('（' + range + '）', ' (' + range + ')') : '')) + '</span><span>' + esc(hz('主要模型', 'Main model')) + '</span><span></span></div><ul>' + rows + '</ul>';
+}
+// The list, in place of the upstream table. Details that are open keep their element, and with it what they show.
+function renderHomePeople(d) {
+  const box = document.getElementById('homePeople');
+  if (!box || !homeOn(d)) return false;
+  homePut('homeStats', homeStats(d));
+  const hint = document.getElementById('rulesLine');
+  if (hint) hint.textContent = hz('点任意一行，看这个人的详细数据', 'Click a row for all of that member’s figures');
+  const html = homePeople(d);
+  if (html === homeHtml.people && box.firstChild) return true;
+  homeHtml.people = html;
+  const id = expandedMemberId && 'detail-cell-' + expandedMemberId;
+  const was = id ? document.getElementById(id) : null;
+  const act = document.activeElement;
+  const row = act && box.contains(act) && act.classList.contains('hm-open') ? act.closest('.hm-person-row').getAttribute('data-member-id') : '';
+  box.innerHTML = html;
+  const now = id ? document.getElementById(id) : null;
+  if (was && now && was.firstChild) now.replaceWith(was);
+  if (row) box.querySelector('.hm-person-row[data-member-id="' + row + '"] .hm-open')?.focus({ preventScroll: true });
+  return true;
 }
 
-// --- folded ---
+// --- when and on what ---
+function homeStats(d) {
+  const s = d.summary || {};
+  const tb = d.tokensBreakdown || {};
+  const delta = d.comparison && d.comparison.deltaUsdPct;
+  const range = homeTry(() => document.getElementById('rangeLabel').textContent);
+  const item = (name, val, sub, tip) => '<div' + (tip ? ' title="' + esc(tip) + '"' : '') + '><span>' + esc(name) + '</span><b>' + esc(val) + '</b><small>' + esc(sub || '') + '</small></div>';
+  return '<h2>' + esc(hz('用量走势和模型', 'When, and which models')) + '<span>' + esc(range) + '</span></h2><div class="hm-stats">' +
+    item('Tokens', fmtTok(s.totalTokens || 0), delta === null || delta === undefined ? '' : hz('比上一段', 'vs before ') + (delta > 0 ? hz('多 ', '+') : hz('少 ', '-')) + Math.abs(Math.round(delta)) + '%') +
+    item(hz('对话轮次', 'Turns'), String(s.totalSteps || 0), homeTry(() => sourceParts(tb, 'SharePct').join(' · '))) +
+    item(hz('参考金额', 'Reference cost'), fmtUsd(s.totalUsd || 0), hz('按公开单价折算，不用付', 'at list prices, nobody pays it')) +
+    item(hz('缓存命中', 'Cache hits'), tb.totalTokens > 0 ? (tb.cacheHitPct || 0) + '%' : '—', tb.cacheSavedUsd > 0 ? hz('相当于省 ', 'saves ') + fmtUsd(tb.cacheSavedUsd) : '') + '</div>';
+}
 function homeTrend(d) {
   const key = homeTrendPool;
   const start = Number((((d.members || []).find((m) => m.subscriptionUsage && m.subscriptionUsage[key] && m.subscriptionUsage[key].available) || {}).subscriptionUsage || {})[key]?.cycleStartMs) || Date.now() - 6 * 864e5;
@@ -272,15 +300,18 @@ function homeTrend(d) {
   for (let t = start + 3600000; t <= Date.now() + 1000; t += 864e5) days.push(homeDayKey(t, d));
   const today = homeDayKey(Date.now(), d);
   if (days.indexOf(today) === -1) days.push(today);
+  const gone = days.length;
+  for (let t = Date.now() + 864e5; t < start + 7 * 864e5; t += 864e5) days.push(homeDayKey(t, d)); // what is left of the week
   const list = ownerLast(d.members || []).filter((m) => m.subscriptionUsage && m.subscriptionUsage[key] && m.subscriptionUsage[key].daily);
   const of = (m, k) => Number(m.subscriptionUsage[key].daily[k]) || 0;
   const totals = days.map((k) => list.reduce((s, m) => s + of(m, k), 0));
   const max = Math.max(1, ...totals);
-  const cols = days.map((k, i) => '<div class="hm-day' + (k === today ? ' is-today' : '') + '"><span class="hm-day-num">' + (totals[i] > 0 ? homePct(totals[i]) : '') + '</span><div class="hm-day-bar" style="height:' + Math.max(totals[i] > 0 ? 3 : 0, (totals[i] / max) * 100).toFixed(1) + '%">' +
+  const cols = days.map((k, i) => '<div class="hm-day' + (k === today ? ' is-today' : i >= gone ? ' is-ahead' : '') + '"><span class="hm-day-num">' + (totals[i] > 0 ? homePct(totals[i]) : '') + '</span><div class="hm-day-bar" style="height:' + Math.max(totals[i] > 0 ? 3 : 0, (totals[i] / max) * 100).toFixed(1) + '%">' +
     list.filter((m) => of(m, k) > 0).map((m) => '<span style="flex:' + of(m, k) + ' 0 0;background:' + esc(m.color) + '" title="' + esc(m.name + ' ' + homePct(of(m, k))) + '"></span>').join('') + '</div><span class="hm-day-lbl">' + esc(k === today ? hz('今天', 'today') : k.slice(5).replace('-', '/')) + '</span></div>').join('');
-  const tabs = '<div class="hm-tabs">' + HOME_POOLS.map(([k, n]) => '<button type="button" data-hm-trend="' + k + '"' + (k === key ? ' class="on"' : '') + '>' + n + '</button>').join('') + '</div>';
-  const legend = '<div class="hm-legend">' + list.filter((m) => days.some((k) => of(m, k) > 0)).map((m) => '<span><i class="dot" style="background:' + esc(m.color) + '"></i>' + esc(m.name) + '</span>').join('') + '</div>';
-  return { side: totals.length ? hz('今天 ', 'today ') + homePct(totals[totals.length - 1]) : '', body: tabs + '<div class="hm-days">' + cols + '</div>' + legend + '<p class="hm-note">' + esc(hz('柱子是当天用掉的整周额度，按人分色。', 'Each bar is the part of the week used that day, by person.')) + '</p>' };
+  const tabs = '<div class="seg-group">' + HOME_POOLS.map(([k, n]) => '<button type="button" data-hm-trend="' + k + '"' + (k === key ? ' class="active"' : '') + '>' + n + '</button>').join('') + '</div>';
+  const legend = list.filter((m) => days.some((k) => of(m, k) > 0)).map((m) => '<span><i class="dot" style="background:' + esc(m.color) + '"></i>' + esc(m.name) + '</span>').join('');
+  return '<div class="panel-card"><div class="panel-head"><h2 class="panel-h2">' + esc(hz('这周每天用掉多少额度', 'Weekly quota used each day')) + '</h2>' + tabs + '</div><div class="panel-body">' +
+    (legend ? '<div class="hm-days">' + cols + '</div><div class="hm-legend">' + legend + '</div>' : '<p class="hm-note">' + esc(hz('这周还没人用 ' + homeFam(key) + '。', 'Nobody has used ' + homeFam(key) + ' this week.')) + '</p>') + '</div></div>';
 }
 function homeRules(d) {
   const w = (d.rules && d.rules.quotaWeights) || null;
@@ -295,40 +326,40 @@ function homeRules(d) {
   return '<dl class="hm-rules">' + items.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>';
 }
 
+// Boards that do not read the owner's quota, and boards without members yet, keep the upstream layout.
+const homeOn = (d) => Boolean(d && d.summary && d.summary.quotaMode === 'subscription' && d.members && d.members.length);
+function homePut(id, html) {
+  const el = document.getElementById(id);
+  if (!el || (homeHtml[id] === html && el.firstChild)) return;
+  homeHtml[id] = html;
+  el.innerHTML = html;
+}
 function renderHome(d) {
-  const box = document.getElementById('home');
-  if (!box) return;
-  const sub = d.summary && d.summary.quotaMode === 'subscription';
-  const full = document.getElementById('fullBoard');
-  // Boards without quota readings keep the dashboard as it was.
-  if (!sub) {
-    box.innerHTML = '';
-    if (full) full.open = true;
-    return;
-  }
-  const trend = homeTrend(d);
+  document.getElementById('app')?.classList.toggle('is-sub', homeOn(d));
+  if (!homeOn(d)) return;
   // For the owner: three readings missed in a row. Members see figures from each other's devices meanwhile.
   const reader = Number(d.serverReaderAt) || 0;
   const stopped = reader && Date.now() - reader > 35 * 60000
-    ? '<div class="hm-alert"><b>' + esc(hz('服务器从 ' + homeWhen(reader) + ' 起没读到额度', 'The server has not read the quota since ' + homeWhen(reader))) + '</b><span>' + esc(hz('份额先按车友设备的读数算，会粗一些。多半是主号在服务器上的登录过期了，重新登录一次就好。', 'Shares go by members\\u0027 devices meanwhile. Most likely the sign-in on the server has expired.')) + '</span></div>' : '';
-  const html = stopped + '<div class="hm-grid"><div class="hm-side">' + homeMe(d) + '</div><div class="hm-main"><section class="hm-card">' +
-      '<div class="hm-cars">' + HOME_POOLS.map(([k, n, i]) => homeCarPool(k, n, i, d)).join('') + '</div>' + homePeople(d) + '</section>' +
-      homeFold('trend', false, esc(hz('每天用了多少', 'Day by day')), esc(trend.side), trend.body) +
-      homeFold('rules', false, esc(hz('额度是怎么算的', 'How it is counted')), '', homeRules(d)) +
-    '</div></div>';
-  if (html === homeLastHtml && box.firstChild) return;
-  homeLastHtml = html;
-  const focus = document.activeElement && box.contains(document.activeElement) ? document.activeElement.getAttribute('data-hm-person') : null;
-  box.innerHTML = html;
-  if (focus) box.querySelector('[data-hm-person="' + focus + '"]')?.focus();
+    ? '<div class="hm-alert"><b>' + esc(hz('服务器从 ' + homeWhen(reader) + ' 起没读到额度', 'The server has not read the quota since ' + homeWhen(reader))) + '</b><span>' + esc(hz('份额先按车友设备的读数算，会粗一些。多半是主号在服务器上的登录过期了，重新登录一次就好。', 'Shares go by the devices of members meanwhile. Most likely the sign-in on the server has expired.')) + '</span></div>' : '';
+  const mq = d.masterSubscriptionQuota || {};
+  const read = Number(mq.observedAt || mq.updatedAt) || 0;
+  homePut('home', stopped + '<section class="hm-card"><div class="hm-title"><h2>' + esc(hz('全车本周额度', 'Quota left for everyone')) + '</h2>' + (read ? '<span>' + esc(hz('读数 ', 'read ') + fmtAgo(read)) + '</span>' : '') + '</div>' +
+    '<div class="hm-cars">' + HOME_POOLS.map(([k, n, i]) => homeCarPool(k, n, i, d)).join('') + '</div></section>');
+  homePut('homeWho', homeWho(d));
+  homePut('homeDays', homeTrend(d));
+  homePut('homeRules', homeFold('rules', false, esc(hz('额度是怎么算的', 'How it is counted')), '', homeRules(d)));
+}
+function openHomeMember(id) {
+  if (expandedMemberId !== id) toggleMemberExpand(id);
+  document.querySelector('.hm-person-row[data-member-id="' + id + '"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 
-document.getElementById('home')?.addEventListener('toggle', (e) => {
+document.getElementById('app')?.addEventListener('toggle', (e) => {
   const id = e.target && e.target.getAttribute && e.target.getAttribute('data-hm-fold');
   if (id) homeFolds[id] = e.target.open;
 }, true);
-document.getElementById('home')?.addEventListener('click', (e) => {
-  const el = e.target.closest('[data-hm],[data-hm-me],[data-hm-person],[data-hm-copy],[data-hm-trend],[data-hm-full]');
+document.getElementById('app')?.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-hm],[data-hm-me],[data-hm-copy],[data-hm-trend],[data-hm-open]');
   if (!el || !lastBoardData) return;
   const at = (n) => el.getAttribute(n);
   if (at('data-hm-me')) {
@@ -338,29 +369,17 @@ document.getElementById('home')?.addEventListener('click', (e) => {
     renderBoard(lastBoardData);
   } else if (at('data-hm') === 'pick') {
     homePicking = true;
-    renderHome(lastBoardData);
+    renderBoard(lastBoardData);
   } else if (at('data-hm') === 'guide') {
     openGuideModal();
   } else if (at('data-hm-copy')) {
     copyText(at('data-hm-copy')).then((ok) => { if (ok !== false) showToast(hz('已复制，到终端里粘贴运行', 'Copied. Paste it in a terminal.')); });
   } else if (at('data-hm-trend')) {
     homeTrendPool = at('data-hm-trend');
-    renderHome(lastBoardData);
-  } else if (at('data-hm-full')) {
-    const full = document.getElementById('fullBoard');
-    if (full) full.open = true;
-    expandedMemberId = at('data-hm-full');
-    renderBoard(lastBoardData);
-    loadMemberDetail(expandedMemberId);
-    document.querySelector('tr.member-row[data-member-id="' + expandedMemberId + '"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  } else if (at('data-hm-person')) {
-    homeOpenId = homeOpenId === at('data-hm-person') ? '' : at('data-hm-person');
-    renderHome(lastBoardData);
+    homePut('homeDays', homeTrend(lastBoardData));
+  } else if (at('data-hm-open')) {
+    openHomeMember(at('data-hm-open'));
   }
-});
-// The full dashboard measures itself, which it cannot do while folded away.
-document.getElementById('fullBoard')?.addEventListener('toggle', (e) => {
-  if (e.target.open && lastBoardData) renderBoard(lastBoardData);
 });
 // The menu closes when something else is clicked.
 document.addEventListener('click', (e) => {

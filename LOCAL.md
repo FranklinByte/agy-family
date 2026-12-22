@@ -194,13 +194,20 @@ else's usage is missing; (2) after the first install, fixing things must not req
   hid the member's bars (a new board's first member) and showed 个人份额待核对. The public "家庭额度待核对" banner
   is gone too; unreported quota is checked in the owner's 额度核对. (Client-side `/family` text and webhook alerts
   still use the window-level `pending` wording; changing those needs a client release.)
-- **The page members land on** (`ui/script-home.mjs`, `ui/styles-home.mjs`, owner 2026-12-22: "车友进来这里，到底想看什么"):
-  the access log says a visit lasts half a minute (median), and what people do is open a member. So the page answers in
-  this order: can I go on and until when (one sentence, `homeVerdict`), my devices (自检, one line unless something is to
-  do, then with the command), how much is left for everyone, who used what. Folded: each day, how it is counted, and the
-  dashboard as it was (`#fullBoard`, all of it still works). Header: notices and 更多 (join guide, admin, version, source,
-  refresh, language, theme). Who "I" am comes from the signed-in session, else from one tap, kept in `agf_me_id`.
-  Both weekly pools are drawn at the top (the Gemini-only rule of 12-17 stays for the strip inside the full dashboard).
+- **The page members land on** (`ui/script-home.mjs`, `ui/styles-home.mjs`, 2026-12-22). Top to bottom, nothing about
+  members folded: what is left for everyone (both weekly pools, who used what), then **every member in a row** (week's
+  Gemini and Claude against the share, tokens, reference cost, main model, last seen, account, device, version). A click
+  anywhere on a row, or on its 详情 button, opens that member's full details right below it (`loadMemberDetail`, incl. 核对明细,
+  open by default). Then totals, each day, 24 hours, models. Only 额度是怎么算的 is a fold.
+  The first version (same day) opened with 你是哪位 and kept the old dashboard under 完整数据: the owner could not find the
+  details ("还不如直接就展示全部人的") — do not hide members or their details behind a fold again.
+  Who "I" am comes from the signed-in session, else from one tap, kept in `agf_me_id`; that row comes first (the owner stays
+  last) and carries `homeVerdict` (can I go on, until when) and 自检. In `#app`, `.only-sub` / `.only-classic` choose between
+  this and the upstream cards and table, which boards without a quota reading or without members still get (`homeOn`).
+  **The page itself scrolls.** Upstream pinned it to one screen from 1040x760 up (`overflow: hidden`), which cut off everything
+  below on large windows only; a test forbids it. Check layouts at 1920x950 and 2000x993 too, not only in the small preview.
+  本周期 is this week's quota cycle in the details as on the board (the details used to take the calendar month), and each
+  day's percent comes from the quota readings in both places.
   `self-check.mjs`: guard, account and update state of a device go only to the member signed in with `/family open` and to
   the owner (`selfChecks` in `/api/board`); visitors get what the board always showed, no longer who was seen on another
   account (`withoutSuspects`). No `text-overflow: ellipsis` anywhere (a test checks).

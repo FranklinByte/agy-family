@@ -154,6 +154,20 @@ function sourceBreakdown(totals, pctSuffix = 'Pct') {
   return result;
 }
 
+// When this week's quota resets: the end of 本周期.
+async function loadWeeklyResetAt(db, period) {
+  if (period !== 'cycle') return null;
+  try {
+    const row = await db.get(
+      `SELECT COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) AS reset_at FROM subscription_quotas
+       WHERE COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) IS NOT NULL ORDER BY observed_at DESC LIMIT 1`,
+    );
+    return Number(row?.reset_at) || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function buildBoardPayload(
   db,
   { period = 'today', from = '', to = '', source = 'all', envDefaults = {}, now = Date.now() } = {},
@@ -162,18 +176,7 @@ export async function buildBoardPayload(
   const sourceFilter = USAGE_SOURCES.includes(source) ? source : 'all';
   const offsetMs = (Number(settings.timezoneOffsetMin) || 0) * 60 * 1000;
   // 本周期 = the plan's current weekly quota window (Gemini's weekly reset, else Claude's), from the newest reading.
-  let weeklyResetAt = null;
-  if (period === 'cycle') {
-    try {
-      const row = await db.get(
-        `SELECT COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) AS reset_at FROM subscription_quotas
-         WHERE COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) IS NOT NULL ORDER BY observed_at DESC LIMIT 1`,
-      );
-      weeklyResetAt = Number(row?.reset_at) || null;
-    } catch {
-      weeklyResetAt = null;
-    }
-  }
+  const weeklyResetAt = await loadWeeklyResetAt(db, period);
   const win = getPeriodWindow(period, {
     now,
     timezoneOffsetMin: settings.timezoneOffsetMin,
@@ -968,12 +971,14 @@ export async function buildMemberDetailPayload(
   const poolTotalCredits = masterSubscriptionQuota.configured ? 0 : Math.max(0, Number(settings.poolTotalCredits) || 0);
   const creditsPerUsd = Math.max(1, Number(settings.creditsPerUsd) || 100);
 
+  // The same period as the board: without the reset, 本周期 meant the calendar month here and this week on the board.
   const win = getPeriodWindow(period, {
     now,
     timezoneOffsetMin: settings.timezoneOffsetMin,
     cycleResetDay: settings.cycleResetDay,
     from,
     to,
+    weeklyResetAt: await loadWeeklyResetAt(db, period),
   });
   const todayWin = getPeriodWindow('today', {
     now,

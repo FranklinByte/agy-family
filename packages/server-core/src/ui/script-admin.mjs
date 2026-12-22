@@ -637,7 +637,12 @@ function toggleMemberExpand(id) {
     focusedMemberDetail = null;
   }
   if (lastBoardData) {
+    // Closing another member's details above must not move the row that was clicked.
+    const top = () => document.querySelector('.hm-person-row[data-member-id="' + id + '"]')?.getBoundingClientRect().top;
+    const before = top();
     renderMemberRows(lastBoardData);
+    const after = top();
+    if (before !== undefined && after !== undefined && Math.abs(after - before) > 1) window.scrollBy(0, after - before);
     if (expandedMemberId) {
       loadMemberDetail(expandedMemberId);
     } else {
@@ -770,7 +775,7 @@ document.getElementById('shareRibbon').addEventListener('click', (e) => {
   toggleMemberExpand(id);
 });
 
-document.getElementById('memberRows').addEventListener('click', async (e) => {
+const onMemberListClick = async (e) => {
   const dismissBtn = e.target.closest('button[data-dismiss-int]');
   if (dismissBtn) {
     e.stopPropagation();
@@ -789,12 +794,14 @@ document.getElementById('memberRows').addEventListener('click', async (e) => {
     });
     return;
   }
-  const row = e.target.closest('tr.member-row');
+  const row = e.target.closest('tr.member-row, .hm-person-row');
   if (!row) return;
   const id = row.getAttribute('data-member-id');
-  if (!id) return;
+  if (!id || String(window.getSelection?.() || '')) return; // selecting text in a row is not a click
   toggleMemberExpand(id);
-});
+};
+document.getElementById('memberRows').addEventListener('click', onMemberListClick);
+document.getElementById('homePeople').addEventListener('click', onMemberListClick);
 
 function roundQuota1(n) {
   return Math.round((Number(n) || 0) * 10) / 10;
