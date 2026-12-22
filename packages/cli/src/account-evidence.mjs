@@ -293,6 +293,7 @@ export async function collectAccountEvidence({
       primary: String(res.source || 'none').slice(0, 24),
       matches: matchOf(res.emailHash, expected),
       desktop: matchOf(res.bySource?.desktop, expected),
+      ide: matchOf(res.strictBySource?.ide, expected),
       cli: matchOf(res.bySource?.cli, expected),
       records: signature(res.surfaces),
     };

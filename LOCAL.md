@@ -186,6 +186,17 @@ else's usage is missing; (2) after the first install, fixing things must not req
   Background, from a member's macOS report (agy 1.5.30, CLI only): there is no token file and the fixed keychain
   entry `gemini`/`antigravity` is gone (and may hold a stale, different account), so on macOS the only live source
   for the CLI's account is its status line. Do not read that keychain entry for account detection.
+- **Desktop App and IDE each by their own account** (1.0.18): both report as `desktop`, and until 1.0.17 the account of the
+  open Desktop App decided for both. An IDE on the family's account next to a Desktop App on the member's own went unrecorded
+  (tpry344's Windows PC, 12-21 and 12-22), and the other way round personal IDE use was charged. The scan now says which
+  steps came out of `~/.gemini/antigravity-ide` (`ideEntries`), `applyAccountAttributionFilter` judges each app by its own
+  sign-in (`usageByApp`) and sends one bucket as before: no new source, nothing new in the payload. The ledger keeps the IDE
+  apart (`hour|ide|model`) from `appsFromMs` on, the hour after the update; earlier hours stay one, so nothing already sent
+  changes and what went missing before is not made up for. While the IDE was used on the family's account within a day, the
+  device counts as on it. The IDE's account comes from its own server or its last turn where they say it, else from
+  its stored record (`diag.acct.ideBy` = live / record, shown to the owner under 设备状态): that record followed a new sign-in on
+  a member's PC, but whether it follows every way of switching is not known. Not told apart: the 1.x fork, which shares the Desktop App's folder, and an IDE whose sign-in cannot
+  be read (goes by the Desktop App, as before). 1.0.17 was never promoted; 1.0.18 carries all of it.
 - **Status line** (1.0.7): the account in a status-line payload is remembered even when the payload has no quota
   figures; and our own tap is recognised on Windows (its path is base64 inside the command), so it is no longer
   chained to itself and is re-pointed at the self-updating install.
@@ -333,8 +344,7 @@ else's usage is missing; (2) after the first install, fixing things must not req
     keeps changing) instead of stopping every sync; it counts again once it reads. `diag.badDbs` is the number, tries are in
     `scan-failures.json`.
   - The guard goes by `strictBySource` (desktop / ide / cli, no fallback between apps). Billing still uses `bySource`: the IDE
-    and the Desktop App share one ledger, because the IDE's stored sign-in may be stale. So with the IDE on the family account
-    and the Desktop App on a personal one, IDE usage is still left out.
+    and the Desktop App share one ledger (changed in 1.0.18, above).
   - After each turn the worker saves the account ledger before waiting (`usage-checkpoint.mjs`), so the turn before an account
     switch is counted right; family usage from before a switch is sent as "verified", followed by an empty "mismatch" sync.
   - Between-sync steps count from the last full upload (`pool-steps.mjs`), not from a probe. A state file in use on Windows no

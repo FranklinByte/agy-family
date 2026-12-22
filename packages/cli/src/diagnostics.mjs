@@ -119,6 +119,7 @@ export function collectClientDiag({ home = homedir(), baseVersion, hookEnabled =
       src: surfaces.slice(0, 8).map((s) => ({ s: String(s.source || '').slice(0, 24), m: s.matches === null ? null : Boolean(s.matches) })),
       // Whether the running Desktop App answered who is signed in (ok / busy / none / off).
       ...(account?.desktopHub ? { hub: String(account.desktopHub).slice(0, 8) } : {}),
+      ...(account?.ideBy ? { ideBy: String(account.ideBy).slice(0, 8) } : {}),
       // A family quota reading was kept home because it predates a switch to another account.
       ...(account?.quotaWithheld ? { qw: true } : {}),
     },

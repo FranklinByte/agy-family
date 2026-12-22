@@ -132,6 +132,13 @@ function deviceBadDbNote(diag) {
   const n = Number(diag && diag.badDbs) || 0;
   return n ? '<div class="dh-issue is-note">' + esc(lang === 'zh' ? '跳过 ' + n + ' 个读不出来的对话文件' : n + ' unreadable chat file(s) skipped') + '</div>' : '';
 }
+function deviceIdeNote(diag) {
+  const by = diag && diag.acct && diag.acct.ideBy;
+  if (!by) return '';
+  return '<div class="dh-issue is-note">' + esc(lang === 'zh'
+    ? '桌面端登的是别的号，IDE 登的是家庭号：只算 IDE 的用量' + (by === 'record' ? '（按 IDE 存的登录记录判断；TA 要是说 IDE 早就换了号，以 TA 说的为准）' : '')
+    : 'Desktop App on another account, IDE on the family account: only the IDE counts' + (by === 'record' ? ' (from the sign-in the IDE has stored)' : '')) + '</div>';
+}
 function deviceT3Note(diag) {
   const t3 = diag && diag.t3;
   if (!t3 || !(Number(t3.dirs) > 0)) return '';
@@ -232,6 +239,7 @@ function renderAdminDeviceHealth(data) {
           a.issues.map((i) => '<div class="dh-issue' + (i.level === 'note' ? ' is-note' : '') + '">' + esc(i.text) + '</div>').join('') +
           deviceT3Note(dev.diag) +
           deviceBadDbNote(dev.diag) +
+          deviceIdeNote(dev.diag) +
           errHtml +
           ipHtml +
         '</span></div>';

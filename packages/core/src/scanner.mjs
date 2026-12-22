@@ -394,6 +394,7 @@ export async function scanLocalUsage({
       complete: false,
       reader: null,
       entries: [],
+      ideEntries: [],
       scannedDbs: 0,
       cachedDbs: 0,
       nextCache: fileCache || {},
@@ -414,6 +415,8 @@ export async function scanLocalUsage({
   const prevCache = fileCache && typeof fileCache === 'object' ? fileCache : {};
   const nextCache = {};
   const entries = [];
+  // Steps out of the standalone IDE's own folder. It reports as `desktop` like the Desktop App, but signs in by itself.
+  const ideEntries = [];
   const filesRead = [];
   const failed = failureLedger(failures, now);
   const skippedFiles = new Set();
@@ -431,6 +434,7 @@ export async function scanLocalUsage({
 
   function recordEntry(entry, session, file) {
     entries.push(entry);
+    if (file.rootId === 'ide' && entry.source === 'desktop') ideEntries.push(entry);
     let summary = summaries.get(session);
     if (!summary) {
       summary = { source: file.source, file: file.file, ...(file.rootId ? { rootId: file.rootId } : {}),
@@ -714,6 +718,7 @@ export async function scanLocalUsage({
     verifiedHostedSources: pureVerifiedHostedSources.sort(),
     reader: activeReader.name,
     entries,
+    ideEntries,
     scannedDbs,
     cachedDbs,
     // Steps found again in a copied conversation (Side Question) and billed only once.

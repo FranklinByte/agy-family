@@ -158,6 +158,8 @@ export function sanitizeDeviceDiag(raw) {
       src,
       ...(HUB_STATES.has(acct.hub) ? { hub: acct.hub } : {}),
       ...(acct.qw === true ? { qw: true } : {}),
+      // The IDE is on the family's account next to a Desktop App on another one (1.0.18): known live, or from its record.
+      ...(acct.ideBy === 'live' || acct.ideBy === 'record' ? { ideBy: acct.ideBy } : {}),
     },
   };
   const guard = sanitizeGuardSummary(raw.guard);

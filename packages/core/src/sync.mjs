@@ -64,6 +64,8 @@ export function getOrCreateSharedDeviceId({ home = homedir(), fallbackId = '', p
 // A client that moves to a new revision uploads all its buckets once with `recount: true`; the board then takes
 // those totals as they are (instead of keeping the higher stored ones) and says so with `countingRev` in its reply.
 export const COUNTING_REV = 2;
+// How long after its last turn the IDE still says which account this device is on.
+const IDE_IN_USE_MS = 24 * 60 * 60 * 1000;
 // The ledger correction for Side Question copies belongs to revision 1: only a device coming from revision 0 needs it
 // (a device already on revision 1 has had it, or built its ledger without the copies).
 const NATIVE_COPY_REV = 1;
@@ -182,7 +184,16 @@ export async function buildSyncPayload({
     now,
   });
   const sinceMs = now - Math.max(1, Number(lookbackDays) || DEFAULT_LOOKBACK_DAYS) * 24 * 60 * 60 * 1000;
-  const allBuckets = aggregateHourlyBuckets(scan.entries, { sinceMs, now });
+  // The Desktop App and the standalone IDE report under one source but each has its own sign-in: kept apart until it is
+  // clear whose usage it is (applyAccountAttributionFilter), then sent as one.
+  const ideEntries = Array.isArray(scan.ideEntries) ? scan.ideEntries : [];
+  const fromIde = new Set(ideEntries);
+  const allBuckets = ideEntries.length
+    ? [
+        ...aggregateHourlyBuckets(scan.entries.filter((e) => !fromIde.has(e)), { sinceMs, now }),
+        ...aggregateHourlyBuckets(ideEntries, { sinceMs, now }).map((b) => ({ ...b, app: 'ide' })),
+      ]
+    : aggregateHourlyBuckets(scan.entries, { sinceMs, now });
 
   const detected =
     activeEmailHash !== null && activeEmailHash !== undefined
@@ -204,12 +215,17 @@ export async function buildSyncPayload({
           now,
           ...(readKeyring !== undefined ? { readSystemCredential: readKeyring } : {}),
           freshSystemCredential,
+          ideHub: ideEntries.length > 0,
         });
 
   const verifiedHosted = Array.isArray(scan.verifiedHostedSources) ? scan.verifiedHostedSources : [];
-  const primaryActiveHash =
-    detected.emailHash || (cleanExpected && verifiedHosted.length > 0 ? cleanExpected : null);
-  const primarySource = detected.emailHash
+  // The device counts as on the family's account while the IDE is, also when the Desktop App is open on another one: that
+  // is what its usage says. Only an IDE in use counts; one that merely was signed in once does not.
+  const ideOnFamily = Boolean(cleanExpected && detected.emailHash && detected.emailHash !== cleanExpected &&
+    detected.usageByApp?.ideBy && detected.usageByApp.ide === cleanExpected && ideEntries.some((e) => e.ts > now - IDE_IN_USE_MS));
+  const primaryActiveHash = ideOnFamily ? cleanExpected
+    : detected.emailHash || (cleanExpected && verifiedHosted.length > 0 ? cleanExpected : null);
+  const primarySource = ideOnFamily ? 'ide-state' : detected.emailHash
     ? detected.source || 'none'
     : cleanExpected && verifiedHosted.length > 0
       ? 'hosted-token'
@@ -263,6 +279,7 @@ export async function buildSyncPayload({
     expectedEmailHash,
     activeEmailHash: primaryActiveHash || '',
     activeBySource,
+    activeByApp: detected.usageByApp || null,
     syncedHashes,
     ledger: ledgerForAttribution,
     // A recount replaces stored totals with what is sent: a few hours alone must not settle it.
@@ -331,6 +348,8 @@ export async function buildSyncPayload({
         quotaWithheld: Boolean(localQuota && cleanExpected && !subscriptionQuota),
         duplicateSteps: Number(scan.duplicateSteps) || 0,
         skippedDbs: Number(scan.skippedDbs) || 0,
+        // The IDE counts as the family's next to a Desktop App on another account: how that is known (live / record).
+        ideBy: ideOnFamily ? detected.usageByApp.ideBy : '',
       }) || null;
     } catch {
       clientDiag = null;

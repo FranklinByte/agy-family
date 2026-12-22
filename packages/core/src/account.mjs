@@ -387,6 +387,8 @@ export async function inspectDesktopHub({ home = homedir(), expectedEmailHash = 
 // The last account the running app reported (hash only), so one slow answer does not fall back to the stale record
 // while the app is still open.
 const DESKTOP_HUB_CACHE_TTL_MS = 10 * 60 * 1000;
+// For usage that is only found once the app is closed, its last live answer still says more than the stored record.
+const DESKTOP_HUB_USAGE_TTL_MS = 24 * 60 * 60 * 1000;
 function desktopHubCachePath(home) {
   return join(home, '.config', 'agy-family', 'desktop-hub.json');
 }
@@ -399,12 +401,12 @@ function rememberDesktopHubHash(home, hash, now) {
     // Best effort.
   }
 }
-function recallDesktopHubHash(home, now) {
+function recallDesktopHubHash(home, now, ttlMs = DESKTOP_HUB_CACHE_TTL_MS) {
   try {
     const j = JSON.parse(readFileSync(desktopHubCachePath(home), 'utf8'));
     const at = Number(j?.at) || 0;
     const hash = normalizeSha256Hex(j?.hash || '');
-    return hash && at <= now && now - at <= DESKTOP_HUB_CACHE_TTL_MS ? hash : '';
+    return hash && at <= now && now - at <= ttlMs ? hash : '';
   } catch {
     return '';
   }
@@ -741,6 +743,16 @@ export async function detectLocalActiveAccountHash({
     cli: explicitHint || cliHash || cached.cli || null,
   };
 
+  // Whose usage it is, for the two apps that share the usage source `desktop`. Each by its own evidence; where one has
+  // none, by what the two together show (as it was before they were told apart).
+  const usageByApp = {
+    desktop: hubHash || recallDesktopHubHash(home, now, DESKTOP_HUB_USAGE_TTL_MS) || strictBySource.desktop || resolvedDesktop,
+    // What its own server or its last turn said, before the stored record: that one follows a new sign-in, but whether it
+    // follows every way of switching is not known.
+    ide: ideLiveHash || cached.ide || strictBySource.ide || resolvedDesktop,
+    ideBy: ideLiveHash || cached.ide ? 'live' : strictBySource.ide ? 'record' : '',
+  };
+
   let primaryHash = null;
   let primarySource = 'none';
   if (explicitHint) {
@@ -805,6 +817,7 @@ export async function detectLocalActiveAccountHash({
       cli: resolvedCli,
     },
     strictBySource,
+    usageByApp,
     surfaces,
     desktopHub: hubState,
   };
@@ -850,6 +863,24 @@ function pruneMapByHour(obj, minHourMs) {
   return out;
 }
 
+// One bucket for the two apps in every hour before `untilMs`; from then on they stay apart.
+function joinApps(buckets, untilMs) {
+  const out = new Map();
+  for (const b of buckets || []) {
+    const joined = b.app === 'ide' && b.hourMs < untilMs;
+    const { app, ...rest } = b;
+    const key = `${b.hourMs}|${b.source}|${b.model}|${app === 'ide' && !joined ? 'ide' : ''}`;
+    const have = out.get(key);
+    if (!have) {
+      out.set(key, app === 'ide' && !joined ? { ...b } : rest);
+      continue;
+    }
+    for (const f of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'thinkingTokens', 'steps']) have[f] = (Number(have[f]) || 0) + (Number(b[f]) || 0);
+    have.estUsd = estimateUsageUsd({ model: have.model, input: have.inputTokens, output: have.outputTokens, cacheRead: have.cacheReadTokens });
+  }
+  return [...out.values()].sort((a, b) => a.hourMs - b.hourMs || a.source.localeCompare(b.source) || a.model.localeCompare(b.model));
+}
+
 /**
  * Filters aggregated hourly buckets against the member's bound Google Family email SHA-256 hash.
  * - `unbound` (no `expectedEmailHash`): passes all buckets through untouched.
@@ -862,6 +893,12 @@ function pruneMapByHour(obj, minHourMs) {
  * - `verified` (`activeEmailHash === expectedEmailHash`): subtracts accumulated `excluded` offsets per bucket
  *   and updates `lastRaw` watermarks, so switching away and switching back within the same hour preserves
  *   exact family-only attribution.
+ *
+ * The Desktop App and the standalone IDE both report as `desktop` but sign in separately. Their buckets come in apart
+ * (`app: 'ide'`), each is judged by its own account (`activeByApp`), and what is left goes out as one bucket again. The
+ * ledger has one entry per hour, source and model; from `appsFromMs` on the IDE has its own (`hour|ide|model`). Hours the
+ * ledger already knew as one stay one: nobody can say which app the figures in it came from, and what has been sent for
+ * them must not change.
  */
 export function applyAccountAttributionFilter(
   rawBuckets = [],
@@ -869,6 +906,7 @@ export function applyAccountAttributionFilter(
     expectedEmailHash = '',
     activeEmailHash = '',
     activeBySource = null,
+    activeByApp = null,
     syncedHashes = null,
     ledger = null,
     sendEarlierFamilyUsage = true,
@@ -877,10 +915,11 @@ export function applyAccountAttributionFilter(
 ) {
   const expected = normalizeSha256Hex(expectedEmailHash);
   const primaryActive = normalizeSha256Hex(activeEmailHash);
+  const twoApps = (rawBuckets || []).some((b) => b.app === 'ide');
 
   if (!expected) {
     return {
-      buckets: rawBuckets || [],
+      buckets: twoApps ? joinApps(rawBuckets, Infinity) : rawBuckets || [],
       accountStatus: 'unbound',
       pausedByMismatch: false,
       hasMismatchSource: false,
@@ -900,21 +939,31 @@ export function applyAccountAttributionFilter(
   const nextExcluded = validPrev ? pruneMapByHour(ledger.excluded, minHourMs) : {};
   const prevSynced = syncedHashes && typeof syncedHashes === 'object' ? syncedHashes : {};
 
+  // From which hour on the two apps are told apart: the next one, unless nothing has been counted or sent yet.
+  const nextHourMs = Math.floor(now / 3_600_000) * 3_600_000 + 3_600_000;
+  const appsFromMs = validPrev && Number.isFinite(ledger.appsFromMs)
+    ? ledger.appsFromMs
+    : validPrev || Object.keys(prevSynced).length ? nextHourMs : 0;
+
   let hasMismatchSource = Boolean(primaryActive && primaryActive !== expected);
   let earlierFamilyBuckets = 0;
   const canSendEarlier = Boolean(sendEarlierFamilyUsage && validPrev && syncedHashes && typeof syncedHashes === 'object');
-  const adjusted = [];
+  // What the family's account used, per bucket as it is sent. `sure`: at least one app in it is not on another account.
+  const family = new Map();
 
-  for (const b of rawBuckets || []) {
-    const key = `${b.hourMs}|${b.source}|${b.model}`;
+  for (const b of twoApps ? joinApps(rawBuckets, appsFromMs) : rawBuckets || []) {
+    const sentKey = `${b.hourMs}|${b.source}|${b.model}`;
+    const key = b.app === 'ide' ? `${b.hourMs}|ide|${b.model}` : sentKey;
     const cur = makeRawSnap(b);
+    const own = twoApps && b.source === 'desktop' && b.hourMs >= appsFromMs ? activeByApp?.[b.app === 'ide' ? 'ide' : 'desktop'] : null;
     const sourceActive = normalizeSha256Hex(
-      activeBySource && typeof activeBySource === 'object' && b.source in activeBySource
+      own || (activeBySource && typeof activeBySource === 'object' && b.source in activeBySource
         ? activeBySource[b.source]
-        : primaryActive,
+        : primaryActive),
     );
+    const onOther = Boolean(sourceActive && sourceActive !== expected);
 
-    if (sourceActive && sourceActive !== expected) {
+    if (onOther) {
       hasMismatchSource = true;
       if (!validPrev) {
         const syncedSnap = parseFingerprintSnap(prevSynced[key]);
@@ -926,7 +975,8 @@ export function applyAccountAttributionFilter(
           steps: Math.max(0, cur.steps - syncedSnap.steps),
         };
       } else {
-        const prev = nextLastRaw[key] || parseFingerprintSnap(prevSynced[key]);
+        // An hour of one app only, first seen now: the other app's part may be what was sent for it, so that is no start.
+        const prev = nextLastRaw[key] || parseFingerprintSnap(own ? '' : prevSynced[key]);
         const ex = nextExcluded[key] || { in: 0, out: 0, cache: 0, think: 0, steps: 0 };
         nextExcluded[key] = {
           in: ex.in + Math.max(0, cur.in - prev.in),
@@ -936,38 +986,40 @@ export function applyAccountAttributionFilter(
           steps: ex.steps + Math.max(0, cur.steps - prev.steps),
         };
       }
-      nextLastRaw[key] = cur;
+    }
+    nextLastRaw[key] = cur;
+
+    const ex = nextExcluded[key] || { in: 0, out: 0, cache: 0, think: 0, steps: 0 };
+    const sum = family.get(sentKey) || { b, in: 0, out: 0, cache: 0, think: 0, steps: 0, sure: false };
+    for (const field of ['in', 'out', 'cache', 'think', 'steps']) sum[field] += Math.max(0, cur[field] - ex[field]);
+    if (!onOther) sum.sure = true;
+    family.set(sentKey, sum);
+  }
+
+  const adjusted = [];
+  for (const [sentKey, sum] of family) {
+    if (!sum.sure) {
+      // All of it is from before a switch: only what the board does not have yet.
       if (!canSendEarlier) continue;
-      const sent = parseFingerprintSnap(prevSynced[key]);
-      const ex = nextExcluded[key];
-      if (!Object.keys(cur).some((field) => cur[field] - ex[field] > sent[field])) continue;
+      const sent = parseFingerprintSnap(prevSynced[sentKey]);
+      if (!['in', 'out', 'cache', 'think', 'steps'].some((field) => sum[field] > sent[field])) continue;
       earlierFamilyBuckets += 1;
     }
-
-    nextLastRaw[key] = cur;
-    const ex = nextExcluded[key] || { in: 0, out: 0, cache: 0, think: 0, steps: 0 };
-    const inputTokens = Math.max(0, cur.in - ex.in);
-    const outputTokens = Math.max(0, cur.out - ex.out);
-    const cacheReadTokens = Math.max(0, cur.cache - ex.cache);
-    const thinkingTokens = Math.max(0, cur.think - ex.think);
-    const steps = Math.max(0, cur.steps - ex.steps);
-
-    if (inputTokens + outputTokens + cacheReadTokens === 0 && steps === 0) continue;
-
+    if (sum.in + sum.out + sum.cache === 0 && sum.steps === 0) continue;
     adjusted.push({
-      hourMs: b.hourMs,
-      source: b.source,
-      model: b.model,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      thinkingTokens,
-      steps: Math.max(1, steps),
+      hourMs: sum.b.hourMs,
+      source: sum.b.source,
+      model: sum.b.model,
+      inputTokens: sum.in,
+      outputTokens: sum.out,
+      cacheReadTokens: sum.cache,
+      thinkingTokens: sum.think,
+      steps: Math.max(1, sum.steps),
       estUsd: estimateUsageUsd({
-        model: b.model,
-        input: inputTokens,
-        output: outputTokens,
-        cacheRead: cacheReadTokens,
+        model: sum.b.model,
+        input: sum.in,
+        output: sum.out,
+        cacheRead: sum.cache,
       }),
     });
   }
@@ -994,6 +1046,7 @@ export function applyAccountAttributionFilter(
       initialized: true,
       lastRaw: nextLastRaw,
       excluded: nextExcluded,
+      appsFromMs,
       updatedAt: now,
     },
   };
