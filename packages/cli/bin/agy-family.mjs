@@ -448,8 +448,8 @@ async function uploadUsage({
   }
   checkSession();
   const localSavedAt = Date.now();
-  saveLastResult(home, { ...res, localSavedAt });
-  writeLockStateFromSyncResult(res, { cfg, home, now: localSavedAt });
+  const savedResult = saveLastResult(home, { ...res, localSavedAt });
+  writeLockStateFromSyncResult(savedResult, { cfg, home, now: localSavedAt });
   saveFamilyFeed(configBaseDir(home), res?.family, localSavedAt);
   rememberServerSyncInterval({ home, intervalSeconds: res?.syncIntervalSeconds });
   if (res.usageSyncComplete) noteAutoSyncCompleted({ home });

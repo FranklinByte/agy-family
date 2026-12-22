@@ -11,9 +11,10 @@ import { makeClientDiagBuilder } from './diagnostics.mjs';
 import { recordClientError } from './error-log.mjs';
 import { saveFamilyFeed } from './family-feed.mjs';
 import { recordGuardStop } from './guard-log.mjs';
+import { notePoolStep, readPoolSteps } from './pool-steps.mjs';
 import { t3AgentConfigDirs } from './t3-agent-dirs.mjs';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,7 +42,7 @@ import { openUrlInSystemBrowser } from './browser.mjs';
 import { readHostsRegistry, resolveHostEntry, savedBoardCredentials } from './host.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import { cancelPendingSync, wakePendingSync, withClientSyncLock } from './pending-sync.mjs';
-import { rememberAppAccounts, syncAndSettleAccount } from './usage-checkpoint.mjs';
+import { APP_ACCOUNTS_FILE, rememberAppAccounts, syncAndSettleAccount } from './usage-checkpoint.mjs';
 import { assertCurrentClient, clientConfigDir, joinFamilyBoard, maybeRefreshSyncBinding, expiredUsageNotice, recoveryLimitNotice, pushClientSync, readJsonSafe, saveLastResult, saveScanFailures, SCAN_FAILURES_FILE, writeJsonAtomic, writeLockStateFromSyncResult } from './client-state.mjs';
 import {
   assessClientVersion,
@@ -509,50 +510,8 @@ export function doesLockApplyToModel(lock, modelName, now = Date.now()) {
   return scopedPools.includes(modelPool);
 }
 
-// --- Spending what is left between syncs ---
-// The board tells each member, per weekly pool, how much of their share is left (reference dollars) and what one
-// step costs. Every model call on this device (subagents included) is one step; once the steps since that figure
-// would use it up, the pool is stopped here at once instead of when the next figure arrives. Parallel hook
-// processes append one line each, so none of them can lose another's step.
-const POOL_STEP_LOG = 'pool-steps.log';
-const POOL_STEP_LOG_MAX_BYTES = 64 * 1024;
-
-function poolStepBase(lockSnap) {
-  return String(Number(lockSnap?.checkedAt || lockSnap?.syncedAt || 0) || 0);
-}
-
-export function readPoolSteps(home, lockSnap) {
-  const out = { gemini: 0, thirdParty: 0, bytes: 0 };
-  let text = '';
-  try {
-    text = readFileSync(join(clientConfigDir(home), POOL_STEP_LOG), 'utf8');
-  } catch {
-    return out;
-  }
-  out.bytes = text.length;
-  const prefix = poolStepBase(lockSnap) + '|';
-  for (const line of text.split('\n')) {
-    if (!line.startsWith(prefix)) continue;
-    const pool = line.slice(prefix.length).split('|')[0];
-    if (pool === 'gemini' || pool === 'thirdParty') out[pool]++;
-  }
-  return out;
-}
-
-export function notePoolStep(home, lockSnap, pool, now = Date.now(), knownBytes = 0) {
-  if (pool !== 'gemini' && pool !== 'thirdParty') return;
-  const file = join(clientConfigDir(home), POOL_STEP_LOG);
-  const base = poolStepBase(lockSnap);
-  try {
-    if (knownBytes > POOL_STEP_LOG_MAX_BYTES) {
-      const keep = readFileSync(file, 'utf8').split('\n').filter((l) => l.startsWith(base + '|'));
-      writeFileSync(file, keep.length ? keep.join('\n') + '\n' : '', { mode: 0o600 });
-    }
-    appendFileSync(file, `${base}|${pool}|${now}\n`, { mode: 0o600 });
-  } catch {
-    // Counting is best effort; the next figure from the board catches up anyway.
-  }
-}
+// --- Spending what is left between syncs (the count itself: pool-steps.mjs) ---
+export { notePoolStep, readPoolSteps };
 
 /**
  * A lock for the pools whose remaining share this device's steps since the last figure have used up.
@@ -731,7 +690,11 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
             : lastResServerAt >= cachedLegacySyncedAt)),
   );
 
-  let activeSnap = cachedSnap;
+  // Up to when the board has this device's usage. A probe's answer does not move it: only an upload does.
+  // (A time in the future comes from a clock that has been set back since: not used.)
+  const past = (at) => (Number(at) > 0 && Number(at) <= now + 60_000 ? Number(at) : 0);
+  const usageAt = Math.max(past(cachedSnap?.usageAt), past(lastRes?.usageScannedAt)) || past(lastResLocalAt) || past(cachedLocalAt) || now;
+  let activeSnap = cachedSnap ? { ...cachedSnap, usageAt } : cachedSnap;
   if (isLastResNewer) {
     const mergedLocalAt = Math.max(cachedLocalAt, lastResLocalAt);
     activeSnap = {
@@ -740,6 +703,7 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
       syncedAt: mergedLocalAt || lastResServerAt,
       checkedAt: mergedLocalAt || lastResServerAt,
       serverSyncedAt: Math.max(cachedServerAt, lastResServerAt),
+      usageAt,
       lock: lastResLock,
       role: lastRes.member.role || cachedSnap?.role || null,
       serverVersion: lastRes.serverVersion || cachedSnap?.serverVersion || '',
@@ -789,6 +753,7 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
         checkedAt: now,
         syncedAt: now,
         serverSyncedAt: Number(res.data.checkedAt) || 0,
+        usageAt,
         lock: res.data.lock,
         serverVersion: typeof res.data.serverVersion === 'string' ? res.data.serverVersion : '',
         minClientVersion: typeof res.data.minClientVersion === 'string' ? res.data.minClientVersion : '',
@@ -973,15 +938,31 @@ function formatStatusText(board, cfg) {
   return lines.join('\n');
 }
 
+// Whether this call is known, without asking anyone, to be on another account than the family's: from the payload, the
+// T3 / ACP folder's own sign-in, or what the last sync saw for this app. Only decides whether the call is counted.
+function isKnownPersonalCall({ cfg, payload, hookEmailHash, home }) {
+  const expected = normalizeSha256Hex(cfg?.expectedEmailHash || '');
+  if (!expected) return false;
+  if (hookEmailHash) return hookEmailHash !== expected;
+  const hostedDir = hostedAppDataDirFromPayload(payload);
+  if (hostedDir) {
+    const auth = inspectHostedRootAuth(join(hostedDir, 'conversations'));
+    return auth.kind === 'non-oauth' || Boolean(auth.kind === 'oauth' && auth.emailHash && auth.emailHash !== expected);
+  }
+  return readJsonSafe(join(clientConfigDir(home), APP_ACCOUNTS_FILE))?.[detectHookSurface(payload)] === true;
+}
+
 // The lock that applies to this model call: the board's, plus any pool whose remaining share this device has used up
-// since the board's last figure. A call that goes ahead is counted as one step of its pool.
-function effectiveLockForCall({ home, lockSnap, modelName, now }) {
+// since the board's last figure. A call that goes ahead is counted as one step of its pool, unless it is on a personal
+// account.
+function effectiveLockForCall({ cfg, payload, hookEmailHash, home, lockSnap, now }) {
+  const modelName = payload.modelName;
   const serverLock = lockSnap?.lock || null;
-  const steps = readPoolSteps(home, lockSnap);
+  const steps = readPoolSteps(home, lockSnap, now);
   const lock = combineLocks(serverLock, budgetLockFor(lockSnap, steps), now);
   if (!doesLockApplyToModel(lock, modelName, now)) {
     const pool = classifyHookModelPool(modelName);
-    if (pool && lockSnap?.budget) notePoolStep(home, lockSnap, pool, now, steps.bytes);
+    if (pool && lockSnap?.budget && !isKnownPersonalCall({ cfg, payload, hookEmailHash, home })) notePoolStep(home, lockSnap, pool, now, steps.bytes);
   }
   return lock;
 }
@@ -992,7 +973,7 @@ function noteGuardStop({ home, now, lock, lockSnap, modelName, where }) {
   const src = String(lock?.source || '');
   const why = lock?.local ? 'budget' : src === 'manual' ? 'manual' : src === 'auto-cap' ? 'cap' : 'lock';
   const b = pool !== 'all' ? lockSnap?.budget?.[pool] : null;
-  const steps = pool !== 'all' && lockSnap?.budget ? readPoolSteps(home, lockSnap)[pool] : undefined;
+  const steps = pool !== 'all' && lockSnap?.budget ? readPoolSteps(home, lockSnap, now)[pool] : undefined;
   recordGuardStop({ home, now, why, where, pool, steps, perStep: b?.usdPerStep, left: b?.headroomUsd });
 }
 
@@ -1035,7 +1016,7 @@ export async function handlePreInvocation(
     // lock state is refreshed at the start of each turn and by every background sync; what stops a runaway session
     // is this device's own count against the share left, which needs nothing from the board.
     const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: false });
-    const lock = effectiveLockForCall({ home, lockSnap, modelName: payload.modelName, now });
+    const lock = effectiveLockForCall({ cfg, payload, hookEmailHash, home, lockSnap, now });
     if (doesLockApplyToModel(lock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
@@ -1055,7 +1036,7 @@ export async function handlePreInvocation(
     if (!cfg?.url) return {};
 
     const lockSnap = await resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn, now, allowNetwork: true });
-    const turnLock = effectiveLockForCall({ home, lockSnap, modelName: payload.modelName, now });
+    const turnLock = effectiveLockForCall({ cfg, payload, hookEmailHash, home, lockSnap, now });
     if (doesLockApplyToModel(turnLock, payload.modelName, now)) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
@@ -1493,8 +1474,8 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   }
   assertCurrentClient(cfg, home);
   const localSavedAt = Date.now();
-  saveLastResult(home, { ...res, localSavedAt });
-  writeLockStateFromSyncResult(res, { cfg, home, now: localSavedAt });
+  const savedResult = saveLastResult(home, { ...res, localSavedAt });
+  writeLockStateFromSyncResult(savedResult, { cfg, home, now: localSavedAt });
   saveFamilyFeed(dir, res?.family, localSavedAt);
   rememberServerSyncInterval({ home, intervalSeconds: res?.syncIntervalSeconds });
   if (res.usageSyncComplete) noteAutoSyncCompleted({ home });

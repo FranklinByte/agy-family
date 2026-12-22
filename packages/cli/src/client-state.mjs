@@ -72,12 +72,17 @@ export function saveScanFailures(home, failures) {
 // What the board answered to a sync. The upload is already accepted at this point, so a save that fails must not turn
 // it into a failed sync (which would be repeated, and the new lock state dropped with it).
 export function saveLastResult(home, result) {
+  const file = join(clientConfigDir(home), 'last-result.json');
+  // An upload the board took only in part does not move the time up to which it has this device's usage.
+  const prev = readJsonSafe(file);
+  const usageScannedAt = Number(result?.usageScannedAt) || Number(prev?.usageScannedAt) || Number(prev?.localSavedAt) || 0;
+  const saved = { ...result, ...(usageScannedAt ? { usageScannedAt } : {}) };
   try {
-    writeJsonAtomic(join(clientConfigDir(home), 'last-result.json'), result, 0o600);
-    return true;
+    writeJsonAtomic(file, saved, 0o600);
   } catch {
-    return false;
+    // The lock state below still gets it.
   }
+  return saved;
 }
 
 // Keep `lock-state.json` fresh whenever ANY sync succeeds (CLI, Stop drain-pending, or /family sync),
@@ -101,6 +106,7 @@ export function writeLockStateFromSyncResult(res, { cfg, home = homedir(), now =
       checkedAt: now,
       syncedAt: now,
       serverSyncedAt,
+      usageAt: Number(res.usageScannedAt) || (prevSame ? Number(prev.usageAt) || 0 : 0) || now,
       lock: res.member.lock,
       serverVersion: typeof res.serverVersion === 'string' ? res.serverVersion : (prevSame ? prev.serverVersion || '' : ''),
       minClientVersion: typeof res.minClientVersion === 'string' ? res.minClientVersion : (prevSame ? prev.minClientVersion || '' : ''),
@@ -112,6 +118,7 @@ export function writeLockStateFromSyncResult(res, { cfg, home = homedir(), now =
       resetAt: res.member.resetAt || res.member.lock?.until || null,
       capStatus: res.member.capStatus,
       capReason: res.member.capReason,
+      budget: res.member.budget ?? null,
     };
     writeJsonAtomic(lockPath, snap, 0o600);
     return true;
@@ -323,6 +330,8 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
     ...result,
     expiredBucketCount: expired.size,
     lowerBoundBucketCount: Object.values(bases).filter(b => !b.rows).length,
+    // The board has everything this device had used when the scan began.
+    ...(!pending.size && result?.acceptedBuckets === outgoing.buckets.length ? { usageScannedAt: payload.syncedAt } : {}),
     usageSyncComplete: Boolean(outgoing.usageThroughAt && !pending.size &&
       result.acceptedBuckets === outgoing.buckets.length &&
       (result.usageThroughAt === undefined || result.usageThroughAt !== null)),
