@@ -10,7 +10,7 @@ import { loadDeviceIpHistory } from '../device-ips.mjs';
 import { sanitizeQuotaWeights } from '../stats/quota-weights.mjs';
 import { recordUsageMarks } from '../stats/quota-marks.mjs';
 import { SERVER_READER_DEVICE } from '../stats/quota-timeline.mjs';
-import { REMOVED_USAGE_KEEP_MS, ackQuotaEvidence, archiveQuotaReading, loadQuotaReadingLog, recordQuotaReadings, refreshQuotaEvidence } from '../stats/quota-audit.mjs';
+import { REMOVED_USAGE_KEEP_MS, ackQuotaEvidence, archiveQuotaReading, loadQuotaReadingLog, maybeRefreshQuotaEvidence, recordQuotaReadings, refreshQuotaEvidence } from '../stats/quota-audit.mjs';
 import { createNotice, deleteNotice, listNoticesForAdmin, sanitizeNoticeInput, updateNotice } from '../notices.mjs';
 import { randomId, randomToken, sha256Hex } from '../crypto.mjs';
 import {
@@ -921,6 +921,8 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     } catch {
       // Neither may fail the update.
     }
+    // Readings come every ten minutes: half of that, so none of them is skipped for being a second early.
+    await maybeRefreshQuotaEvidence(db, { settings, now, fetchFn, everyMs: 5 * 60_000 });
     await maybeAlertLowMasterQuota({ db, masterQuota: masterSubscriptionQuota, settings, now, fetchFn });
     if (masterSubscriptionQuota?.configured) {
       const todayBoard = await buildBoardPayload(db, { period: 'today', envDefaults, now });

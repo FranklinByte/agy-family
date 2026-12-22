@@ -212,12 +212,13 @@ const round4 = (n) => Math.round((Number(n) || 0) * 10_000) / 10_000;
 
 // The rule (no conversion between dollars and quota anywhere): a drop is unclaimed only when nobody reported any
 // usage of that pool from CLAIM_LOOKBACK_MS before the drop began until CLOCK_SLACK_MS after the reading that showed
-// it. Google's reading trails the usage behind it (by up to about an hour), the devices' clocks differ by minutes,
-// and usage is stored per hour, so every hour that touches that window counts. Usage after the window cannot be in
+// it. The devices' clocks differ by minutes, Google's figure may trail the usage a little, and usage is stored per
+// hour, so every hour that touches that window counts (in effect 30 to 90 minutes before the drop). Usage after the window cannot be in
 // the reading. A stretch in which somebody was using the pool is never judged, however big the drop: how much quota
-// a dollar takes varies several-fold from one stretch to the next, too much to accuse anyone with. Checked against
-// two weeks of the family's readings (Gemini and Claude): every drop had usage within half an hour of it.
-export const CLAIM_LOOKBACK_MS = 2 * HOUR;
+// a dollar takes varies several-fold from one stretch to the next, too much to accuse anyone with. It was 2 h until
+// 2026-12-22 (owner: "两个小时这么久？"). Checked then on both boards, 374 drops, Gemini and Claude: not one would have been
+// called unclaimed by mistake with 30 minutes, nor with none at all.
+export const CLAIM_LOOKBACK_MS = 30 * MIN;
 export const CLOCK_SLACK_MS = 15 * MIN;
 
 /** Whether anything of one pool was reported for an hour touching [from, to), by member and by device. */
@@ -625,10 +626,13 @@ export async function refreshQuotaEvidence(db, { settings = {}, now = Date.now()
   };
 }
 
-/** After a sync: refreshes the records at most every EVIDENCE_REFRESH_EVERY_MS. Never throws. */
-export async function maybeRefreshQuotaEvidence(db, { settings = {}, now = Date.now(), fetchFn = globalThis.fetch } = {}) {
+/**
+ * After a sync, and after every reading the server takes (at night nobody syncs): refreshes the records at most every
+ * `everyMs`. Never throws.
+ */
+export async function maybeRefreshQuotaEvidence(db, { settings = {}, now = Date.now(), fetchFn = globalThis.fetch, everyMs = EVIDENCE_REFRESH_EVERY_MS } = {}) {
   const last = lastRefreshByDb.get(db) || 0;
-  if (now - last < EVIDENCE_REFRESH_EVERY_MS && now >= last) return false;
+  if (now - last < everyMs && now >= last) return false;
   lastRefreshByDb.set(db, now);
   try {
     await refreshQuotaEvidence(db, { settings, now, fetchFn });

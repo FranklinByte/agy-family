@@ -167,11 +167,11 @@ function renderQuotaAudit(data) {
         esc(lang === 'zh' ? '导出读数存档' : 'Export readings') + '</button>' +
     '</div>' +
     '<div class="dh-issue is-note">' + esc(lang === 'zh'
-      ? '判定标准：Google 额度创了新低，而从掉之前 ' + Math.round((rule.lookbackMin || 120) / 60) + ' 小时到读数后 ' + (rule.slackMin || 15) +
+      ? '判定标准：Google 额度创了新低，而从掉之前 ' + (rule.lookbackMin || 30) + ' 分钟到读数后 ' + (rule.slackMin || 15) +
         ' 分钟，所有车友都没有上报任何用量。有人在用的时间段一律不判（分不清是谁的）。每一段都会自动永久存证；精确读数小于 ' +
         (data.minUnclaimedPctFine || 0.05) + '%、粗略读数小于 ' + (data.minUnclaimedPct || 0.3) + '% 的不算。'
-      : 'A drop counts only when the quota hit a new low while nobody reported any usage from ' + Math.round((rule.lookbackMin || 120) / 60) +
-        ' h before it to ' + (rule.slackMin || 15) + ' min after the reading. Each one is recorded for good.') + '</div>' +
+      : 'A drop counts only when the quota hit a new low while nobody reported any usage from ' + (rule.lookbackMin || 30) +
+        ' min before it to ' + (rule.slackMin || 15) + ' min after the reading. Each one is recorded for good.') + '</div>' +
     quotaAuditByMember(data) +
     (items.length ? '<div class="qa-list">' + items.join('') + '</div>' : '');
   if (quotaAuditFocusPending) {

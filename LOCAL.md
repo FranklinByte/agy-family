@@ -106,12 +106,15 @@ else's usage is missing; (2) after the first install, fixing things must not req
   while nobody reports anything is someone using the family account without it.
   - Rule, no $→% rate anywhere: an interval between two accepted readings (`quota_readings`, which only keeps new lows
     within a reset window) is unclaimed only if **no usage at all** of that pool was reported for any hour touching
-    [drop start − 2 h, reading + 15 min) (`CLAIM_LOOKBACK_MS`, `CLOCK_SLACK_MS`), by anyone (removed or departed
+    [drop start − 30 min, reading + 15 min) (`CLAIM_LOOKBACK_MS`, `CLOCK_SLACK_MS`), by anyone (removed or departed
     members too; a model the board cannot place counts for every pool). Neighbouring unclaimed intervals join into a
     stretch, listed from 0.05% (full precision) / 0.3% (0.1-rounded). Stretches where somebody was using the pool are
     never judged: the old median-rate audit called four busy stretches "unclaimed" (rate 0.023 %/$ vs the board's
     ~0.066; per-stretch drop/claim varies over 5×). Replayed on the live readings (12-14 … 12-18): 163 Gemini and 19 Claude drops,
     every one had usage within ±30 min; 0 flagged.
+  - The look-back was 2 h until 2026-12-22. On all 374 drops of both boards 30 min gives no false call (0 min neither). It widens
+    the time in which hidden use shows only a little (Gemini, last week: board one 15 → 22%, board two 0 → 2%): what hides it is
+    that somebody is nearly always using the pool. Records are refreshed with every server reading too, not only with syncs.
   - Why new lows only: devices send stale cached values, and Google's weekly figure sometimes creeps back up
     (12-18 14:15 → 15:42: 17.83% → 18.20% with the 5 h pool unchanged). A drop in the new-lows series is quota spent;
     drops hidden after such a rise are missed (conservative).

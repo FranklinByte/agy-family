@@ -60,7 +60,7 @@ test('an unclaimed drop is recorded once, grows with the stretch, and is cleared
   assert.equal(audit.evidence.length, 1);
   const rec = audit.evidence[0];
   assert.deepEqual([rec.id, rec.start, rec.end, rec.dropPct, rec.clearedAt, rec.recordedAt], ['gemini-weekly:' + (T0 + 6 * H), T0 + 6 * H, T0 + 7 * H, 1, null, clock.now]);
-  assert.equal(rec.evidence.windowText, '12-20 12:00 – 12-20 15:15');
+  assert.equal(rec.evidence.windowText, '12-20 13:30 – 12-20 15:15');
   assert.deepEqual(rec.evidence.people.map((p) => [p.name, p.devices.map((d) => d.kind)]), [['Ann', ['clean']], ['Ben', ['clean']]]);
   assert.equal(pushes.length, 1, 'the owner is told once');
   assert.ok(pushes[0].body.includes('没人认领') && pushes[0].body.includes('48.5%'));
@@ -83,7 +83,7 @@ test('an unclaimed drop is recorded once, grows with the stretch, and is cleared
   assert.equal(pushes.length, 1);
 
   // Ben's device uploads an hour it had kept back: the stretch is explained after all. The record stays, cleared.
-  await usage(db, 'mB', T0 + 5 * H);
+  await usage(db, 'mB', T0 + 6 * H);
   clock.now += H;
   audit = await admin('/api/admin/quota-audit');
   assert.equal(audit.evidence.length, 1);

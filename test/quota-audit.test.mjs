@@ -126,7 +126,7 @@ test('a drop nobody reported is listed with each member\'s evidence; drops while
   const s = gemini.stretches[0];
   assert.deepEqual([s.start, s.end, s.dropPct, s.unclaimedPct, s.status], [T0 + 13 * H, T0 + 15 * H, 2, 2, 'unclaimed']);
   assert.equal(s.startText, '12-13 21:00', 'times are Beijing time');
-  assert.equal(s.windowText, '12-13 19:00 – 12-13 23:15', 'from 2 h before to 15 min after');
+  assert.equal(s.windowText, '12-13 20:30 – 12-13 23:15', 'from 30 min before to 15 min after');
   assert.deepEqual(s.readings.map((r) => [r.text, r.pct, r.by]), [['12-13 21:00', 89.4, 'Ann'], ['12-13 22:00', 88.2, 'Ann'], ['12-13 23:00', 87.4, 'Ann']]);
   const kinds = Object.fromEntries(s.people.map((p) => [p.name, p.devices.map((d) => d.kind)]));
   assert.deepEqual(kinds, { Ann: ['clean'], Ben: ['other-account'], Cho: ['silent'], Owner: ['clean'] });
@@ -148,7 +148,7 @@ test('a stretch still waiting for a device to upload says so instead of accusing
   assert.equal(s.people[0].devices[0].kind, 'pending');
 });
 
-test('usage up to 2 h before a drop claims it; usage that starts after the reading does not', async () => {
+test('usage within half an hour before a drop claims it, usage that ended earlier does not; usage that starts after the reading does not', async () => {
   const db = await freshDb();
   await addMember(db, 'mA', 'Ann');
   await addMember(db, 'mB', 'Ben');
@@ -156,14 +156,14 @@ test('usage up to 2 h before a drop claims it; usage that starts after the readi
   await addDevice(db, 'mA', 'devAnn0001', 'macOS', { lastSeenAt: late, throughAt: late });
   await addDevice(db, 'mB', 'devBen0002', 'Windows', { lastSeenAt: late, throughAt: late });
   const at = (h, m = 0) => T0 + h * H + m * 60_000;
-  await addUsage(db, 'mA', 'devAnn0001', at(10)); // Google shows it late, at 11:30–12:00
-  await addUsage(db, 'mB', 'devBen0002', at(16), 0.01); // a few cents, 1.5 h before a 1% drop: still not judged
+  await addUsage(db, 'mA', 'devAnn0001', at(10)); // until 11:00; Google shows it from 11:20 on
+  await addUsage(db, 'mB', 'devBen0002', at(17), 0.01); // a few cents, until 18:00, before a 1% drop from 18:20: still not judged
   await addUsage(db, 'mB', 'devBen0002', at(22)); // starts after the 21:40 reading: cannot be in it
-  for (const [t, pct] of [[at(11, 30), 90], [at(12), 87], [at(18, 20), 87], [at(18, 40), 86], [at(21), 86], [at(21, 40), 85]]) {
+  for (const [t, pct] of [[at(11, 20), 90], [at(12), 87], [at(12, 10), 87], [at(12, 40), 86.5], [at(18, 20), 87], [at(18, 40), 86], [at(21), 86], [at(21, 40), 85]]) {
     await recordQuotaReadings(db, quotaAt(t, pct), { now: t });
   }
   const g = (await computeUnclaimedDrops(db, { now: T0 + 40 * H, days: 3 })).pools[0];
-  assert.deepEqual(g.stretches.map((s) => [s.start, s.end, s.dropPct]), [[at(21), at(21, 40), 1]]);
+  assert.deepEqual(g.stretches.map((s) => [s.start, s.end, s.dropPct]), [[at(21), at(21, 40), 1], [at(12, 10), at(12, 40), 0.5]], 'newest first; the one at 12:10 began 70 min after anyone used it');
   assert.equal(g.stretches[0].people.find((p) => p.name === 'Ben').devices[0].kind, 'clean');
 });
 
@@ -321,4 +321,26 @@ test('a low reading rejected as a possible forgery is cleared once another membe
   await read(ann, 'Ann', 0.53);
   await read(cho, 'Cho', 0.53);
   assert.equal((await outlierOf(dee.member.id)).severity, 'high');
+});
+
+test('a reading by the server is enough to write an unclaimed drop down: nobody has to sync or open the page', async () => {
+  const { createApp } = await import('../packages/server-core/src/index.mjs');
+  const db = createSqliteAdapter(':memory:');
+  const start = Date.now();
+  let now = start;
+  const app = createApp({ db, adminKey: 'k', fetchFn: async () => new Response('{}'), nowFn: () => now });
+  const read = async (minutes, pct) => {
+    now = start + minutes * 60_000;
+    const res = await app(new Request('https://b.example.com/api/admin/master-quota', {
+      method: 'POST', headers: { 'X-Admin-Key': 'k', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'server-agy', observedAt: now, geminiWeeklyPct: pct, geminiWeeklyResetAt: start + 5 * 24 * H }),
+    }));
+    assert.equal(res.status, 200);
+  };
+  await read(0, 90);
+  await read(10, 90);
+  assert.equal((await db.all('SELECT id FROM quota_evidence')).length, 0);
+  await read(20, 88);
+  const rows = await db.all('SELECT drop_pct FROM quota_evidence');
+  assert.deepEqual(rows.map((r) => Number(r.drop_pct)), [2]);
 });
