@@ -293,7 +293,22 @@ else's usage is missing; (2) after the first install, fixing things must not req
     T3 fork: 1.0.15 counted 5 steps / 67,258 tokens, the fix 3 / 41,070. Counting revision 2 (`COUNTING_REV`,
     `SERVER_COUNTING_REV`) lets every device recount once; the Side Question ledger correction stays a revision-1 matter
     (`NATIVE_COPY_REV`) so a device already on 1 does not subtract it again.
-- **Quota only through the official agy** (1.0.16): the client used to read the quota on every sync by calling Google's
+- **Client 1.0.17** (2026-12-22, from a review of the whole client):
+  - Members' devices no longer read the quota at all; the server reader does (a manager's `master.json` reading still uses
+    agy, after the usage upload). Payloads carry no masked address and no plan name; unbound devices send no hash or figures.
+    Status-line figures still go along, for when the server reader is down.
+  - A conversation database, or single step, that keeps failing is left out after 3 tries over a minute (30 minutes if it
+    keeps changing) instead of stopping every sync; it counts again once it reads. `diag.badDbs` is the number, tries are in
+    `scan-failures.json`.
+  - The guard goes by `strictBySource` (desktop / ide / cli, no fallback between apps). Billing still uses `bySource`: the IDE
+    and the Desktop App share one ledger, because the IDE's stored sign-in may be stale. So with the IDE on the family account
+    and the Desktop App on a personal one, IDE usage is still left out.
+  - After each turn the worker saves the account ledger before waiting (`usage-checkpoint.mjs`), so the turn before an account
+    switch is counted right; family usage from before a switch is sent as "verified", followed by an empty "mismatch" sync.
+  - Between-sync steps count from the last full upload (`pool-steps.mjs`), not from a probe. A state file in use on Windows no
+    longer lets a locked prompt through (`atomic-file.mjs`). Hooks load in half the time (the board server is imported only by
+    `serve`). The worker keeps our hook entry current (`hook-upkeep.mjs`); entries switched off or altered are left alone.
+- **Quota only through the official agy** (1.0.16; members' clients not at all since 1.0.17): the client used to read the quota on every sync by calling Google's
   internal Cloud Code endpoints (`v1internal:retrieveUserQuotaSummary` …) with the local Antigravity sign-in and the
   bundled OAuth client — using Antigravity's credentials in third-party software, the same calls T3 Code had to remove;
   a member's own AI flagged it (2026-12-18). Upstream dropped it in 0.7.13. Now `buildSyncPayload` only reaches
@@ -346,9 +361,7 @@ Client changes that are agreed but wait for the next release (releases are rare 
 batched here instead of shipped one by one). Work through this list before bumping the version, and empty it
 in the release commit.
 
-- **Gemini Helium name in the client** (already in `packages/core/src/protobuf.mjs`, so it ships with any build): clients
-  up to 1.0.16 report Helium as `Model #1556`–`#1559`. The board already names, prices and pools it (see "New model
-  ids" above), so this only makes the client's own between-sync budget count Helium in the Gemini pool.
+(Nothing queued: 1.0.17 took the Helium names along.)
 
 ## Releasing a client build
 

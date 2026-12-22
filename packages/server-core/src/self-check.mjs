@@ -25,7 +25,7 @@ export function checkDevice(row, { stable = '', now = Date.now() } = {}) {
     account: diag.acct?.status === 'verified' ? 'family' : diag.acct?.status === 'mismatch' ? 'other' : 'unknown',
     guard,
     autoUpdate: typeof diag.autoUpdate === 'boolean' ? diag.autoUpdate : null,
-    unreadable: Number(diag.unreadable) || 0,
+    unreadable: Number(diag.badDbs) || 0,
     ...(diag.t3 ? { t3: { dirs: Number(diag.t3.dirs) || 0, hooked: Number(diag.t3.hooked) || 0 } } : {}),
     resting: now - lastSeenAt > RESTING_MS,
     todo: [],

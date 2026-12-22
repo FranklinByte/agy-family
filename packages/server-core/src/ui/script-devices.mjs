@@ -128,6 +128,10 @@ function renderDeviceHealthBanner(d) {
 }
 
 // T3 Code runs Antigravity with a config folder per sign-in; the client copies the guard hook into each (1.0.16 on).
+function deviceBadDbNote(diag) {
+  const n = Number(diag && diag.badDbs) || 0;
+  return n ? '<div class="dh-issue is-note">' + esc(lang === 'zh' ? '跳过 ' + n + ' 个读不出来的对话文件' : n + ' unreadable chat file(s) skipped') + '</div>' : '';
+}
 function deviceT3Note(diag) {
   const t3 = diag && diag.t3;
   if (!t3 || !(Number(t3.dirs) > 0)) return '';
@@ -227,6 +231,7 @@ function renderAdminDeviceHealth(data) {
           (dev.neverSynced ? '<div class="dh-issue">' + esc(lang === 'zh' ? '这台设备还没有成功同步过，只上报了出错信息' : 'Never synced; only error reports arrived') + '</div>' : '') +
           a.issues.map((i) => '<div class="dh-issue' + (i.level === 'note' ? ' is-note' : '') + '">' + esc(i.text) + '</div>').join('') +
           deviceT3Note(dev.diag) +
+          deviceBadDbNote(dev.diag) +
           errHtml +
           ipHtml +
         '</span></div>';

@@ -165,7 +165,7 @@ export function sanitizeDeviceDiag(raw) {
   // Steps the client found again in copied conversations (Side Questions) and billed once (1.0.14 on).
   if (Number.isSafeInteger(raw.dup) && raw.dup > 0 && raw.dup < 1e8) out.dup = raw.dup;
   // Conversation files the client cannot read and leaves out (1.0.17): how many, nothing about which.
-  if (Number.isSafeInteger(raw.unreadable) && raw.unreadable > 0 && raw.unreadable < 1e6) out.unreadable = raw.unreadable;
+  if (Number.isSafeInteger(raw.badDbs) && raw.badDbs > 0 && raw.badDbs < 1e6) out.badDbs = raw.badDbs;
   // Code integrity (1.0.13 on): installed code fingerprint, launcher check, where the hooks point. `codeOk` is set by
   // the board itself when it compares the fingerprint with the release's.
   if (/^[a-f0-9]{16}$/.test(String(raw.code || ''))) out.code = String(raw.code);
