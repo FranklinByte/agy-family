@@ -17,7 +17,7 @@ import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { computeBucketCostParts } from './pricing-format.mjs';
 import { loadWhereabouts, whereaboutsDuring } from './quota-audit.mjs';
 import { classifyQuotaPoolForModel } from './quota-reconcile.mjs';
-import { SERVER_READER_DEVICE } from './quota-timeline.mjs';
+import { SERVER_READER_DEVICE, refillsIn } from './quota-refills.mjs';
 import { quotaWeightOf } from './quota-weights.mjs';
 
 const MIN = 60_000;
@@ -56,25 +56,31 @@ const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
 
 /**
  * What the pool lost for good in [from, to), over every weekly cycle in it, or null when the readings have a hole there.
- * At each moment the pool held the highest figure seen from then on (dips that come back were never used).
+ * At each moment the pool held the highest figure seen from then on (dips that come back were never used). A refill by
+ * Google in the middle of a week (quota-refills.mjs) ends one cycle and begins the next: it gives back nothing that was used.
  * @param readings [{ at, pct, resetAt }] of the server, oldest first
  */
 export function settledLoss(readings, from, to) {
   const cycles = [];
+  const refills = new Map(refillsIn(readings).map((x) => [x.seenAt, x]));
   for (const r of readings) {
     const last = cycles.at(-1);
-    if (last && Math.abs(last.resetAt - r.resetAt) <= HOUR) last.list.push({ at: r.at, pct: r.pct });
-    else cycles.push({ resetAt: r.resetAt, list: [{ at: r.at, pct: r.pct }] });
+    const refill = refills.get(r.at);
+    if (refill && last) {
+      last.end = refill.at;
+      cycles.push({ resetAt: r.resetAt, start: refill.at, end: r.resetAt, list: [{ at: r.at, pct: r.pct }] });
+    } else if (last && Math.abs(last.resetAt - r.resetAt) <= HOUR) last.list.push({ at: r.at, pct: r.pct });
+    else cycles.push({ resetAt: r.resetAt, start: r.resetAt - WEEK, end: r.resetAt, list: [{ at: r.at, pct: r.pct }] });
   }
   let loss = 0;
   let covered = 0;
   for (const c of cycles) {
-    const lo = Math.max(from, c.resetAt - WEEK);
-    const hi = Math.min(to, c.resetAt);
+    const lo = Math.max(from, c.start);
+    const hi = Math.min(to, c.end);
     if (!(hi > lo)) continue;
     const points = [];
     // A cycle that began inside the window was full when it began.
-    if (c.resetAt - WEEK >= from) points.push({ at: c.resetAt - WEEK, pct: 100 });
+    if (c.start >= from) points.push({ at: c.start, pct: 100 });
     points.push(...c.list.map((x) => ({ ...x })));
     for (let i = points.length - 2; i >= 0; i--) points[i].pct = Math.max(points[i].pct, points[i + 1].pct);
     // Readings around the edges, and no long hole between.

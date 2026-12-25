@@ -9,6 +9,7 @@ import { compareSemverStr } from '../quota-alerts.mjs';
 import { MAX_FAMILY_MEMBERS } from '../schema.mjs';
 import { carryBucketsToSeatHolders, loadDepartedMembers, recentPredecessors } from '../seat-transfer.mjs';
 import { deviceCoverageSql } from '../usage-coverage.mjs';
+import { cycleStartHour, loadRefills, refillOfCycle } from './quota-refills.mjs';
 import { SERVER_READER_DEVICE, SETTLED_FROM_MS, SPLIT_BY_TIME_FROM_MS } from './quota-timeline.mjs';
 import { loadUsageMarks } from './quota-marks.mjs';
 import { listQuotaWeights } from './quota-weights.mjs';
@@ -154,17 +155,20 @@ function sourceBreakdown(totals, pctSuffix = 'Pct') {
   return result;
 }
 
-// When this week's quota resets: the end of 本周期.
-async function loadWeeklyResetAt(db, period) {
-  if (period !== 'cycle') return null;
+// This week's quota: when it resets (the end of 本周期) and, if Google filled it up early, the hour it began anew.
+async function loadWeeklyCycle(db, period, now) {
+  if (period !== 'cycle') return {};
   try {
     const row = await db.get(
-      `SELECT COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) AS reset_at FROM subscription_quotas
+      `SELECT COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) AS reset_at, gemini_weekly_reset_at AS gemini FROM subscription_quotas
        WHERE COALESCE(gemini_weekly_reset_at, third_party_weekly_reset_at) IS NOT NULL ORDER BY observed_at DESC LIMIT 1`,
     );
-    return Number(row?.reset_at) || null;
+    const weeklyResetAt = Number(row?.reset_at) || null;
+    if (!weeklyResetAt) return {};
+    const refill = refillOfCycle((await loadRefills(db, now))[row.gemini ? 'gemini-weekly' : '3p-weekly'], weeklyResetAt);
+    return { weeklyResetAt, ...(refill ? { weeklyStartAt: cycleStartHour(weeklyResetAt, refill) } : {}) };
   } catch {
-    return null;
+    return {};
   }
 }
 
@@ -176,14 +180,14 @@ export async function buildBoardPayload(
   const sourceFilter = USAGE_SOURCES.includes(source) ? source : 'all';
   const offsetMs = (Number(settings.timezoneOffsetMin) || 0) * 60 * 1000;
   // 本周期 = the plan's current weekly quota window (Gemini's weekly reset, else Claude's), from the newest reading.
-  const weeklyResetAt = await loadWeeklyResetAt(db, period);
+  const weeklyCycle = await loadWeeklyCycle(db, period, now);
   const win = getPeriodWindow(period, {
     now,
     timezoneOffsetMin: settings.timezoneOffsetMin,
     cycleResetDay: settings.cycleResetDay,
     from,
     to,
-    weeklyResetAt,
+    ...weeklyCycle,
   });
   const cycleInfo = computeCycleInfo({
     now,
@@ -813,7 +817,7 @@ export async function buildBoardPayload(
             ? 'pinned'
             : 'off',
       // Models that take more quota than their list price says, and since or from when that counts (quota-weights.mjs).
-      quotaWeights: listQuotaWeights(settings, { geminiResetAt: masterSubscriptionQuota?.gemini?.weeklyResetAt, settledFromMs: SETTLED_FROM_MS }),
+      quotaWeights: listQuotaWeights(settings, { geminiResetAt: masterSubscriptionQuota?.gemini?.weeklyResetAt, geminiRefill: masterSubscriptionQuota?.gemini?.weeklyRefill, settledFromMs: SETTLED_FROM_MS }),
       overQuotaAction: normalizeOverQuotaAction(settings.overQuotaAction),
     },
     cycleInfo: {
@@ -978,7 +982,7 @@ export async function buildMemberDetailPayload(
     cycleResetDay: settings.cycleResetDay,
     from,
     to,
-    weeklyResetAt: await loadWeeklyResetAt(db, period),
+    ...(await loadWeeklyCycle(db, period, now)),
   });
   const todayWin = getPeriodWindow('today', {
     now,

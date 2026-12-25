@@ -1,5 +1,7 @@
 // Each percentage belongs to its own provider reset window. Keep its last change
 // so another device can catch up without chasing identical quota observations.
+import { cycleStartHour, refillOfCycle } from './stats/quota-refills.mjs';
+
 const HOUR = 3_600_000;
 const RESET_TOLERANCE = 10 * 60_000;
 const windows = [
@@ -80,7 +82,8 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
     const change = changes.find((r) => r.pool === pool && r.remaining_pct === pct && sameReset(r.reset_at, resetAt));
     const observedAt = change?.observed_at || quota.windowObservedAt?.[pool] || quota.observedAt;
     const previousPct = change?.previous_pct ?? null;
-    const cycleStartMs = Math.floor(((resetAt || observedAt) - hours * HOUR) / HOUR) * HOUR;
+    const refill = period === 'weekly' ? refillOfCycle(fam.weeklyRefill, resetAt) : null;
+    const cycleStartMs = refill ? cycleStartHour(resetAt, refill) : Math.floor(((resetAt || observedAt) - hours * HOUR) / HOUR) * HOUR;
     const evidenceStart = change?.previous_at ? Math.floor(change.previous_at / HOUR) * HOUR : cycleStartMs;
     const usage = new Map();
     const cycleDevicesByMember = new Map();
@@ -169,7 +172,7 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
     const coverageDenom = expectedMembers > 0 ? expectedMembers : members.length;
     const reason = pct >= 100 ? null : coveredMembers < coverageDenom ? 'coverage' : !matchingActivity ? 'no-matching-usage' : null;
     out[pool] = { info: { pool, remainingPct: pct, previousPct, dropPct: previousPct == null ? null : Math.round((previousPct - pct) * 10) / 10,
-      observedAt, resetAt, cycleStartMs, coveredMembers, memberCount: coverageDenom,
+      observedAt, resetAt, cycleStartMs, ...(refill ? { refill } : {}), coveredMembers, memberCount: coverageDenom,
       uncoveredMemberIds: reason === 'coverage' ? uncoveredMemberIds : [],
       uncoveredMembers: reason === 'coverage' ? uncoveredMembers : [],
       suspectMemberIds, suspectMembers: suspectMemberIds.map((id) => memberNameById.get(id) || id),

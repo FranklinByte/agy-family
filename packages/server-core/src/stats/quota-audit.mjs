@@ -19,7 +19,7 @@
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { classifyQuotaPoolForModel } from './quota-reconcile.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
-import { SERVER_READER_DEVICE } from './quota-timeline.mjs';
+import { SERVER_READER_DEVICE, refillOfCycle, refillsIn } from './quota-refills.mjs';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -152,7 +152,9 @@ const sameReset = (a, b) => (!a && !b) || (Boolean(a) && Boolean(b) && Math.abs(
 /**
  * Stores the weekly pool readings of an accepted master quota. Within one reset window only new lows are kept: a
  * higher value is a stale or rounded reading from a slower device, or Google's figure creeping back up (seen on
- * 12-18: 17.83% → 18.20% with nobody using it), and is skipped either way.
+ * 12-18: 17.83% → 18.20% with nobody using it), and is skipped either way. Unless Google filled the pool up early
+ * (quota-refills.mjs): then the lows start anew, from the server's archive for the readings that came in before the
+ * refill was certain.
  */
 export async function recordQuotaReadings(db, quota, { memberId = null, now = Date.now() } = {}) {
   if (!quota?.configured || quota.source === 'manual') return;
@@ -164,11 +166,27 @@ export async function recordQuotaReadings(db, quota, { memberId = null, now = Da
     const resetAt = Number(fam.weeklyResetAt) || null;
     const at = Number(quota.windowObservedAt?.[pool.reading] || quota.observedAt) || 0;
     if (!at || at > now + 5 * MIN) continue;
-    const last = await db.get(
+    const newest = () => db.get(
       'SELECT observed_at, remaining_pct, reset_at FROM quota_readings WHERE pool = ? ORDER BY observed_at DESC LIMIT 1',
       [pool.reading],
     );
+    let last = await newest();
     if (last && at <= Number(last.observed_at)) continue;
+    const refill = refillOfCycle(fam.weeklyRefill, resetAt);
+    if (refill && last && Number(last.observed_at) < refill.seenAt) {
+      const since = (await db.all(
+        'SELECT observed_at, remaining_pct, reset_at FROM quota_reading_log WHERE pool = ? AND device_id = ? AND observed_at >= ? AND observed_at < ? ORDER BY observed_at ASC',
+        [pool.reading, SERVER_READER_DEVICE, refill.seenAt, at],
+      ).catch(() => [])) || [];
+      let low = Infinity;
+      for (const r of since) {
+        if (!(Number(r.remaining_pct) <= low)) continue;
+        low = Number(r.remaining_pct);
+        await db.run('INSERT OR IGNORE INTO quota_readings (pool, observed_at, remaining_pct, reset_at, member_id) VALUES (?, ?, ?, ?, ?)',
+          [pool.reading, Number(r.observed_at), low, Number(r.reset_at) || null, memberId]);
+      }
+      last = since.length ? await newest() : null;
+    }
     if (last && sameReset(Number(last.reset_at) || null, resetAt)) {
       const prev = Number(last.remaining_pct);
       if (pct > prev) continue;
@@ -448,10 +466,13 @@ export async function computeUnclaimedDrops(db, { settings = {}, now = Date.now(
       'SELECT observed_at, remaining_pct, reset_at FROM quota_reading_log WHERE pool = ? AND device_id = ? AND observed_at >= ? ORDER BY observed_at ASC',
       [pool.reading, SERVER_READER_DEVICE, since],
     ).catch(() => [])) || []);
+    const refills = refillsIn(serverLog.map((r) => ({ at: Number(r.observed_at), pct: Number(r.remaining_pct), resetAt: Number(r.reset_at) || null })));
     const flagged = [];
     for (const g of groups) {
       if (cutOff && g.firstIndex === 0) continue;
-      const back = serverLog.reduce((m, r) => (Number(r.observed_at) >= g.end && Number(r.observed_at) <= g.end + 3 * HOUR && sameReset(Number(r.reset_at) || null, g.resetAt)
+      // A refill gives back what was used too: only readings up to it tell a dip.
+      const until = Math.min(g.end + 3 * HOUR, ...refills.filter((x) => x.at >= g.end).map((x) => x.at));
+      const back = serverLog.reduce((m, r) => (Number(r.observed_at) >= g.end && Number(r.observed_at) <= until && sameReset(Number(r.reset_at) || null, g.resetAt)
         ? Math.max(m, Number(r.remaining_pct)) : m), g.endPct);
       if (back > g.endPct) g.endPct = Math.min(g.startPct, back);
       const fine = isFinePct(g.startPct) || isFinePct(g.endPct);

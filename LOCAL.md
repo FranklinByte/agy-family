@@ -280,6 +280,17 @@ else's usage is missing; (2) after the first install, fixing things must not req
     Only shares are weighted; dollars stay list price.
   - **Usage not in the figure yet** (`stats/quota-marks.mjs`), same start: a mark of everyone's usage with every server
     reading; what grew in the last half hour and has not come off the figure counts at once.
+- **Google fills a pool up early** (`stats/quota-refills.mjs`, 2026-12-25): that morning both families' Gemini week went back to
+  full (35.8% → 99.6% at 08:09, 32.4% → 100% at 07:42) with the reset times unchanged. The code took a week to be "reset time
+  minus seven days" in eight places and a figure within it to only go down. Owner: "一切适配…用量也是". Now the start of a
+  weekly cycle comes from `cycleStartAt` / `cycleStartHour` only: the refill if there was one, else a week before the reset.
+  Its end stays Google's reset time. A refill is a rise of 8+ points to 90%+ between two readings of the server with the same
+  reset time, which the next reading confirms (creeping back was 2.5 points at most). Shares, dollars, 本周期, marks, model
+  weights, unclaimed drops and the daily reconciliation all count from it; the page says so under the pool.
+  - Before the fix three members were recorded as forging quota (`quota.outlier`): clients up to 1.0.19 keep the lowest
+    figure of a reset window, so they went on reporting the old one. Such a figure is ignored now (`isFromBeforeRefill`).
+  - The daily reconciliation had turned 12-21 to 12-24 into "lost 0". Recomputed: 15.4 / 9.4 / 13.0 / 15.3 lost against 15.2 /
+    7.8 / 13.4 / 16.1 expected, board two 12-24 16.9 against 16.7.
 - **No false "绕过锁定"** (`lock-told.mjs`, 2026-12-22): usage counts as a bypass only ten minutes after the client was first
   told of the lock and has synced since. Upstream's dollars-per-percent alarms are off (setting `upstreamUsageAlarms`).
 - **Hours under an account override** are acknowledged, though never counted: refused, they kept lastboor's sync from ever
@@ -412,6 +423,9 @@ Existing members only need the first line; their next Antigravity turn migrates 
 do not go through npm, so only this first install needs it.
 
 ## Queued for the next client build
+
+- Done in the tree, not released: after an early refill the client gives up the low figure from before it
+  (`pickFresherQuotaBucket` in `packages/core/src/quota.mjs`). Only what the member's own screen shows; the board copes without it.
 
 Client changes that are agreed but wait for the next release (releases are rare and complete, so they are
 batched here instead of shipped one by one). Work through this list before bumping the version, and empty it

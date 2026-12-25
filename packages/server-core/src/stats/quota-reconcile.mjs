@@ -3,6 +3,7 @@
 
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { assessQuotaWindows } from '../usage-coverage.mjs';
+import { cycleStartAt, isFromBeforeRefill, loadRefills, refillOfCycle } from './quota-refills.mjs';
 import { attributePoolByTime, cycleStartOf, SETTLED_FROM_MS, usageNotInFigure } from './quota-timeline.mjs';
 import { quotaWeightOf } from './quota-weights.mjs';
 import { computeBucketCostParts, DAY_MS, HOUR_MS, roundPct, roundUsd } from './pricing-format.mjs';
@@ -359,7 +360,7 @@ function reconcileQuotaBucket(candidates, { now, maxAgeMs, poolKey = '' }) {
 // Three missed readings: from then on members' devices count again.
 export const SERVER_READING_FRESH_MS = 35 * 60_000;
 
-export function reconcileFamilySubscriptionQuota(allRows = [], membersRaw = [], now = Date.now(), { settledFromMs = SETTLED_FROM_MS } = {}) {
+export function reconcileFamilySubscriptionQuota(allRows = [], membersRaw = [], now = Date.now(), { settledFromMs = SETTLED_FROM_MS, refills = {} } = {}) {
   const rows = Array.isArray(allRows) ? allRows : [];
   const activeMembers = (membersRaw || []).filter((m) => m && (m.active === undefined || Boolean(m.active)));
   const memberById = new Map(activeMembers.map((m) => [m.id, m]));
@@ -460,14 +461,19 @@ export function reconcileFamilySubscriptionQuota(allRows = [], membersRaw = [], 
   // week. They stay the fallback for when the reader has stopped. Weekly pools switch with their next cycle, so that
   // shares do not shift mid-week; the 5-hour windows, which no share depends on, at once.
   const serverFresh = Boolean(masterRow && masterRow.source === 'server-agy' && now - (Number(masterRow.observed_at) || 0) <= SERVER_READING_FRESH_MS);
+  const refillOf = (pctField) => (pctField === 'gemini_weekly_pct' ? refills['gemini-weekly'] : pctField === 'third_party_weekly_pct' ? refills['3p-weekly'] : null) || null;
   const serverAlone = (pctField, resetField) => {
     if (!serverFresh || masterRow[pctField] === null || masterRow[pctField] === undefined) return false;
     if (!pctField.includes('weekly')) return true;
-    const resetAt = Number(masterRow[resetField]) || 0;
-    return (resetAt ? resetAt - 7 * DAY_MS : now) >= settledFromMs;
+    return (cycleStartAt(masterRow[resetField], refillOf(pctField)) || now) >= settledFromMs;
+  };
+  const sourcesFor = (pctField, resetField) => {
+    if (serverAlone(pctField, resetField)) return allSources.filter((s) => s.row === masterRow);
+    const refill = refillOf(pctField);
+    return refill ? allSources.filter((s) => s.row === masterRow || !isFromBeforeRefill(refill, { pct: s.row[pctField], resetAt: s.row[resetField] })) : allSources;
   };
   const buildCands = (pctField, resetField) =>
-    (serverAlone(pctField, resetField) ? allSources.filter((s) => s.row === masterRow) : allSources).map((s) => ({
+    sourcesFor(pctField, resetField).map((s) => ({
       pct: s.row[pctField],
       resetAt: s.row[resetField],
       observedAt: s.observedAt,
@@ -534,6 +540,11 @@ export function reconcileFamilySubscriptionQuota(allRows = [], membersRaw = [], 
   };
 
   const evaluated = evaluateSubscriptionQuotaRow(mergedRow, now);
+  // Google filled the pool up before its reset: the cycle counts from there (quota-refills.mjs).
+  for (const [family, key] of [['gemini', 'gemini-weekly'], ['thirdParty', '3p-weekly']]) {
+    const refill = refillOfCycle(refills[key], evaluated[family]?.weeklyResetAt);
+    if (refill) evaluated[family] = { ...evaluated[family], weeklyRefill: refill };
+  }
   return {
     masterSubscriptionQuota: {
       ...evaluated,
@@ -558,7 +569,7 @@ export async function loadMasterSubscriptionQuota(db, now = Date.now(), membersR
         : await db.all(
             'SELECT id, name, role, expected_email_hash, email_address, email_hint, last_account_status, active FROM members WHERE active = 1',
           );
-    return reconcileFamilySubscriptionQuota(rows || [], members || [], now).masterSubscriptionQuota;
+    return reconcileFamilySubscriptionQuota(rows || [], members || [], now, { refills: await loadRefills(db, now) }).masterSubscriptionQuota;
   } catch {
     return evaluateSubscriptionQuotaRow(null, now);
   }
@@ -573,7 +584,7 @@ export async function loadAllSubscriptionQuotas(db, now = Date.now(), membersRaw
         : await db.all(
             'SELECT id, name, role, expected_email_hash, email_address, email_hint, last_account_status, active FROM members WHERE active = 1',
           );
-    return reconcileFamilySubscriptionQuota(rows || [], members || [], now);
+    return reconcileFamilySubscriptionQuota(rows || [], members || [], now, { refills: await loadRefills(db, now) });
   } catch {
     return {
       masterSubscriptionQuota: evaluateSubscriptionQuotaRow(null, now),
@@ -697,10 +708,7 @@ export function computeSubscriptionQuotaAllocation({
   const classify = (model) => classifyQuotaPoolForModel(normalizeModelName(model));
   // Some models take more quota than their list price says (quota-weights.mjs). Only shares are weighted, never the
   // reference dollars shown. Starts with the pool's next cycle, like the settled readings.
-  const poolCycle = (family) => {
-    const resetAt = Number(masterSubscriptionQuota?.[family]?.weeklyResetAt) || 0;
-    return resetAt ? resetAt - 7 * DAY_MS : 0;
-  };
+  const poolCycle = (family) => cycleStartAt(masterSubscriptionQuota?.[family]?.weeklyResetAt, masterSubscriptionQuota?.[family]?.weeklyRefill);
   const weightedPools = new Set(['gemini', 'thirdParty'].filter((family) => poolCycle(family) >= settledFromMs));
   const costOf = weightedPools.size
     ? (b) => listCostOf(b) * (weightedPools.has(classify(b.model)) ? quotaWeightOf(normalizeModelName(b.model), settings) : 1)
@@ -844,6 +852,7 @@ export function computeSubscriptionQuotaAllocation({
       };
       return { available: true, poolKey, memberQuotaPct: quota, suspectPeers, pendingUsd: roundUsd(afterUsd), pendingPct: roundPct(pendingPct), budget, poolRemainingPct: info.remainingPct, poolConsumedPct: consumed,
         cycleStartMs: info.cycleStartMs, resetAt: info.resetAt, resetInMs: info.resetAt ? Math.max(0, info.resetAt - now) : null,
+        ...(info.refill ? { refilledAt: info.refill.seenAt } : {}),
         memberPoolPct, quotaUsedPct, status: immune && status !== 'pending' ? 'ok' : status, provisional, basis, inherited,
         unreportedPct,
         ...(departedPct ? { departedPct } : {}),

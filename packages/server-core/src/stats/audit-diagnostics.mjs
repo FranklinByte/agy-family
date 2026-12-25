@@ -4,6 +4,7 @@
 import { evaluateSoloRateSamples, SOLO_RATE_WINDOW_DAYS } from '../solo-rate.mjs';
 import { computeBucketUsdServer, DAY_MS, HOUR_MS, roundPct, roundUsd } from './pricing-format.mjs';
 import { classifyQuotaPoolForModel } from './quota-reconcile.mjs';
+import { cycleStartHour } from './quota-refills.mjs';
 
 export async function buildAdminAuditDiagnostics(
   db,
@@ -17,11 +18,11 @@ export async function buildAdminAuditDiagnostics(
   const tpResetAt = masterSubscriptionQuota?.thirdParty?.weeklyResetAt ? Number(masterSubscriptionQuota.thirdParty.weeklyResetAt) : null;
   const gCycleStart =
     gResetAt && gResetAt > now
-      ? Math.floor((gResetAt - 7 * DAY_MS) / HOUR_MS) * HOUR_MS
+      ? cycleStartHour(gResetAt, masterSubscriptionQuota.gemini.weeklyRefill)
       : Math.floor((now - 7 * DAY_MS) / HOUR_MS) * HOUR_MS;
   const tpCycleStart =
     tpResetAt && tpResetAt > now
-      ? Math.floor((tpResetAt - 7 * DAY_MS) / HOUR_MS) * HOUR_MS
+      ? cycleStartHour(tpResetAt, masterSubscriptionQuota.thirdParty.weeklyRefill)
       : Math.floor((now - 7 * DAY_MS) / HOUR_MS) * HOUR_MS;
   const earliestStart = Math.min(gCycleStart, tpCycleStart, Math.floor((now - 7 * DAY_MS) / HOUR_MS) * HOUR_MS);
 

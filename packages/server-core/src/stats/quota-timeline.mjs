@@ -19,10 +19,12 @@
 // Usage is known per hour, so a bucket counts in a stretch in proportion to how much of its hour falls inside it.
 
 import { roundPct } from './pricing-format.mjs';
+import { SERVER_READER_DEVICE, cycleStartAt } from './quota-refills.mjs';
+
+export { SERVER_READER_DEVICE };
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const WEEK = 168 * HOUR;
 const RESET_TOLERANCE = 10 * 60_000;
 // A drop in a stretch with no usage at all is first matched with usage in the hour before it (a reading can come right
 // after an hour boundary) and in the 15 minutes after it (a device's clock can be a few minutes off).
@@ -35,13 +37,9 @@ export const SPLIT_BY_TIME_FROM_MS = Date.UTC(2026, 11, 19, 6, 0, 0);
 // Settled readings and quota weights (Carbon 3x) likewise start with the first cycle that begins after this: board two
 // 12-25 20:00, board one 12-26 15:00 (UTC+8).
 export const SETTLED_FROM_MS = Date.UTC(2026, 11, 22, 12, 0, 0);
-/** The server reader's rows in quota_reading_log. */
-export const SERVER_READER_DEVICE = 'owner-console';
-
-/** When the weekly cycle of a window began. */
+/** When the weekly cycle of a window began (at Google's refill, if there was one). */
 export function cycleStartOf(info) {
-  const resetAt = Number(info?.resetAt) || 0;
-  return resetAt ? resetAt - WEEK : Number(info?.cycleStartMs) || 0;
+  return cycleStartAt(info?.resetAt, info?.refill) || Number(info?.cycleStartMs) || 0;
 }
 
 const overlap = (lo, hi, a, b) => Math.max(0, Math.min(hi, b) - Math.max(lo, a));

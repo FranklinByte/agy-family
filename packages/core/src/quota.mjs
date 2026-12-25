@@ -267,6 +267,10 @@ function pickFresherQuotaBucket(incoming, cached, now) {
   if (inTs && caTs) {
     if (caTs > inTs + RESET_TOLERANCE_MS) return cached;
     if (inTs > caTs + RESET_TOLERANCE_MS) return incoming;
+    // Google filled the pool up before its reset and left the reset time as it was (2026-12-25): the low figure from
+    // before is over. Not within a few minutes of it, when another window may still show an old full figure.
+    if (incoming.remainingFraction >= 0.9 && incoming.remainingFraction - cached.remainingFraction >= 0.08 &&
+        (Number(incoming.observedAt) || now) - (Number(cached.observedAt) || 0) > EARLY_RESET_GRACE_MS) return incoming;
     return cached.remainingFraction < incoming.remainingFraction - 1e-6 ? cached : incoming;
   }
   if (!inTs && caTs && caTs > now && incoming.remainingFraction >= 0.999 && cached.remainingFraction < 0.999) {

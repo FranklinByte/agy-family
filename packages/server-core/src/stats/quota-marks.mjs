@@ -9,11 +9,11 @@ import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { carryBucketsToSeatHolders, loadDepartedMembers } from '../seat-transfer.mjs';
 import { computeBucketCostParts } from './pricing-format.mjs';
 import { classifyQuotaPoolForModel } from './quota-reconcile.mjs';
+import { cycleStartAt, loadRefills } from './quota-refills.mjs';
 import { SETTLED_FROM_MS } from './quota-timeline.mjs';
 import { quotaWeightOf } from './quota-weights.mjs';
 
 const HOUR = 3_600_000;
-const WEEK = 168 * HOUR;
 const KEEP_MS = 400 * 24 * HOUR;
 
 export const CREATE_USAGE_MARKS_SQL = `CREATE TABLE IF NOT EXISTS quota_usage_marks (
@@ -33,13 +33,15 @@ export async function recordUsageMarks(db, reading, { settings = {}, now = Date.
     { pool: '3p-weekly', family: 'thirdParty', pct: reading?.thirdPartyWeeklyPct, resetAt: reading?.thirdPartyWeeklyResetAt },
   ].filter((p) => p.pct !== null && p.pct !== undefined && Number.isFinite(Number(p.pct)) && Number(p.resetAt) > now);
   if (!pools.length) return;
-  const from = Math.min(...pools.map((p) => Number(p.resetAt) - WEEK));
+  const refills = await loadRefills(db, now);
+  for (const p of pools) p.cycleStart = cycleStartAt(p.resetAt, refills[p.pool]);
+  const from = Math.min(...pools.map((p) => p.cycleStart));
   const rows = carryBucketsToSeatHolders((await db.all(
     'SELECT member_id, device_id, bucket_hour_ms, model, input_tokens, output_tokens, cache_read_tokens FROM usage_buckets WHERE bucket_hour_ms > ?',
     [from - HOUR],
   )) || [], await loadDepartedMembers(db));
   for (const p of pools) {
-    const cycleStart = Number(p.resetAt) - WEEK;
+    const { cycleStart } = p;
     const usage = {};
     for (const b of rows) {
       if (b.bucket_hour_ms + HOUR <= cycleStart || b.bucket_hour_ms > now) continue;

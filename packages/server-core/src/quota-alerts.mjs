@@ -13,6 +13,7 @@ import {
   SOLO_OVERLAP_INVALIDATE_MS,
   SOLO_RATE_WINDOW_DAYS,
 } from './solo-rate.mjs';
+import { cycleStartHour } from './stats/quota-refills.mjs';
 import {
   classifyQuotaPoolForModel,
   computeBucketUsdServer,
@@ -786,7 +787,7 @@ export async function maybeDetectUnattributedQuotaDrop({ db, prevMasterQuota, ne
       const consumedPct = Math.round(Math.max(0, 100 - nextPct) * 10) / 10;
       if (consumedPct >= 20) {
         const HOUR_MS = 3_600_000;
-        const cycleStartMs = Math.floor((nextResetAt - 7 * DAY_MS) / HOUR_MS) * HOUR_MS;
+        const cycleStartMs = cycleStartHour(nextResetAt, p.next?.weeklyRefill);
         const cycleRows =
           (await db.all(
             'SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, est_usd FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?',

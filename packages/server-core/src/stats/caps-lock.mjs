@@ -69,7 +69,7 @@ function formatLocalDateKey(utcMs, offsetMs) {
 
 export function getPeriodWindow(
   period,
-  { now = Date.now(), timezoneOffsetMin = 480, cycleResetDay = 1, from = '', to = '', weeklyResetAt = null } = {},
+  { now = Date.now(), timezoneOffsetMin = 480, cycleResetDay = 1, from = '', to = '', weeklyResetAt = null, weeklyStartAt = null } = {},
 ) {
   const offsetMs = (Number(timezoneOffsetMin) || 0) * 60 * 1000;
   const localNow = new Date(now + offsetMs);
@@ -169,7 +169,9 @@ export function getPeriodWindow(
     // A reset time already passed (no fresh reading since): the next window began then, a week later, and so on.
     while (resetAt <= now) resetAt += WEEK_MS;
     while (resetAt - WEEK_MS > now) resetAt -= WEEK_MS;
-    const startMs = resetAt - WEEK_MS;
+    // Google filled the pool up in the middle of this week: the cycle counts from there (quota-refills.mjs).
+    const refilled = resetAt === Number(weeklyResetAt) && Number(weeklyStartAt) > resetAt - WEEK_MS && Number(weeklyStartAt) <= now;
+    const startMs = refilled ? Number(weeklyStartAt) : resetAt - WEEK_MS;
     const fromKey = formatLocalDateKey(startMs, offsetMs);
     return {
       period: 'cycle',

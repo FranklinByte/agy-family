@@ -65,7 +65,7 @@ const homeFam = (key) => (key === 'thirdParty' ? 'Claude' : 'Gemini');
 function homePool(d, key) {
   for (const m of d.members || []) {
     const p = m.subscriptionUsage && m.subscriptionUsage[key];
-    if (p && p.available) return { used: Number(p.poolConsumedPct) || 0, left: homeRound(p.poolRemainingPct), resetAt: Number(p.resetAt) || 0, departed: Number(p.departedPct) || 0 };
+    if (p && p.available) return { used: Number(p.poolConsumedPct) || 0, left: homeRound(p.poolRemainingPct), resetAt: Number(p.resetAt) || 0, refilledAt: Number(p.refilledAt) || 0, departed: Number(p.departedPct) || 0 };
   }
   return null;
 }
@@ -208,7 +208,9 @@ function homeCarPool(key, name, icon, d) {
       members.map((x) => seg(x.used, x.m.color, x.m.name + ' ' + homePct(x.used), x.m.name, '', x.m.id)).join('') +
       (pool.departed > 0 ? seg(pool.departed, '', hz('已经下车的成员用的 ', 'used by someone who left ') + homePct(pool.departed), hz('已下车', 'left'), 'is-gone') : '') +
       (rest ? seg(rest, '', hz('没人上报的 ', 'reported by nobody ') + homePct(rest), hz('没人上报', 'unreported'), 'is-gone') : '') +
-    '</div></div>';
+    '</div>' +
+    (pool.refilledAt ? '<p class="hm-note hm-refill">' + esc(hz('Google ' + homeWhen(pool.refilledAt) + ' 提前回满了 ' + name + '，每人的份额和用量从那时重新算。', 'Google filled ' + name + ' up early (' + homeWhen(pool.refilledAt) + '). Shares and usage count from then.')) + '</p>' : '') +
+    '</div>';
 }
 function homeCell(p, m, key) {
   const fam = '<i class="hm-cell-fam">' + FAM_ICON_SVG[key === 'gemini' ? 'gemini' : 'claude'] + '</i>';
@@ -341,13 +343,16 @@ function homeStats(d) {
 }
 function homeTrend(d) {
   const key = homeTrendPool;
-  const start = Number((((d.members || []).find((m) => m.subscriptionUsage && m.subscriptionUsage[key] && m.subscriptionUsage[key].available) || {}).subscriptionUsage || {})[key]?.cycleStartMs) || Date.now() - 6 * 864e5;
+  const pool = (((d.members || []).find((m) => m.subscriptionUsage && m.subscriptionUsage[key] && m.subscriptionUsage[key].available) || {}).subscriptionUsage || {})[key];
+  const start = Number(pool?.cycleStartMs) || Date.now() - 6 * 864e5;
   const days = [];
   for (let t = start + 3600000; t <= Date.now() + 1000; t += 864e5) days.push(homeDayKey(t, d));
   const today = homeDayKey(Date.now(), d);
   if (days.indexOf(today) === -1) days.push(today);
   const gone = days.length;
-  for (let t = Date.now() + 864e5; t < start + 7 * 864e5; t += 864e5) days.push(homeDayKey(t, d)); // what is left of the week
+  // What is left of the week, up to the day Google resets it (not always seven days: it may have filled up early).
+  const end = Number(pool && pool.resetAt) || start + 7 * 864e5;
+  for (let t = Date.now() + 864e5; homeDayKey(t, d) <= homeDayKey(end, d); t += 864e5) days.push(homeDayKey(t, d));
   const list = ownerLast(d.members || []).filter((m) => m.subscriptionUsage && m.subscriptionUsage[key] && m.subscriptionUsage[key].daily);
   const of = (m, k) => Number(m.subscriptionUsage[key].daily[k]) || 0;
   const totals = days.map((k) => list.reduce((s, m) => s + of(m, k), 0));

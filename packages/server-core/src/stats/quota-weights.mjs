@@ -9,6 +9,8 @@
 // Only shares use this. The dollars shown stay list price. A board can set its own (setting `quotaWeights`,
 // { "gemini-4-carbon": 3 }) should Google change it again.
 
+import { cycleStartAt } from './quota-refills.mjs';
+
 const BUILTIN = Object.freeze([{ key: 'gemini-4-carbon', name: 'Gemini 4 Carbon', pattern: /carbon/i, weight: 3 }]);
 
 const keyOf = (model) => String(model || '').trim().toLowerCase().replace(/[\s_.]+/g, '-');
@@ -23,11 +25,11 @@ export function quotaWeightOf(model, settings = null) {
 }
 
 /** For the page: the models that do not count 1x, and whether that already applies to the running cycle. */
-export function listQuotaWeights(settings, { geminiResetAt = 0, settledFromMs = 0 } = {}) {
+export function listQuotaWeights(settings, { geminiResetAt = 0, geminiRefill = null, settledFromMs = 0 } = {}) {
   const own = settings?.quotaWeights && typeof settings.quotaWeights === 'object' ? settings.quotaWeights : {};
   const models = BUILTIN.filter((x) => !(x.key in own)).map((x) => ({ name: x.name, weight: x.weight }));
   for (const [k, v] of Object.entries(own)) if (Number(v) > 0 && Number(v) !== 1) models.push({ name: k, weight: Number(v) });
-  const start = Number(geminiResetAt) ? Number(geminiResetAt) - 7 * 24 * 3_600_000 : 0;
+  const start = cycleStartAt(geminiResetAt, geminiRefill);
   const active = start >= settledFromMs;
   return { models, active, from: active ? null : Number(geminiResetAt) || null };
 }
