@@ -492,10 +492,10 @@ function adminNoticeStatusHtml(n) {
       : '<strong>' + esc(lang === 'zh' ? '全部车友都看过了' : 'Everyone has seen it') + '</strong>') +
     '</div>';
   html += '<div class="notice-admin-acks">' + esc(lang === 'zh' ? '已看 ' + seen.length + '/' + total : 'Seen ' + seen.length + '/' + total) +
-    (seen.length ? esc((lang === 'zh' ? '：' : ': ') + seen.map((v) => v.name + '（' + shortTime(v.at) + '）').join(sep)) : '') + '</div>';
+    (seen.length ? esc((lang === 'zh' ? '：' : ': ') + seen.map((v) => v.name + '（' + shortTime(v.at) + (v.claimed ? (lang === 'zh' ? '，没登录' : ', not signed in') : '') + '）').join(sep)) : '') + '</div>';
   if (n.remind) {
     html += '<div class="notice-admin-acks">' + esc(lang === 'zh' ? '已选「不再显示」 ' + acked.length + '/' + total : 'Dismissed ' + acked.length + '/' + total) +
-      (acked.length ? esc((lang === 'zh' ? '：' : ': ') + acked.map((a) => a.name).join(sep)) : '') + '</div>';
+      (acked.length ? esc((lang === 'zh' ? '：' : ': ') + acked.map((a) => a.name + (a.claimed ? (lang === 'zh' ? '（没登录）' : ' (not signed in)') : '')).join(sep)) : '') + '</div>';
   }
   return html;
 }

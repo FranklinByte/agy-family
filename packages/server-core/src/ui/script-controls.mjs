@@ -606,11 +606,11 @@ function syncRulesControlsUi() {
   if (emailDesc) {
     emailDesc.innerHTML = maskEmail
       ? (lang === 'zh'
-          ? '已开启 · 看板显示为 <code class="inline-preview mono">xy***@gmail.com</code>'
-          : 'On · shown on board as <code class="inline-preview mono">xy***@gmail.com</code>')
+          ? '已开启 · 你看到的是 <code class="inline-preview mono">xy***@gmail.com</code>，访客看不到邮箱'
+          : 'On · you see <code class="inline-preview mono">xy***@gmail.com</code>, visitors see no address')
       : (lang === 'zh'
-          ? '已关闭 · 看板访问者可见完整邮箱'
-          : 'Off · full email addresses visible on board');
+          ? '已关闭 · 你看到完整邮箱，访客看不到邮箱'
+          : 'Off · you see full addresses, visitors see none');
   }
 
   const maskIp = Boolean(document.getElementById('setMaskIp')?.checked);

@@ -77,14 +77,37 @@ function scrubUrl(token) {
 }
 
 const PATH_TOKEN_RE = /^(?:~[\\/]|[A-Za-z]:[\\/]|\/[^/\s]|node:)/;
-const EDGE_PUNCT_RE = /^([("'[<{`]*)(.*?)([)"'\]>}`,;.]*)$/s;
+const LEAD_PUNCT = '(["\'<{`';
+const TRAIL_PUNCT = ')]"\'>}`,;.';
+// The device sends short messages. Anything longer is cut before the filter runs: one request with half a megabyte of
+// brackets used to keep the board busy for minutes (2026-12-25).
+const RAW_PER_CHAR = 8;
+const RAW_MIN = 4000;
+
+/** `(token),` → ['(', 'token', '),']. */
+function splitEdges(part) {
+  let a = 0;
+  let b = part.length;
+  while (a < b && LEAD_PUNCT.includes(part[a])) a++;
+  while (b > a && TRAIL_PUNCT.includes(part[b - 1])) b--;
+  return [part.slice(0, a), part.slice(a, b), part.slice(b)];
+}
+
+/** The beginning of a long text, up to its last whole word: half an address would no longer look like one. */
+function cutRaw(s, limit) {
+  if (s.length <= limit) return s;
+  let end = limit;
+  while (end > 0 && !/\s/.test(s[end])) end--;
+  return end > 0 ? s.slice(0, end) : '<redacted>';
+}
 
 /**
  * Return `text` with personal data removed (see the file header). `home` is the device's home directory when
  * known; without it the common home layouts (C:\Users\<name>, /Users/<name>, /home/<name>) are still recognised.
  */
 export function scrubDiagnosticText(text, { home = '', max = MAX_DEFAULT } = {}) {
-  let s = String(text ?? '');
+  const raw = String(text ?? '');
+  let s = cutRaw(raw, Math.max(RAW_MIN, max * RAW_PER_CHAR));
   if (!s) return '';
   s = s.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ' ');
 
@@ -105,7 +128,7 @@ export function scrubDiagnosticText(text, { home = '', max = MAX_DEFAULT } = {})
       if (!part || /^[ \t\n]+$/.test(part)) return part;
       // Already filtered (the board filters what the device filtered): leave placeholders as they are.
       if (/<(?:path|email|redacted|url|invite)>/.test(part)) return part;
-      const [, lead, core, trail] = EDGE_PUNCT_RE.exec(part) || [null, '', part, ''];
+      const [lead, core, trail] = splitEdges(part);
       if (!core) return part;
       if (/^[a-z][a-z0-9+.-]*:\/\//i.test(core)) return lead + scrubUrl(core) + trail;
       if (PATH_TOKEN_RE.test(core)) return lead + scrubPath(core) + trail;

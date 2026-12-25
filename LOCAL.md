@@ -93,6 +93,16 @@ else's usage is missing; (2) after the first install, fixing things must not req
 - **Moved conversations** (`evaluateSessionWatermarks`): when an original goes away and its branch or Side Question copy
   goes on, the client counts the shared steps under the copy. A vanished or shrunken conversation is no `session.wipe`
   when one conversation of the same report gained at least its steps and tokens. Seen 2026-12-23 (130 steps became 130 + 7).
+- **Deleted conversations are no risk** (`routes/sync.mjs`, 2026-12-25): what was reported stays counted, so `odometer.shrink`,
+  `session.wipe` and a `bucket.rollback` in the same sync as a deletion are `info` (no flag, no alert, once in six hours).
+  correxcqo9's tools create and delete conversations all day: 13 high-risk records in one morning, while the pool matched the
+  reports to 0.2 points. Still `high`: an hour that shrank with nothing deleted, a conversation that got shorter. `warn`: half of
+  all history gone at once. Known gap: usage in an hour after a deletion in that hour is hidden behind the kept maximum until it
+  exceeds it (only the client can tell; the daily reconciliation would show it).
+- **Open to the internet** (security review 2026-12-25, tests in `test/public-board.test.mjs`): visitors get no e-mail address, not
+  even masked (names are the beginning of the address). A notice confirmed without a sign-in is stored as `claimed`: it never
+  silences the pop-up for the real member, and the owner sees 没登录. `scrubDiagnosticText` cuts the text before filtering (half
+  a megabyte of brackets blocked the board for minutes). Plain http is redirected by nginx (below).
 - **本周期 = the weekly quota window** (`getPeriodWindow(..., { weeklyResetAt })`, `stats/board.mjs`): the board's
   default range since 2026-12-14 (owner's request — the page used to open on 今日, which looked like a reset at
   midnight). It runs from Google's last weekly reset to now; without a known reset it falls back to the monthly
@@ -408,6 +418,10 @@ Cloudflare Workers because the Worker kept answering "Worker threw exception". T
   unit, checks `/health`). **Pushing alone no longer updates the board.**
 - Logs: `journalctl -u agy-family` (unexpected request errors are logged with method and path only).
 - Data: `/var/lib/agy-family/agy-family.db`, backed up daily (14 kept) by `agy-family-backup.timer`.
+
+Plain http is answered with a 308 to https: `$agyfam_plain` (`/etc/nginx/conf.d/agy-family-https.conf`) in both
+`snippets/agy-family*-common.conf`; it goes by Cloudflare's X-Forwarded-Proto, so it also holds should Cloudflare ever fetch over
+port 80. The access log says port and proto. Copies from before: `/root/agy-nginx-bak`.
 
 ## Install command for members
 

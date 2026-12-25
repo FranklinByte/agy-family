@@ -46,8 +46,14 @@ export const CREATE_NOTICE_ACKS_SQL = `CREATE TABLE IF NOT EXISTS notice_acks (
     notice_id TEXT NOT NULL,
     member_id TEXT NOT NULL,
     acked_at INTEGER NOT NULL,
+    claimed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (notice_id, member_id)
   )`;
+/** `claimed` = 1: a visitor without a sign-in said they were this member. For boards from before 2026-12-25. */
+export const ADD_NOTICE_CLAIMED_COLUMNS_SQL = [
+  'ALTER TABLE notice_acks ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE notice_views ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0',
+];
 
 function cleanLine(value) {
   // Single line: control characters and line breaks collapse to spaces.
@@ -72,6 +78,7 @@ export const CREATE_NOTICE_VIEWS_SQL = `CREATE TABLE IF NOT EXISTS notice_views 
     first_at INTEGER NOT NULL,
     last_at INTEGER NOT NULL,
     views INTEGER NOT NULL DEFAULT 1,
+    claimed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (notice_id, member_id)
   )`;
 
@@ -133,7 +140,9 @@ function toNotice(row, { withBody = true } = {}) {
 
 async function ackedIdsOf(db, memberId) {
   if (!memberId) return new Set();
-  const rows = await db.all('SELECT notice_id FROM notice_acks WHERE member_id = ?', [memberId]);
+  // Only what they confirmed while signed in: anybody can open the board and say they are this member, and must not be
+  // able to keep a must-read notice from them.
+  const rows = await db.all('SELECT notice_id FROM notice_acks WHERE member_id = ? AND claimed = 0', [memberId]);
   return new Set((rows || []).map((r) => r.notice_id));
 }
 
@@ -178,11 +187,13 @@ export async function listNoticesForAdmin(db, { now = Date.now() } = {}) {
     }
     return byNotice;
   };
-  const acks = group(await db.all('SELECT notice_id, member_id, acked_at FROM notice_acks ORDER BY acked_at ASC'), (r) => ({
+  const acks = group(await db.all('SELECT notice_id, member_id, acked_at, claimed FROM notice_acks ORDER BY acked_at ASC'), (r) => ({
     at: Number(r.acked_at) || 0,
+    ...(r.claimed ? { claimed: true } : {}),
   }));
-  const views = group(await db.all('SELECT notice_id, member_id, first_at, last_at, views FROM notice_views ORDER BY first_at ASC'), (r) => ({
+  const views = group(await db.all('SELECT notice_id, member_id, first_at, last_at, views, claimed FROM notice_views ORDER BY first_at ASC'), (r) => ({
     at: Number(r.first_at) || 0,
+    ...(r.claimed ? { claimed: true } : {}),
     lastAt: Number(r.last_at) || 0,
     views: Number(r.views) || 1,
   }));
@@ -250,26 +261,31 @@ async function existingNoticeIds(db, ids) {
 }
 
 /** Records that a member chose "do not show again". Unknown or malformed ids are ignored. Returns the ids stored. */
-export async function ackNotices(db, memberId, ids, now) {
-  if (!memberId) return [];
-  const stored = await existingNoticeIds(db, ids);
-  for (const id of stored) {
-    await db.run('INSERT OR IGNORE INTO notice_acks (notice_id, member_id, acked_at) VALUES (?, ?, ?)', [id, memberId, now]);
-  }
-  // Nobody can dismiss a notice without having had it on screen.
-  await recordNoticeViews(db, memberId, stored, now);
-  return stored;
-}
-
-/** Records that these notices were displayed to a member. Returns the ids stored. */
-export async function recordNoticeViews(db, memberId, ids, now) {
+export async function ackNotices(db, memberId, ids, now, { claimed = false } = {}) {
   if (!memberId) return [];
   const stored = await existingNoticeIds(db, ids);
   for (const id of stored) {
     await db.run(
-      `INSERT INTO notice_views (notice_id, member_id, first_at, last_at, views) VALUES (?, ?, ?, ?, 1)
-       ON CONFLICT (notice_id, member_id) DO UPDATE SET last_at = excluded.last_at, views = notice_views.views + 1`,
-      [id, memberId, now, now],
+      `INSERT INTO notice_acks (notice_id, member_id, acked_at, claimed) VALUES (?, ?, ?, ?)
+       ON CONFLICT (notice_id, member_id) DO UPDATE SET acked_at = excluded.acked_at, claimed = 0 WHERE notice_acks.claimed = 1 AND excluded.claimed = 0`,
+      [id, memberId, now, claimed ? 1 : 0],
+    );
+  }
+  // Nobody can dismiss a notice without having had it on screen.
+  await recordNoticeViews(db, memberId, stored, now, { claimed });
+  return stored;
+}
+
+/** Records that these notices were displayed to a member. Returns the ids stored. */
+export async function recordNoticeViews(db, memberId, ids, now, { claimed = false } = {}) {
+  if (!memberId) return [];
+  const stored = await existingNoticeIds(db, ids);
+  for (const id of stored) {
+    await db.run(
+      `INSERT INTO notice_views (notice_id, member_id, first_at, last_at, views, claimed) VALUES (?, ?, ?, ?, 1, ?)
+       ON CONFLICT (notice_id, member_id) DO UPDATE SET last_at = excluded.last_at, views = notice_views.views + 1,
+         claimed = MIN(notice_views.claimed, excluded.claimed)`,
+      [id, memberId, now, now, claimed ? 1 : 0],
     );
   }
   return stored;

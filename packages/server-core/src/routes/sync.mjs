@@ -89,6 +89,9 @@ function memberPoolBudget(boardMember, { settings, member } = {}) {
   return out.gemini || out.thirdParty ? out : null;
 }
 
+// Losing this much of all conversations at once is worth the owner's look, however harmless.
+const MASS_DELETION_PART = 0.5;
+
 export async function handleSyncRoute({ request, path, now, ctx }) {
   const { db, publicBaseUrl, envDefaults, fetchFn, auth, defer } = ctx;
 
@@ -667,6 +670,12 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     let sessionWipeSummary = null;
     let sessionWipeSeverity = 'warn';
     let hasOdometerDbDrop = false;
+    // Conversations were deleted on the device since its last sync. That is everybody's right and changes nothing here:
+    // what was reported stays counted. A member whose tools create and delete conversations all day collected 13
+    // high-risk records in one morning while the pool matched their reports to a fifth of a point (2026-12-25). So a
+    // deletion is kept for the record (info: no flag, no alert), and only losing half of all history stands out (warn).
+    let chatsDeleted = false;
+    let historyLostPart = 0;
     if (!unverifiedHostedTotals && accountStatus !== 'mismatch' && body.odometer && typeof body.odometer === 'object') {
       const dbFiles = Math.max(0, Math.floor(Number(body.odometer.dbFiles) || 0));
       const allTimeSteps = Math.max(0, Math.floor(Number(body.odometer.allTimeSteps) || 0));
@@ -694,6 +703,8 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         const stepDrop = maxSteps - allTimeSteps;
         const freshDbDrop = prevLastDb - dbFiles;
         const freshStepDrop = prevLastSteps - allTimeSteps;
+        chatsDeleted = freshDbDrop >= 1;
+        historyLostPart = prevLastSteps > 0 ? freshStepDrop / prevLastSteps : 0;
 
         // Require real conversation DB deletion (>=2 files w/ >=10 steps, or >=1 file w/ >=25 steps)
         // OR a large step disappearance (>=50 steps AND >=2% of all-time steps) when DB count is unchanged.
@@ -707,7 +718,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         const hasOdometerStepWipe = !hasOdometerDbDrop && belowMaxStepsOnly && freshStepsOnly;
 
         if (hasOdometerDbDrop || hasOdometerStepWipe) {
-          const recentOdoShrink = !hasOdometerDbDrop
+          const recentOdoShrink = historyLostPart < MASS_DELETION_PART
             ? await db.get(
                 `SELECT id FROM integrity_events WHERE member_id = ? AND device_id = ? AND kind = 'odometer.shrink' AND detected_at >= ? LIMIT 1`,
                 [member.id, deviceId, now - 6 * 60 * 60_000],
@@ -726,6 +737,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         incomingSessions: body.sessionWatermarks,
         now,
       });
+      if (sessEval.vanishedCount > 0) chatsDeleted = true;
       if (!odometerShrinkSummary && (sessEval.vanishedCount > 0 || sessEval.shrunkenCount > 0)) {
         const recentSess = await db.get(
           `SELECT id FROM integrity_events WHERE member_id = ? AND device_id = ? AND kind = 'session.wipe' AND detected_at >= ? LIMIT 1`,
@@ -735,18 +747,13 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           const parts = [];
           if (sessEval.vanishedCount > 0) parts.push(`${sessEval.vanishedCount} 个近期活跃会话消失（共 ${sessEval.vanishedSteps} 轮）`);
           if (sessEval.shrunkenCount > 0) parts.push(`${sessEval.shrunkenCount} 个会话步数异常减少（共减少 ${sessEval.shrunkenSteps} 轮）`);
-          const hasDummyPadding = Boolean(prevOdo && dbFiles > prevLastDb && allTimeSteps > prevLastSteps);
-          const isHighRiskSessionWipe =
-            sessEval.shrunkenCount > 0 ||
-            sessEval.vanishedCount >= 2 ||
-            sessEval.vanishedSteps >= 120 ||
-            (hasDummyPadding && sessEval.vanishedSteps >= 20);
-          if (isHighRiskSessionWipe) {
+          // A conversation that is still there but shorter was edited. One that is gone was deleted.
+          if (sessEval.shrunkenCount > 0) {
             sessionWipeSeverity = 'high';
             sessionWipeSummary = `${member.name} 的设备 #${deviceId.slice(-4)} 检测到单会话记录异常：${parts.join('，')}。即使总步数看似不变或增加，单条历史对话删除也会被匿名会话里程表捕获；已上报到服务端的统计不受影响。`;
           } else {
             sessionWipeSeverity = 'info';
-            sessionWipeSummary = `${member.name} 的设备 #${deviceId.slice(-4)} 移除了 1 个近期对话（共 ${sessEval.vanishedSteps} 轮），通常为侧边栏正常清理；已上报到服务端的统计不受影响。`;
+            sessionWipeSummary = `${member.name} 的设备 #${deviceId.slice(-4)} 移除了 ${sessEval.vanishedCount} 个近期对话（共 ${sessEval.vanishedSteps} 轮），通常为侧边栏正常清理；已上报到服务端的统计不受影响。`;
           }
         }
       }
@@ -794,19 +801,22 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       if (isMaterialRollback) {
         const hourLabel = fmtBoardHourZh(sample.hourMs, settings.timezoneOffsetMin);
         const moreNote = scored.length > 1 ? `，共涉及 ${scored.length} 个时段` : '';
-        const causeNote = hasOdometerDbDrop
-          ? '可能原因：删除了本地聊天记录或清理了对话数据库。'
-          : '可能原因：删除了本地聊天记录、清理了对话数据库，或旧版客户端触发了长会话压缩。';
+        const severity = chatsDeleted ? 'info' : 'high';
+        const causeNote = chatsDeleted
+          ? '同一次上报里本机删掉了对话，属于正常清理。'
+          : '这次上报里没有删除对话，数值却变小了，原因不明。';
         const candidateSummary = `${member.name} 在 ${hourLabel} 时段的 ${sample.model} 用量记录变小了（从 $${sample.prevUsd.toFixed(2)} / ${sample.prevSteps} 轮 变为 $${sample.nextUsd.toFixed(2)} / ${sample.nextSteps} 轮${moreNote}）。${causeNote}系统已自动保留原数值，不会少算已用额度。`;
         const recentRollbacks =
-          (await db.all(
-            `SELECT id, summary, detected_at FROM integrity_events WHERE member_id = ? AND device_id = ? AND kind = 'bucket.rollback' AND detected_at >= ? ORDER BY detected_at DESC LIMIT 20`,
+          ((await db.all(
+            `SELECT id, summary, severity, detected_at FROM integrity_events WHERE member_id = ? AND device_id = ? AND kind = 'bucket.rollback' AND detected_at >= ? ORDER BY detected_at DESC LIMIT 20`,
             [member.id, deviceId, now - 24 * 60 * 60_000],
-          )) || [];
+          )) || [])
+            // What deletions explain must not use up the room for what nothing explains.
+            .filter((r) => severity === 'info' || r.severity !== 'info');
         const sameHourLogged = recentRollbacks.some((r) => String(r.summary || '').includes(hourLabel));
         const dailyCapReached = recentRollbacks.length >= 3;
         if (!sameHourLogged && !dailyCapReached) {
-          rollbackAlertSummary = candidateSummary;
+          if (severity !== 'info') rollbackAlertSummary = candidateSummary;
           writeStmts.push({
             sql: 'INSERT INTO integrity_events (id, member_id, member_name, device_id, kind, severity, summary, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
             params: [
@@ -815,14 +825,15 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
               member.name,
               deviceId,
               'bucket.rollback',
-              'high',
-              rollbackAlertSummary.slice(0, 400),
+              severity,
+              candidateSummary.slice(0, 400),
               now,
             ],
           });
         }
       }
     }
+    const odometerSeverity = chatsDeleted && historyLostPart < MASS_DELETION_PART ? 'info' : 'warn';
     if (odometerShrinkSummary) {
       writeStmts.push({
         sql: 'INSERT INTO integrity_events (id, member_id, member_name, device_id, kind, severity, summary, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -832,7 +843,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           member.name,
           deviceId,
           'odometer.shrink',
-          hasOdometerDbDrop || rollbackAlertSummary ? 'high' : 'warn',
+          odometerSeverity,
           odometerShrinkSummary.slice(0, 400),
           now,
         ],
@@ -1250,7 +1261,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         fetchFn,
       });
     }
-    if (odometerShrinkSummary) {
+    if (odometerShrinkSummary && odometerSeverity !== 'info') {
       await sendDedupedAlert({
         db,
         alertKey: `integrity:odometer:${member.id}:${capSnap.dateKey}`,

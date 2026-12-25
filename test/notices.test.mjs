@@ -409,7 +409,7 @@ test('the owner can tell who has seen a notice, who has not, and who chose "do n
   clock.now += 5 * 60_000;
   await post('/api/notices/seen', { ids: [notice.id], me: alice.member.id });
   let n = await row();
-  assert.deepEqual(n.seenBy, [{ memberId: alice.member.id, name: 'Alice', at: firstSeen, lastAt: clock.now, views: 2 }]);
+  assert.deepEqual(n.seenBy, [{ memberId: alice.member.id, name: 'Alice', at: firstSeen, claimed: true, lastAt: clock.now, views: 2 }]);
   assert.deepEqual(n.unseen.map((m) => m.name), ['Bob', 'Carol']);
   assert.deepEqual(n.ackedBy, []);
 

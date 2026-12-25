@@ -41,6 +41,11 @@ import { FAVICON_SVG, renderDashboardHtml } from './ui.mjs';
 
 export { SERVER_VERSION };
 
+// Addresses are for the owner, masked ones too: names here are the beginning of an address, so `al***@gmail.com` next to
+// the name gave the whole of it to anyone who opened the board (2026-12-25).
+const NO_EMAIL = Object.freeze({ email: '', emailHint: '' });
+const withoutAccount = (quota) => (quota ? { ...quota, accountLabel: '' } : quota);
+
 export function createApp({
   db,
   adminKey = '',
@@ -87,7 +92,10 @@ export function createApp({
       if (path.startsWith('/api/admin/') || path.startsWith('/api/auth/')) {
         return withTransportHeaders(new Response(null, { status: 204 }));
       }
-      return withTransportHeaders(jsonRes({ ok: true }, 204));
+      // No body with a 204: Response refuses one, and every preflight ended as a server error.
+      const { headers } = jsonRes({ ok: true });
+      headers.delete('Content-Type');
+      return withTransportHeaders(new Response(null, { status: 204, headers }));
     }
 
     await initIfNeeded();
@@ -233,7 +241,8 @@ export function createApp({
         // Risk flags are for the owner to look into, not something every visitor of the board sees.
         if (!access.viewer?.isAdmin) {
           // Visitors get the country only, never an address (masked or not).
-          payload.members = payload.members.map((m) => ({ ...m, integrityFlags7d: 0, lastIp: '', lastMaskedIp: '', lastCity: '' }));
+          payload.members = payload.members.map((m) => ({ ...m, integrityFlags7d: 0, lastIp: '', lastMaskedIp: '', lastCity: '', ...NO_EMAIL }));
+          payload.masterSubscriptionQuota = withoutAccount(payload.masterSubscriptionQuota);
           // Nor that a seat changed hands (seat-transfer.mjs).
           payload.members = hideSeatHandOver(payload.members);
           if (payload.summary) payload.summary = { ...payload.summary, integrityFlags7d: 0 };
@@ -262,11 +271,13 @@ export function createApp({
         if (!access.ok) return access.response;
         const body = await readJsonBody(request, 16 * 1024);
         const memberId = await resolveNoticeMember(db, access.viewer?.memberId || '', body?.me);
+        // Without a sign-in it is only what the visitor says: kept, but marked as such.
+        const claimed = !access.viewer?.memberId;
         if (path === '/api/notices/seen') {
-          const seen = await recordNoticeViews(db, memberId, body?.ids, now);
+          const seen = await recordNoticeViews(db, memberId, body?.ids, now, { claimed });
           return jsonRes({ ok: true, stored: Boolean(memberId), seen }, 200, {}, { allowCors: false });
         }
-        const acked = await ackNotices(db, memberId, body?.ids, now);
+        const acked = await ackNotices(db, memberId, body?.ids, now, { claimed });
         return jsonRes({ ok: true, stored: Boolean(memberId), acked }, 200, {}, { allowCors: false });
       }
 
@@ -332,6 +343,7 @@ export function createApp({
         if (!access.viewer?.isAdmin) {
           detail.recentIntegrityEvents = [];
           detail.devices = (detail.devices || []).map((dev) => ({ ...dev, ip: '', maskedIp: '', city: '' }));
+          Object.assign(detail, NO_EMAIL);
         }
         const shownDetail = access.viewer?.isAdmin ? detail : withoutSuspects(hideSeatHandOver(detail));
         return jsonRes({ ...shownDetail, serverVersion: SERVER_VERSION }, 200, {}, { allowCors: settings.boardAccessMode !== 'cli-only' });

@@ -514,7 +514,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
               <label class="setting-row setting-switch-row" for="setMaskEmail">
                 <span class="setting-row-copy">
                   <span class="setting-row-title" data-i18n="maskEmailLbl">页面邮箱脱敏</span>
-                  <span class="setting-row-desc" id="maskEmailDesc">已开启 · 看板显示为 <code class="inline-preview mono">xy***@gmail.com</code></span>
+                  <span class="setting-row-desc" id="maskEmailDesc">已开启 · 你看到的是 <code class="inline-preview mono">xy***@gmail.com</code>，访客看不到邮箱</span>
                 </span>
                 <span class="agf-switch">
                   <input type="checkbox" role="switch" id="setMaskEmail" class="agf-switch-input" checked />

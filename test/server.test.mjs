@@ -369,7 +369,7 @@ test('anti-tamper guardrails: high-water lock blocks rollbacks, odometer detects
   const board = await (await req('/api/board?period=today', { headers: adminHeaders })).json();
   const aliceBoard = board.members.find((m) => m.name === 'Alice');
   assert.equal(aliceBoard.usedUsd, 4.5);
-  assert.equal(aliceBoard.integrityFlags7d, 2); // bucket.rollback + odometer.shrink
+  assert.equal(aliceBoard.integrityFlags7d, 1); // odometer.shrink (90% of all history gone); the smaller hour is explained by it
   assert.equal(JSON.stringify(board).includes('dev_alice_1'), false);
   const publicBoard = await (await req('/api/board?period=today')).json();
   assert.equal(publicBoard.members.find((m) => m.name === 'Alice').integrityFlags7d, 0, 'risk flags are hidden from non-admin visitors');
@@ -866,12 +866,13 @@ test('Google Family email SHA-256 binding: skips non-family sync buckets, masks 
   assert.equal(mismatchSync.member.expectedEmailHash, expectedHash);
   assert.equal(mismatchSync.member.dailyUsedUsd, 0);
 
-  // The default public response masks email and omits the stored fingerprint.
+  // The public response has no email at all, the owner's a masked one, and neither the stored fingerprint.
   const boardMismatch = await (await req('/api/board?period=today')).json();
   const aliceMismatch = boardMismatch.members[0];
   assert.equal(aliceMismatch.accountBound, true);
-  assert.equal(aliceMismatch.email, 'al***@gmail.com');
-  assert.equal(aliceMismatch.emailHint, 'al***@gmail.com');
+  assert.equal(aliceMismatch.email, '');
+  assert.equal(aliceMismatch.emailHint, '');
+  assert.equal((await (await req('/api/board?period=today', { headers: adminHeaders })).json()).members[0].email, 'al***@gmail.com');
   assert.equal(aliceMismatch.accountStatus, 'mismatch');
   assert.equal(aliceMismatch.usedUsd, 0);
   assert.equal(boardMismatch.rules.maskPublicEmail, true);
@@ -881,9 +882,10 @@ test('Google Family email SHA-256 binding: skips non-family sync buckets, masks 
   assert.equal(rawBoardStr.includes('alice.member@gmail.com'), false);
   const maskOff = await req('/api/admin/settings', { method: 'PATCH', headers: adminHeaders, body: { maskPublicEmail: false } });
   assert.equal(maskOff.status, 200);
-  const boardOpen = await (await req('/api/board')).json();
+  const boardOpen = await (await req('/api/board', { headers: adminHeaders })).json();
   assert.equal(boardOpen.rules.maskPublicEmail, false);
   assert.equal(boardOpen.members[0].email, 'alice.member@gmail.com');
+  assert.equal((await (await req('/api/board')).text()).includes('@gmail.com'), false, 'visitors still get none');
 
   // 5. Switch to bound family email (`expectedHash`) -> server accepts buckets and flips status to 'verified'
   const verifiedSync = await (
@@ -1618,7 +1620,7 @@ test('collaborative family quota reconciliation: verified members sync shared po
   assert.equal(board1.masterSubscriptionQuota.gemini.fiveHourPct, 74);
   assert.equal(board1.masterSubscriptionQuota.gemini.weeklyPct, 81);
   assert.equal(board1.masterSubscriptionQuota.contributorCount, 2);
-  assert.equal(board1.masterSubscriptionQuota.accountLabel, 'xy***@gmail.com');
+  assert.equal(board1.masterSubscriptionQuota.accountLabel, '', 'whose account it is stays with the owner');
   const lkjRow = board1.members.find((m) => m.name === 'lkj');
   const bobRow = board1.members.find((m) => m.name === 'bob');
   assert.equal(lkjRow.subscriptionQuota.gemini.fiveHourPct, 74);
@@ -2549,7 +2551,7 @@ test('quota sync hardening: stale/partial upsert guard, fresh equal-% confirmati
   assert.equal(aliceRollbacks.length, 1, 'repeated rollback within 30m should be deduplicated in integrity_events');
   assert.equal(aliceShrinks.length, 1, 'normal odometer growth after a wipe must not flood odometer.shrink');
   assert.match(aliceRollbacks[0].summary, /时段的.*用量记录变小了/, 'rollback summary should explain hour & model in plain language');
-  assert.match(aliceRollbacks[0].summary, /可能原因：/, 'rollback summary should state likely cause');
+  assert.match(aliceRollbacks[0].summary, /本机删掉了对话|原因不明/, 'rollback summary should state likely cause');
   assert.match(aliceShrinks[0].summary, /可能原因：/, 'odometer shrink summary should state likely cause');
 
   // 2g. Device limit counts member_devices (even with zero buckets & zero odometer) and sends webhook alert
@@ -3303,9 +3305,9 @@ test('advanced anti-tamper v0.6.45: multi-drop time-slice correlation, anonymous
   const ovSess = await (await req('/api/admin/overview', { headers: adminHeaders })).json();
   const sessEvs = ovSess.integrityEvents.filter((e) => e.kind === 'session.wipe' && e.member_id === bob.member.id);
   assert.equal(sessEvs.length, 1, 'Vanished 20-step active conversation must trigger session.wipe despite higher total steps');
-  assert.equal(sessEvs[0].severity, 'high');
-  assert.match(sessEvs[0].summary, /1 个近期活跃会话消失（共 20 轮）/);
-  assert.ok(webhooks.some((w) => w.body.content.text.includes('单会话记录异常')));
+  assert.equal(sessEvs[0].severity, 'info', 'a deleted conversation is kept for the record; what was reported stays counted');
+  assert.match(sessEvs[0].summary, /移除了 1 个近期对话（共 20 轮）/);
+  assert.equal(webhooks.some((w) => w.body.content.text.includes('单会话记录异常')), false);
 
   // Next sync with same missing session must NOT duplicate session.wipe (already marked flagged)
   now += 7 * 3_600_000;

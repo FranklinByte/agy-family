@@ -16,7 +16,7 @@ import { CREATE_DAILY_CHECKS_SQL } from './stats/quota-daily-check.mjs';
 import { CREATE_LOCK_TOLD_SQL } from './lock-told.mjs';
 import { archivePrejoinUsage } from './prejoin-usage.mjs';
 import { ADD_SEAT_COLUMNS_SQL } from './seat-transfer.mjs';
-import { ADD_NOTICE_EXPIRED_COLUMN_SQL, ADD_NOTICE_EXPIRES_AT_COLUMN_SQL, ADD_NOTICE_REMIND_COLUMN_SQL, CREATE_NOTICE_ACKS_SQL, CREATE_NOTICE_VIEWS_SQL, CREATE_NOTICES_SQL } from './notices.mjs';
+import { ADD_NOTICE_CLAIMED_COLUMNS_SQL, ADD_NOTICE_EXPIRED_COLUMN_SQL, ADD_NOTICE_EXPIRES_AT_COLUMN_SQL, ADD_NOTICE_REMIND_COLUMN_SQL, CREATE_NOTICE_ACKS_SQL, CREATE_NOTICE_VIEWS_SQL, CREATE_NOTICES_SQL } from './notices.mjs';
 // Unified SQLite / Cloudflare D1 schema.
 // Identical SQL works on both Cloudflare D1 and Node.js built-in node:sqlite.
 
@@ -333,6 +333,7 @@ export async function ensureSchema(db) {
     ADD_NOTICE_REMIND_COLUMN_SQL,
     ADD_NOTICE_EXPIRED_COLUMN_SQL,
     ADD_NOTICE_EXPIRES_AT_COLUMN_SQL,
+    ...ADD_NOTICE_CLAIMED_COLUMNS_SQL,
     ...ADD_DEVICE_REPORT_COLUMNS_SQL,
   ]) {
     try {
