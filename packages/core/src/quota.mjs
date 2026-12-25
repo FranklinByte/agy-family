@@ -485,7 +485,7 @@ export function buildStatusLineTapCommand(executable, cliPath, platform = proces
     const encoded = Buffer.from(pathToFileURL(cliPath).href).toString('base64');
     return buildWindowsNodeInvocation(
       executable,
-      `-e "process.argv.push('hook-run','statusline');import(Buffer.from('${encoded}','base64').toString())"`,
+      `-e "process.argv=['node','agy-family','hook-run','statusline'];import(Buffer.from('${encoded}','base64').toString())"`,
     );
   }
   return `${shQuote(executable)} ${shQuote(cliPath)} hook-run statusline`;
@@ -508,6 +508,14 @@ export function isManagedStatusLineCommand(cmd) {
   return false;
 }
 
+function hasContent(file) {
+  try {
+    return readFileSync(file, 'utf8').trim() !== '';
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+}
+
 export function installStatusLineTap({
   executable = process.execPath,
   cliPath,
@@ -516,8 +524,12 @@ export function installStatusLineTap({
 } = {}) {
   const settingsFile = agyCliSettingsPath(home);
   const chainFile = statusLineChainPath(home);
-  const existingSettings = readJsonSafe(settingsFile) || {};
-  const existingSl = existingSettings.statusLine && typeof existingSettings.statusLine === 'object' ? existingSettings.statusLine : null;
+  const existingSettings = readJsonSafe(settingsFile);
+  // Settings we cannot read (comments in them, or caught while agy writes them) are the member's, not ours to replace.
+  if ((!existingSettings || typeof existingSettings !== 'object' || Array.isArray(existingSettings)) && hasContent(settingsFile)) {
+    return { settingsFile, tapCommand: '', chained: false, chainedCommand: '', skipped: true };
+  }
+  const existingSl = existingSettings?.statusLine && typeof existingSettings.statusLine === 'object' ? existingSettings.statusLine : null;
 
   let chainedCommand = '';
   if (existingSl && typeof existingSl.command === 'string' && existingSl.command.trim() && !isManagedStatusLineCommand(existingSl.command)) {

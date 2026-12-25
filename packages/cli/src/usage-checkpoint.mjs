@@ -38,7 +38,7 @@ export async function checkpointUsage({ home, cfg, buildFn = buildSyncPayload } 
     saveScanFailures(home, scan.nextFailures);
     if (scan.readFailed) return { saved: false, reason: 'incomplete' };
     writeJsonAtomic(join(dir, 'scan-cache.json'), scan.nextCache, 0o600);
-    if (nextAccountLedger) writeJsonAtomic(join(dir, 'account-ledger.json'), nextAccountLedger, 0o600);
+    if (nextAccountLedger) writeJsonAtomic(join(dir, 'account-ledger.json'), nextAccountLedger, 0o600, { durable: true });
     rememberAppAccounts(home, detectedAccount, expectedEmailHash);
     return { saved: true };
   }, { maxWaitMs: CHECKPOINT_LOCK_WAIT_MS });

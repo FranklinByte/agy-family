@@ -385,6 +385,24 @@ else's usage is missing; (2) after the first install, fixing things must not req
   - Between-sync steps count from the last full upload (`pool-steps.mjs`), not from a probe. A state file in use on Windows no
     longer lets a locked prompt through (`atomic-file.mjs`). Hooks load in half the time (the board server is imported only by
     `serve`). The worker keeps our hook entry current (`hook-upkeep.mjs`); entries switched off or altered are left alone.
+- **Client 1.0.20** (2026-12-25, the client half of that day's review):
+  - **Signed releases** (`packages/cli/src/release-keys.mjs`): the client installs only a manifest signed with one of two pinned
+    Ed25519 keys; before, whoever had the server, the GitHub account or the domain could have run code on every member's
+    computer. `main` signs and is on the owner's PC (`~/.config/agy-family-release/signing-key.pem`), `spare` is on its other disk
+    (`D:/workEnvironment/agy-family-release-spare/`). With both lost, members have to reinstall by hand. A refused update shows
+    up as `updErr` in the self-check. The very first install through npm is not covered.
+  - **Deleted conversations stay counted** (`deletedConversations` in `scanner.mjs`): their steps are kept in the scan cache for 35
+    days (at most 20,000), minus those another conversation holds. Odometer and session marks are about what is on disk, so
+    the board still sees a deletion. Another member joining on the same computer does not inherit them.
+  - **The account ledger outlives leave, rejoin and uninstall**: it says which part of each hour was the member's own account.
+    Deleted, the next first sync billed them for a month of it. Dropped only for another family account.
+  - **Launcher**: with `current.json` lost or damaged it takes the newest build on disk and the worker writes the file anew. A new
+    build has to start through its own launcher and answer a hook before it is used. State that must not be lost is flushed.
+  - **Minimum version**: the hook compared the upstream base (0.7.4) with it, so any 1.x minimum would have stopped every
+    member. Fixed; the console refuses 1.0.0 to 1.0.19, which older clients would still get wrong.
+  - **Status line on Windows** answered with the help text (`node -e` has no script name in argv). Old settings heal by
+    themselves. Settings that cannot be parsed are left alone instead of replaced.
+  - A dry run writes nothing; a self-check counts as sent only once the board has it.
 - **Quota only through the official agy** (1.0.16; members' clients not at all since 1.0.17): the client used to read the quota on every sync by calling Google's
   internal Cloud Code endpoints (`v1internal:retrieveUserQuotaSummary` …) with the local Antigravity sign-in and the
   bundled OAuth client — using Antigravity's credentials in third-party software, the same calls T3 Code had to remove;
@@ -438,23 +456,23 @@ do not go through npm, so only this first install needs it.
 
 ## Queued for the next client build
 
-- Done in the tree, not released: after an early refill the client gives up the low figure from before it
-  (`pickFresherQuotaBucket` in `packages/core/src/quota.mjs`). Only what the member's own screen shows; the board copes without it.
+(Nothing queued.)
 
 Client changes that are agreed but wait for the next release (releases are rare and complete, so they are
 batched here instead of shipped one by one). Work through this list before bumping the version, and empty it
 in the release commit.
 
-(Nothing queued: 1.0.17 took the Helium names along.)
 
 ## Releasing a client build
 
 0. Do everything listed under "Queued for the next client build" above.
 1. Bump `FAMILY_VERSION` in `packages/core/src/local-build.mjs` and `version` in `package.json` to the same number.
-2. Run the tests: `node --test test/<name>.test.mjs` for `local-branch core host hook server sync-interval
-   worker-adapter`. On Windows `client-sync` hangs and one `usage-coverage` case fails on untouched upstream code too.
+2. Run the tests: `node --test --test-force-exit --test-timeout=60000 test/*.test.mjs` (in four parallel groups it takes
+   half a minute). All of them pass on Windows too since 1.0.20; a failure is a failure.
 3. Commit and push `main`, then deploy the board (`agy-family-deploy` on the server, see above).
-4. `node scripts/release-local.mjs --publish` — builds `dist/` and publishes to the **canary** channel.
+4. `node scripts/release-local.mjs --publish` — wants a clean, pushed tree, builds and signs `dist/`, lets the really released
+   older versions work in throwaway homes and update to the new one (`scripts/upgrade-check.mjs`; add the version members are
+   on now to its list), and publishes to the **canary** channel. `--check-upgrades` does all but the publishing.
    The first time on a machine, pass `--oauth-from <dir of an installed upstream agy-family>` or set
    `AGY_OAUTH_CLIENT_ID` / `AGY_OAUTH_CLIENT_SECRET`.
 5. On the canary machine: `agy-family update`, use it for real, check `agy-family devices`.

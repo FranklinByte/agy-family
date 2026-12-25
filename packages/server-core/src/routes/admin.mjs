@@ -841,6 +841,10 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
           400,
         );
       }
+      // Clients 1.0.0 to 1.0.19 take such a minimum for one they do not meet, whatever their version, and stop working.
+      if (/^1\.0\.(?:1?\d)$/.test(String(normalizedMin))) {
+        return adminJsonRes({ error: '最低版本要么留空，要么填 1.0.20 或更高：1.0.19 及以前的客户端会把 1.x 的门槛一律当成不达标，所有车友都会被拦住。' }, 400);
+      }
       body.minClientVersion = normalizedMin;
     }
     if (body && body.splitByTimeFromMs !== undefined) {

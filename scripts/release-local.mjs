@@ -1,27 +1,34 @@
 #!/usr/bin/env node
 // Build (and optionally publish) this family's own client release.
 //
-//   node scripts/release-local.mjs              # build dist/ only
+//   node scripts/release-local.mjs              # build and sign dist/ only
 //   node scripts/release-local.mjs --publish    # build, then publish to the canary channel (pre-release + canary manifest)
 //   node scripts/release-local.mjs --promote    # make the current build the stable one every member's client follows
 //
 // Output (dist/):
 //   agy-family-<X.Y.Z>.tgz             immutable tarball named in the manifest (what auto-update downloads)
 //   agy-family.tgz                     same bytes under a stable name (what `npm i -g --allow-remote=all <board>/dl/agy-family.tgz` fetches)
-//   manifest.json                      { name, version, file, size, sha256, codeFp, publishedAt }
+//   manifest.json                      { name, version, file, size, sha256, codeFp, publishedAt, signature }
+//
+// The manifest is signed with the owner's release key (made by scripts/release-keygen.mjs, checked by every client from
+// 1.0.20 on): ~/.config/agy-family-release/signing-key.pem, or --key <file> for the spare one. Keep both off GitHub and off
+// the board's server. --publish wants a clean, pushed tree and runs scripts/upgrade-check.mjs over the older releases first.
 //
 // The Antigravity installed-app OAuth client is bundled into the tarball as packages/core/src/oauth-client.json.
 // It is never committed: provide it via AGY_OAUTH_CLIENT_ID / AGY_OAUTH_CLIENT_SECRET, an existing
 // oauth-client.json, or --oauth-from <dir of an installed upstream agy-family package>.
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FAMILY_VERSION } from '../packages/core/src/local-build.mjs';
 import { codeFingerprint, isFingerprintedPath } from '../packages/core/src/code-fingerprint.mjs';
 import { readNpmTarball } from '../packages/cli/src/managed-install.mjs';
+import { RELEASE_KEYS, isSignedRelease, releaseMessage } from '../packages/cli/src/release-keys.mjs';
+import { parseClientManifest } from '../packages/cli/src/self-update.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
@@ -53,6 +60,21 @@ if (constOf('packages/cli/src/hook.mjs', 'HOOK_CLIENT_VERSION') !== baseVersion)
   fail(`HOOK_CLIENT_VERSION in packages/cli/src/hook.mjs must equal CLI_VERSION (${baseVersion}).`);
 }
 if (pkg.version !== label) fail(`package.json version is ${pkg.version}; expected ${label} (bump FAMILY_VERSION and package.json together).`);
+
+// What goes out must be what the repository has: otherwise nobody can tell later what members are running.
+if (args.includes('--publish')) {
+  const git = (...a) => run('git', a).trim();
+  if (git('status', '--porcelain')) fail('There are uncommitted changes. Commit them first.');
+  if (!git('branch', '-r', '--contains', 'HEAD')) fail('This commit has not been pushed yet.');
+}
+
+// The release key. Its public half has to be one the clients know.
+const keyFile = resolve(flag('--key') || process.env.AGY_RELEASE_KEY || join(homedir(), '.config', 'agy-family-release', 'signing-key.pem'));
+if (!existsSync(keyFile)) fail(`No release key at ${keyFile}. Use --key <file> (the spare one), or see scripts/release-keygen.mjs.`);
+const releaseKey = createPrivateKey(readFileSync(keyFile));
+const publicKey = createPublicKey(releaseKey).export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+const keyId = RELEASE_KEYS.find((k) => k.publicKey === publicKey)?.id;
+if (!keyId) fail(`${keyFile} is not one of the keys in packages/cli/src/release-keys.mjs: no client would take this build.`);
 
 // 2. Bundle the OAuth client (never printed, never committed).
 function resolveOauthClient() {
@@ -111,9 +133,22 @@ const manifest = {
   publishedAt: new Date().toISOString(),
 };
 if (!/^[a-f0-9]{16}$/.test(manifest.codeFp)) fail('Could not fingerprint the client code in the tarball.');
+manifest.signature = { key: keyId, value: sign(null, releaseMessage(manifest), releaseKey).toString('base64') };
+// Seen with the clients' own eyes: a manifest they refuse would leave everybody on the old version, without a word.
+if (!parseClientManifest(manifest)) fail('The clients would not accept this manifest (see parseClientManifest).');
+if (!isSignedRelease(parseClientManifest(manifest), JSON.parse(JSON.stringify(manifest)).signature)) fail('The signature does not check out.');
 writeFileSync(join(DIST, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 copyFileSync(tarball, join(DIST, 'agy-family.tgz'));
-console.log(`✓ Built v${label}: ${file} (${bytes.length} bytes, sha256 ${manifest.sha256.slice(0, 12)}…)`);
+console.log(`✓ Built v${label}: ${file} (${bytes.length} bytes, sha256 ${manifest.sha256.slice(0, 12)}…, signed with "${keyId}")`);
+
+if (args.includes('--publish') || args.includes('--check-upgrades')) {
+  console.log('… updating from the older releases in throwaway homes');
+  try {
+    run(process.execPath, [join(ROOT, 'scripts', 'upgrade-check.mjs'), '--new', tarball, ...(flag('--from') ? ['--from', flag('--from')] : [])], { stdio: 'inherit' });
+  } catch {
+    fail('A member updating from an older version would get wrong figures (above). Not published.');
+  }
+}
 
 // 5. Publish. A new build first goes to the canary channel only: its own (pre-release) tag plus the manifest
 //    of the fixed `canary` release. Stable members keep following `releases/latest` until --promote.

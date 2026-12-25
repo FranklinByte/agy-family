@@ -16,7 +16,8 @@ export function clientConfigDir(home = homedir()) {
   return join(home, '.config', 'agy-family');
 }
 
-export function writeJsonAtomic(filePath, data, mode = undefined) {
+/** `durable`: on the disk before it takes the old file's place, so a power cut leaves one or the other, never an empty file. */
+export function writeJsonAtomic(filePath, data, mode = undefined, { durable = false } = {}) {
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true, mode: mode ? 0o700 : undefined });
   if (mode && dir.endsWith(join('.config', 'agy-family'))) {
@@ -27,7 +28,7 @@ export function writeJsonAtomic(filePath, data, mode = undefined) {
     }
   }
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, mode ? { encoding: 'utf8', mode } : 'utf8');
+  writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', ...(mode ? { mode } : {}), ...(durable ? { flush: true } : {}) });
   if (mode) {
     try {
       chmodSync(tmpPath, mode);
@@ -156,11 +157,28 @@ export async function joinFamilyBoard(rawInvite, { home = homedir(), now = Date.
   };
   if (!sameMember || previousBinding !== identity.expectedEmailHash) {
     cancelPendingSync(home);
-    for (const file of ['sync-schedule.json', 'account-ledger.json', 'synced-hashes.json', 'pending-buckets.json', 'replay-totals.json', 'expired-buckets.json', 'last-payload.json', 'last-result.json', 'last-reminder.json', 'last-version-reminder.json']) {
+    for (const file of ['sync-schedule.json', 'synced-hashes.json', 'pending-buckets.json', 'replay-totals.json', 'expired-buckets.json', 'last-payload.json', 'last-result.json', 'last-reminder.json', 'last-version-reminder.json']) {
       rmSync(join(dir, file), { force: true });
     }
   }
-  writeJsonAtomic(cfgPath, next, 0o600);
+  // Conversations that are no longer on this computer were counted for whoever was a member then, not for this one.
+  if (!sameMember) {
+    const cachePath = join(dir, 'scan-cache.json');
+    const cache = readJsonSafe(cachePath);
+    const gone = Object.keys(cache || {}).filter((path) => cache[path]?.gone || !existsSync(path));
+    if (gone.length) {
+      for (const path of gone) delete cache[path];
+      writeJsonAtomic(cachePath, cache, 0o600);
+    }
+  }
+  // The ledger says which part of every hour was the member's own account. It is about the family's Google account, not
+  // about this membership: someone who leaves and joins again, or installs again, would otherwise be billed for a month of
+  // their own use. Only one for another account is of no use here.
+  const ledgerFor = normalizeSha256Hex(readJsonSafe(ledgerPath)?.expectedEmailHash);
+  if (existsSync(ledgerPath) && (!ledgerFor || (identity.expectedEmailHash && ledgerFor !== identity.expectedEmailHash))) {
+    rmSync(ledgerPath, { force: true });
+  }
+  writeJsonAtomic(cfgPath, next, 0o600, { durable: true });
   return next;
 }
 

@@ -86,7 +86,7 @@ test('/family sync and the background sync do not start agy, however old the las
   const cli = fileURLToPath(new URL('../packages/cli/bin/agy-family.mjs', import.meta.url));
   const preload = new URL('./fixtures/isolated-cli.mjs', import.meta.url).href;
   const { stdout } = await promisify(execFile)(process.execPath, ['--import', preload, cli, 'sync', '--refresh-quota'], {
-    env: { ...process.env, ORCA_USER_DATA_PATH: join(home, 'orca'), T3CODE_HOME: join(home, '.t3'), GEMINI_HOME: join(home, '.gemini'), USERPROFILE: home, AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: origin },
+    env: { ...process.env, ORCA_USER_DATA_PATH: join(home, 'orca'), T3CODE_HOME: join(home, '.t3'), GEMINI_HOME: join(home, '.gemini'), USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'), AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: origin },
   });
   assert.equal(bodies.length, 1);
   assert.equal(existsSync(probeState), false);

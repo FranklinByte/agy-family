@@ -80,12 +80,18 @@ export function extractEmailFromHookPayload(payload) {
   return normalizeEmail(candidate);
 }
 
+// A dry run shows what a sync would send and leaves no trace: not even who was found signed in.
+let accountCachesReadOnly = false;
+export function keepAccountCachesAsTheyAre() {
+  accountCachesReadOnly = true;
+}
+
 export function writeActiveAccountCache(
   emailHash,
   { home = homedir(), slot = 'any', source = 'detected', now = Date.now() } = {},
 ) {
   const cleanHash = normalizeSha256Hex(emailHash);
-  if (!cleanHash) return false;
+  if (!cleanHash || accountCachesReadOnly) return false;
   const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
   try {
     let existing = {};
@@ -150,6 +156,7 @@ function readActiveAccountCache(home, now) {
 }
 
 function writeSystemCredentialAccountCache(emailHash, { home = homedir(), scopeFp = '', now = Date.now() } = {}) {
+  if (accountCachesReadOnly) return;
   const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
   try {
     let existing = {};
@@ -396,7 +403,7 @@ function rememberDesktopHubHash(home, hash, now) {
   try {
     const file = desktopHubCachePath(home);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify({ hash, at: now }), { mode: 0o600 });
+    if (!accountCachesReadOnly) writeFileSync(file, JSON.stringify({ hash, at: now }), { mode: 0o600 });
   } catch {
     // Best effort.
   }
@@ -952,6 +959,8 @@ export function applyAccountAttributionFilter(
   const family = new Map();
 
   for (const b of twoApps ? joinApps(rawBuckets, appsFromMs) : rawBuckets || []) {
+    // Hours the ledger has forgotten (`sync --days 60`): nobody can say any more what in them was the family's.
+    if (validPrev && b.hourMs < minHourMs) continue;
     const sentKey = `${b.hourMs}|${b.source}|${b.model}`;
     const key = b.app === 'ide' ? `${b.hourMs}|ide|${b.model}` : sentKey;
     const cur = makeRawSnap(b);

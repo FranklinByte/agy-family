@@ -68,7 +68,7 @@ test('with the real client: the copy goes on after its original is deleted (no e
   await joinFamilyBoard(ann.inviteUri, { home });
   const sync = () => runNode(process.execPath, ['--import', preload, cli, 'sync', '--no-probe'], {
     env: { ...process.env, ORCA_USER_DATA_PATH: join(home, 'orca'), T3CODE_HOME: join(home, '.t3'), GEMINI_HOME: join(home, '.gemini'),
-      USERPROFILE: home, HOME: home, AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: url },
+      USERPROFILE: home, HOME: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'), AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: url },
   });
   const dir = join(home, '.gemini', 'antigravity', 'conversations');
   mkdirSync(dir, { recursive: true });

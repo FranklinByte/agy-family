@@ -147,17 +147,28 @@ export function diagForReport({ home = homedir(), hookEnabled = null, env = proc
 
 /**
  * Callback for `buildSyncPayload({ buildClientDiag })`. To keep board writes low, the self-check is attached
- * only when it changed since the last time it was sent, or every 6 hours.
+ * only when it changed since the last time it was sent, or every 6 hours. The caller says `builder.sent()` once the board
+ * has it: noted before the upload, a sync that failed or a dry run kept the news from the board for those six hours.
  */
-export function makeClientDiagBuilder({ home = homedir(), baseVersion, hookEnabled = null, now = Date.now(), env = process.env } = {}) {
-  return (account) => {
+export function makeClientDiagBuilder({ home = homedir(), baseVersion, hookEnabled = null, now = Date.now(), env = process.env, dryRun = false } = {}) {
+  let pending = null;
+  const builder = (account) => {
     // Keep a local timeline of account-state changes for the owner's detailed report.
-    recordAccountEvent({ home, now, account });
+    if (!dryRun) recordAccountEvent({ home, now, account });
     const diag = collectClientDiag({ home, baseVersion, hookEnabled, account, env, now });
     const hash = createHash('sha256').update(JSON.stringify(diag)).digest('hex');
     const last = readJsonSafe(lastDiagPath(home));
     if (last?.hash === hash && now - Number(last.sentAt || 0) < RESEND_INTERVAL_MS) return null;
-    writeJsonAtomic(lastDiagPath(home), { hash, sentAt: now, diag }, 0o600);
+    pending = { hash, sentAt: now, diag };
     return diag;
   };
+  builder.sent = () => {
+    try {
+      if (pending && !dryRun) writeJsonAtomic(lastDiagPath(home), pending, 0o600);
+    } catch {
+      // It goes along once more.
+    }
+    pending = null;
+  };
+  return builder;
 }

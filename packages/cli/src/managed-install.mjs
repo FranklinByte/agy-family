@@ -10,8 +10,8 @@
 // Nothing here needs npm or administrator rights.
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { renameFileAtomic } from '../../core/src/atomic-file.mjs';
@@ -45,6 +45,34 @@ function cleanSlot(slot) {
   const dir = typeof slot.dir === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(slot.dir) ? slot.dir : '';
   const label = parseLocalVersionLabel(slot.label) ? String(slot.label) : '';
   return dir && label ? { label, dir } : null;
+}
+
+/** The builds on disk, newest first, whatever current.json says. */
+function buildsOnDisk(home) {
+  let names = [];
+  try {
+    names = readdirSync(buildsDir(home));
+  } catch {
+    return [];
+  }
+  return names
+    .filter((dir) => !/\.tmp\d*$/.test(dir) && existsSync(managedBuildCliPath({ dir }, home)))
+    .map((dir) => cleanSlot({ dir, label: readJsonSafe(join(buildsDir(home), dir, 'package.json'))?.version }))
+    .filter(Boolean)
+    .sort((a, b) => compareLocalLabels(b.label, a.label));
+}
+
+/**
+ * current.json is the only thing that says which build is installed. Should it ever be lost or damaged (a power cut while
+ * it was written), the launcher still finds the newest build on disk, and this writes the file anew. True if it did.
+ */
+export function repairManagedState({ home = homedir(), now = Date.now() } = {}) {
+  const { current } = readManagedState(home);
+  if (current && existsSync(managedBuildCliPath(current, home))) return false;
+  const [newest, before] = buildsOnDisk(home);
+  if (!newest) return false;
+  writeJsonAtomic(statePath(home), { current: newest, previous: before || null, switchedAt: now }, undefined, { durable: true });
+  return true;
 }
 
 export function readManagedState(home = homedir()) {
@@ -134,23 +162,52 @@ function writeBuildFiles(destDir, files) {
   for (const f of files) {
     const target = join(destDir, ...f.path.split('/'));
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, f.data);
+    writeFileSync(target, f.data, { flush: true });
   }
 }
 
-/** Run a build once in isolation and require it to report exactly the expected label. */
+/**
+ * Run a build in isolation: it has to report exactly the expected label, started directly and through its own launcher
+ * (the copy Antigravity's hooks will go through from then on), and the launcher has to answer a hook call. The last two
+ * run in an empty profile, where the launcher can only find this build.
+ */
 export function selfTestBuild(buildDir, expectedLabel, { spawnSyncFn = spawnSync, executable = process.execPath } = {}) {
   const cli = join(buildDir, ...CLI_REL);
   if (!existsSync(cli)) return { ok: false, error: 'build is missing its CLI entry' };
-  const res = spawnSyncFn(executable, [cli, '--version'], {
+  const launcher = join(buildDir, ...LAUNCHER_REL);
+  const run = (args, env = {}) => spawnSyncFn(executable, args, {
     encoding: 'utf8',
     timeout: SELF_TEST_TIMEOUT_MS,
     windowsHide: true,
-    env: { ...process.env, AGY_FAMILY_SELF_TEST: '1' },
+    input: '{}',
+    env: { ...process.env, AGY_FAMILY_SELF_TEST: '1', ...env },
   });
-  const out = String(res.stdout || '').trim();
-  if (res.status === 0 && out === expectedLabel) return { ok: true };
-  return { ok: false, error: `self-test failed (exit ${res.status ?? 'n/a'}, reported "${out.slice(0, 40)}")` };
+  let profile = '';
+  try {
+    const checks = [['build', [cli, '--version'], (out) => out === expectedLabel, {}]];
+    if (existsSync(launcher)) {
+      profile = mkdtempSync(join(tmpdir(), 'agy-family-selftest-'));
+      const empty = { HOME: profile, USERPROFILE: profile, APPDATA: profile, LOCALAPPDATA: profile, XDG_CONFIG_HOME: profile };
+      checks.push(['launcher', [launcher, '--version'], (out) => out === expectedLabel, empty]);
+      checks.push(['hook', [launcher, 'hook-run', 'pre-invocation'], (out) => out.startsWith('{'), { ...empty, AGY_FAMILY_SELF_TEST: '' }]);
+    }
+    for (const [what, args, good, env] of checks) {
+      const res = run(args, env);
+      const out = String(res.stdout || '').trim();
+      if (res.status !== 0 || !good(out)) {
+        return { ok: false, error: `self-test failed (${what}, exit ${res.status ?? 'n/a'}, reported "${out.slice(0, 40)}")` };
+      }
+    }
+    return { ok: true };
+  } finally {
+    if (profile) {
+      try {
+        rmSync(profile, { recursive: true, force: true });
+      } catch {
+        // An empty folder in the temp directory.
+      }
+    }
+  }
 }
 
 function uniqueBuildDirName(home, label) {
@@ -167,7 +224,7 @@ function refreshLauncher(home, buildDir) {
   if (existsSync(dest) && readFileSync(dest).equals(next)) return;
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.${process.pid}.tmp`;
-  writeFileSync(tmp, next);
+  writeFileSync(tmp, next, { flush: true });
   renameFileAtomic(tmp, dest);
 }
 
@@ -191,7 +248,7 @@ function pruneBuilds(home, keepDirs) {
 function activate(home, slot, now) {
   const state = readManagedState(home);
   const previous = state.current && state.current.dir !== slot.dir ? state.current : state.previous;
-  writeJsonAtomic(statePath(home), { current: slot, previous: previous || null, switchedAt: now });
+  writeJsonAtomic(statePath(home), { current: slot, previous: previous || null, switchedAt: now }, undefined, { durable: true });
   pruneBuilds(home, new Set([slot.dir, previous?.dir].filter(Boolean)));
 }
 
@@ -254,6 +311,7 @@ export function installBuildFromPackageRoot({ home = homedir(), packageRoot, lab
  * build at least as new as itself exists. Returns `{ changed, ok, error? }`.
  */
 export function ensureManagedInstall({ home = homedir(), packageRoot, label, now = Date.now(), selfTestFn = selfTestBuild } = {}) {
+  repairManagedState({ home, now });
   const state = readManagedState(home);
   const haveCurrent = state.current && existsSync(managedBuildCliPath(state.current, home));
   if (haveCurrent && compareLocalLabels(state.current.label, label) >= 0) {

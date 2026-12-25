@@ -3,7 +3,7 @@
 // so the VS Code / Antigravity Desktop Extension runs identically across macOS, Windows, and Linux.
 
 import { createHash } from 'node:crypto';
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, win32 } from 'node:path';
 import { inspectHostedRootAuth, normalizeSha256Hex } from './account.mjs';
@@ -348,6 +348,68 @@ function dedupeNativeCopies(files) {
   return skipped;
 }
 
+// Deleting a conversation does not give back what it used. Its steps stay counted as long as they can matter (the hours a
+// sync still sends), or everything used later in the same hour would hide behind what the board has already: a member
+// whose tools delete conversations as they go reported 19 of 69 steps for such an hour (2026-12-25).
+const GONE_KEEP_MS = 35 * 24 * 60 * 60 * 1000;
+const GONE_MAX_STEPS = 20_000;
+
+/** One key per step and repeat in its file: by its metadata digest, and by its figures should the app have rewritten it. */
+function stepKeys(record, onStep) {
+  const repeats = new Map();
+  const nth = (key) => {
+    const n = repeats.get(key) || 0;
+    repeats.set(key, n + 1);
+    return key + ':' + n;
+  };
+  record.entries.forEach((e, i) => {
+    const digest = record.fingerprints?.[i];
+    onStep(e, i, digest ? nth('d' + digest) : '', nth('n' + [e.ts, e.input, e.output, e.cacheRead, e.thinking].join('/')));
+  });
+}
+
+/**
+ * What is left of conversations that were in the cache and are no longer on disk: `{ [path]: record }` for the next cache,
+ * each with only the steps no conversation on disk holds (a branch or a Side Question copy goes on with its original's).
+ */
+function deletedConversations(prevCache, nextCache, live, rootByDir, now) {
+  const gone = [];
+  for (const [path, record] of Object.entries(prevCache)) {
+    if (nextCache[path] || !Array.isArray(record?.entries) || record.fingerprints?.length !== record.entries.length) continue;
+    if (existsSync(path)) continue; // Left out for another reason (another account's folder, not readable just now).
+    gone.push([path, record]);
+  }
+  if (!gone.length) return {};
+  const held = new Set();
+  // What was deleted earlier has been compared with everything that has not changed since.
+  const justNow = gone.some(([, record]) => !record.gone);
+  for (const { record, fresh } of live) if (justNow || fresh) stepKeys(record, (_e, _i, digest, figures) => { if (digest) held.add(digest); held.add(figures); });
+  // The latest first: they are the ones that count should there ever be too many.
+  const last = (record) => record.entries.reduce((t, e) => Math.max(t, Number(e?.ts) || 0), 0);
+  gone.sort((a, b) => last(b[1]) - last(a[1]) || (a[0] < b[0] ? -1 : 1));
+  const out = {};
+  let room = GONE_MAX_STEPS;
+  for (const [path, record] of gone) {
+    const root = rootByDir.get(dirname(path));
+    const entries = [];
+    const fingerprints = [];
+    stepKeys(record, (e, i, digest, figures) => {
+      if (held.has(digest) || held.has(figures)) return;
+      held.add(digest);
+      held.add(figures);
+      if (!(Number(e?.ts) >= now - GONE_KEEP_MS) || entries.length >= room) return;
+      entries.push(e);
+      fingerprints.push(record.fingerprints[i]);
+    });
+    if (!entries.length) continue;
+    room -= entries.length;
+    const source = entries[0].source;
+    const rootId = record.gone ? record.rootId || '' : root?.rootId || '';
+    out[path] = { v: record.v, gone: record.gone || now, rootId, session: record.session || sessionKey(source, basename(path), rootId), entries, fingerprints };
+  }
+  return out;
+}
+
 function inferHostedSourceFromRealPath(realDir) {
   const norm = String(realDir || '').replace(/\\/g, '/').toLowerCase();
   if (/\/agy-sessions\/[a-f0-9]{32}\/conversations(?:\/[^/]+)?$/i.test(norm)) return 'orca';
@@ -423,6 +485,7 @@ export async function scanLocalUsage({
   const skippedFiles = new Set();
   const summaries = new Map();
   const seenFileIds = new Set();
+  const countedDirs = new Set();
   const skippedHostedFileIds = new Set();
   const skippedHostedSources = new Set();
   const verifiedHostedSources = new Set();
@@ -538,6 +601,7 @@ export async function scanLocalUsage({
       }
     }
 
+    countedDirs.add(dir);
     for (const file of filenames) {
       const fullPath = join(dir, file);
       let stat;
@@ -679,12 +743,20 @@ export async function scanLocalUsage({
       }
       if (readOk) nextCache[fullPath] = record;
       record.session = sessionKey(source, file, rootId);
-      filesRead.push({ source, file, rootId, record, ...fileTimes });
+      filesRead.push({ source, file, rootId, record, fresh: true, ...fileTimes });
     }
   }
 
-  reconcileHostedSteps(filesRead, prevCache, targetRoots);
+  // A conversation deleted just now still tells its branches whose steps they hold; one deleted earlier has done so.
+  reconcileHostedSteps(filesRead, Object.fromEntries(Object.entries(prevCache).filter(([, r]) => !r?.gone)), targetRoots);
   const copiedSteps = dedupeNativeCopies(filesRead);
+  const rootByDir = new Map([...targetRoots, ...physicalRoots.values()].map((root) => [root.dir, root]));
+  const deleted = sourceFilter === 'all' ? deletedConversations(prevCache, nextCache, filesRead, rootByDir, now) : {};
+  Object.assign(nextCache, deleted);
+  // A hosted folder that is not counted this time (signed out, another account) does not count what was deleted in it.
+  const deletedFiles = Object.entries(deleted)
+    .map(([path, record]) => ({ source: record.entries[0].source, file: basename(path), rootId: record.rootId, record, dir: dirname(path) }))
+    .filter((f) => !isHostedUsageSource(f.source) || countedDirs.has(f.dir));
   // Replay can revisit precisely the steps counted for billing, including hosted fork deduplication.
   // Digests are already in the scanner cache; no additional per-step index is persisted here.
   function visitCountedSteps(visit) {
@@ -701,9 +773,17 @@ export async function scanLocalUsage({
   }
   visitCountedSteps(recordEntry);
 
+  // The odometer and the summaries are about what is on disk: that is how the board knows something was deleted.
   let allTimeTokens = 0;
   for (const e of entries) {
     allTimeTokens += (Number(e.input) || 0) + (Number(e.output) || 0) + (Number(e.cacheRead) || 0);
+  }
+  const stepsOnDisk = entries.length;
+  for (const { record, rootId } of deletedFiles) {
+    for (const entry of record.entries) {
+      entries.push(entry);
+      if (rootId === 'ide' && entry.source === 'desktop') ideEntries.push(entry);
+    }
   }
 
   // A source is exclusively token-verified only if none of its scanned roots relied on unverified trust.
@@ -726,10 +806,15 @@ export async function scanLocalUsage({
     duplicateSteps: copiedSteps.steps,
     duplicateTokens: copiedSteps.tokens,
     duplicateEntries: copiedSteps.entries,
-    visitCountedSteps,
+    visitCountedSteps: (visit) => {
+      visitCountedSteps(visit);
+      for (const file of deletedFiles) file.record.entries.forEach((entry, i) => visit(entry, file.record.session, file, file.record.fingerprints[i]));
+    },
+    // Steps of deleted conversations that still count.
+    deletedSteps: entries.length - stepsOnDisk,
     odometer: {
       dbFiles: totalDbFiles,
-      allTimeSteps: entries.length,
+      allTimeSteps: stepsOnDisk,
       allTimeTokens,
     },
     fileSummaries: [...summaries.values()],

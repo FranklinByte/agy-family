@@ -32,7 +32,8 @@ function profile(t) {
 function runCli(home, origin, args, input = '') {
   const run = runNode(process.execPath, ['--import', preload, cli, ...args], {
     env: { ...process.env, ORCA_USER_DATA_PATH: join(home, 'orca'), T3CODE_HOME: join(home, '.t3'),
-      GEMINI_HOME: join(home, '.gemini'), USERPROFILE: home, AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: origin, AGY_FAMILY_ADMIN_KEY: 'ambient-test' },
+      GEMINI_HOME: join(home, '.gemini'), USERPROFILE: home, HOME: home,
+      APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: join(home, '.config'), AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: origin, AGY_FAMILY_ADMIN_KEY: 'ambient-test' },
   });
   run.child.stdin.end(input);
   return run;
@@ -114,7 +115,7 @@ test('board API clients disallow redirects on every authenticated request', asyn
   assert.equal(calls, 7);
 });
 
-test('both join commands preserve private offsets across token rotations and reset them for another member', async (t) => {
+test('both join commands preserve private offsets, across token rotations and for another member on the same account', async (t) => {
   const home = profile(t);
   const server = await startNodeServer({ dbPath: ':memory:', port: 0, host: '127.0.0.1', adminKey: 'test' });
   t.after(() => server.close());
@@ -162,7 +163,7 @@ test('both join commands preserve private offsets across token rotations and res
   assert.equal(cfg.memberId, first.member.id);
   const different = await admin('', { name: 'Alice', email });
   await joinViaHook(different.inviteUri);
-  assert.equal(await total(different.member.id), 300);
+  assert.equal(await total(different.member.id), 100, 'the 200 were on the private account, whoever asks');
   assert.equal(await total(first.member.id), 100);
 });
 
@@ -264,7 +265,7 @@ test('a 1004-bucket first sync reaches the SQLite board and remains idempotent',
   assert.equal(heartbeat.member.name, 'Manager');
 });
 
-test('a different board or changed family account starts a fresh attribution ledger', async (t) => {
+test('the attribution ledger goes with the family account: another board keeps it, another account starts afresh', async (t) => {
   const home = profile(t);
   const dir = clientConfigDir(home);
   const ledger = join(dir, 'account-ledger.json');
@@ -278,8 +279,7 @@ test('a different board or changed family account starts a fresh attribution led
   await joinAt(`${first}/`);
   assert.equal(existsSync(ledger), true);
   await joinAt(second);
-  assert.equal(existsSync(ledger), false);
-  writeFileSync(ledger, JSON.stringify({ expectedEmailHash: family, initialized: true }));
+  assert.equal(existsSync(ledger), true, 'the same Google account: what was private stays private');
   expectedEmailHash = hashEmailSha256('changed@example.test');
   await joinAt(second);
   assert.equal(existsSync(ledger), false);
@@ -539,7 +539,10 @@ test('legacy unbound hosted usage cannot replay after binding to the same active
   } });
 });
 
-for (const variant of ['after recovery', 'before recovery', 'renamed restore', 'dry-run preview', 'legacy lower bound']) {
+// The receipts are for a client that no longer knows the steps of a deleted conversation (its scan cache was lost). With
+// the cache they stay counted (scanner.mjs, deletedConversations) and nothing has to be pieced together.
+for (const variant of ['after recovery', 'before recovery', 'renamed restore', 'dry-run preview', 'legacy lower bound', 'the scan cache kept']) {
+  const cacheKept = variant === 'the scan cache kept';
   test('manual replay with ' + variant, async t => {
     const home = profile(t);
     const server = await startNodeServer({ dbPath: ':memory:', port: 0, host: '127.0.0.1', adminKey: 'fixture' });
@@ -573,6 +576,7 @@ for (const variant of ['after recovery', 'before recovery', 'renamed restore', '
       writeFileSync(basisPath, JSON.stringify(receipts));
     }
     renameSync(join(dir, 'pruned.db'), join(home, 'saved.db'));
+    if (!cacheKept) rmSync(join(state, 'scan-cache.json'));
     if (variant === 'before recovery' || variant === 'legacy lower bound') session('increment.db', [[now, 5]]);
     if (variant === 'legacy lower bound') rmSync(basisPath); // Aggregate-only interrupted/old client.
     if (variant === 'dry-run preview') {
@@ -603,7 +607,8 @@ for (const variant of ['after recovery', 'before recovery', 'renamed restore', '
       return;
     }
     assert.equal(result.lowerBoundBucketCount, 0);
-    assert.equal(Object.keys(JSON.parse(readFileSync(basisPath)).buckets).length, 1);
+    if (cacheKept) assert.equal(existsSync(basisPath), false);
+    else assert.equal(Object.keys(JSON.parse(readFileSync(basisPath)).buckets).length, 1);
     if (variant !== 'before recovery') session('increment.db', [[now, 5]]);
     const totals = () => server.db.get('SELECT SUM(input_tokens) AS input, SUM(steps) AS steps FROM usage_buckets');
     const check = async (input, steps, flags = []) => {

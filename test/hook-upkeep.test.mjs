@@ -147,7 +147,7 @@ test('the background worker of an installed build does it, then reports the turn
   wakePendingSync({ home, cfg, cliPath: 'x', enqueue: true, spawnFn: (_e, a) => { worker = a[2]; return { pid: process.pid, unref() {} }; } });
   const preload = new URL('./fixtures/isolated-cli.mjs', import.meta.url).href;
   await promisify(execFile)(process.execPath, ['--import', preload, join(build, 'packages', 'cli', 'bin', 'agy-family.mjs'), 'drain-pending', worker], {
-    env: { ...process.env, ORCA_USER_DATA_PATH: join(home, 'orca'), T3CODE_HOME: join(home, '.t3'), GEMINI_HOME: join(home, '.gemini'), USERPROFILE: home, AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: origin },
+    env: { ...process.env, ORCA_USER_DATA_PATH: join(home, 'orca'), T3CODE_HOME: join(home, '.t3'), GEMINI_HOME: join(home, '.gemini'), USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'), AGY_TEST_PROFILE: home, AGY_TEST_BOARD_ORIGIN: origin },
     timeout: 40_000,
   });
   assert.deepEqual(JSON.parse(readFileSync(hooksFile, 'utf8')), { 'agy-family': { PreInvocation: command('pre-invocation', launcher), Stop: command('stop', launcher) } });

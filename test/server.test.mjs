@@ -4380,7 +4380,8 @@ test('device recovery scopes first-contact blocks and waits for a successful mat
   assert.equal((await sync('firstXabcd', '2.0.0')).status, 500);
   db.run = run;
   assert.deepEqual(await reports(), blocked);
-  await setMinimum('1.0.0');
+  await setMinimum('0.9.0');
+  assert.equal((await setMinimum('1.0.19')).status, 400, 'clients up to 1.0.19 take any 1.x minimum for one they do not meet');
   assert.equal((await reports())[0].status, 'ok');
   await setMinimum('2.0.0');
   await sync('firstXabcd', '2.1.0');

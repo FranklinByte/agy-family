@@ -2,7 +2,7 @@
 // self-update and rollback, device self-check reporting, and the unverified-peer auto-lock safeguard.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -28,7 +28,10 @@ import {
   managedLauncherPath,
   readManagedState,
   readNpmTarball,
+  repairManagedState,
+  selfTestBuild,
 } from '../packages/cli/src/managed-install.mjs';
+import { RELEASE_KEYS, isSignedRelease, releaseMessage } from '../packages/cli/src/release-keys.mjs';
 import {
   AUTO_UPDATE_CHECK_INTERVAL_MS,
   AUTO_UPDATE_FAILURE_BACKOFF_MS,
@@ -86,7 +89,8 @@ function makeTgz(files, { raw = false } = {}) {
 function makeBuildTgz(label, marker = label) {
   return makeTgz({
     'package.json': JSON.stringify({ name: 'agy-family', version: label, files: ['packages/'] }),
-    'packages/cli/bin/agy-family.mjs': `console.log(${JSON.stringify(marker)});\n`,
+    // (The self-test asks it for a hook answer too, with its own flag off.)
+    'packages/cli/bin/agy-family.mjs': `console.log(process.argv.includes('hook-run') && process.env.AGY_FAMILY_SELF_TEST === '' ? '{}' : ${JSON.stringify(marker)});\n`,
     'packages/cli/bin/launch.mjs': readFileSync(join(REPO_ROOT, 'packages', 'cli', 'bin', 'launch.mjs')),
   });
 }
@@ -102,14 +106,19 @@ function makePlainRelease(version, bytes = makeBuildTgz(version)) {
   return { bytes, manifest: { name: 'agy-family', version, file, size: bytes.length, sha256: sha256(bytes) } };
 }
 
+// A release key for these tests: the client takes only signed manifests.
+const testKey = generateKeyPairSync('ed25519');
+const trustedKeys = [{ id: 'test', publicKey: testKey.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64') }];
+const sign = (manifest, key = testKey.privateKey) => ({ ...manifest, signature: { key: 'test', value: cryptoSign(null, releaseMessage(manifest), key).toString('base64') } });
+
 /** Fake board: serves /dl manifests and the stable manifest's tarball, counting requests. */
-function makeBoardFetch(release, { tarballBytes = release.bytes, canary = null } = {}) {
+function makeBoardFetch(release, { tarballBytes = release.bytes, canary = null, signed = sign } = {}) {
   const calls = [];
   const fetchFn = async (url, init = {}) => {
     calls.push({ url: String(url), redirect: init.redirect });
     const { pathname } = new URL(url);
-    if (pathname === '/dl/manifest.json') return new Response(JSON.stringify(release.manifest), { status: 200 });
-    if (pathname === '/dl/manifest-canary.json' && canary) return new Response(JSON.stringify(canary.manifest), { status: 200 });
+    if (pathname === '/dl/manifest.json') return new Response(JSON.stringify(signed(release.manifest)), { status: 200 });
+    if (pathname === '/dl/manifest-canary.json' && canary) return new Response(JSON.stringify(signed(canary.manifest)), { status: 200 });
     if (pathname === `/dl/${release.manifest.file}`) return new Response(tarballBytes, { status: 200 });
     if (canary && pathname === `/dl/${canary.manifest.file}`) return new Response(canary.bytes, { status: 200 });
     return new Response('nope', { status: 404 });
@@ -247,14 +256,14 @@ test('client manifest validation, build comparison and channels', async (t) => {
   const canary = makeRelease('0.7.4', 3);
   const board = makeBoardFetch(stable, { canary });
   const baseUrl = 'https://board.example';
-  assert.equal((await fetchClientManifest({ baseUrl, channel: 'stable', fetchFn: board.fetchFn })).build, 2);
+  assert.equal((await fetchClientManifest({ trustedKeys, baseUrl, channel: 'stable', fetchFn: board.fetchFn })).build, 2);
   assert.equal(board.calls.some((c) => c.url.includes('canary')), false);
-  assert.equal((await fetchClientManifest({ baseUrl, channel: 'canary', fetchFn: board.fetchFn })).build, 3);
+  assert.equal((await fetchClientManifest({ trustedKeys, baseUrl, channel: 'canary', fetchFn: board.fetchFn })).build, 3);
   // Once promoted, stable is at least as new and wins ties.
   const promoted = makeBoardFetch(canary, { canary });
-  assert.equal((await fetchClientManifest({ baseUrl, channel: 'canary', fetchFn: promoted.fetchFn })).build, 3);
+  assert.equal((await fetchClientManifest({ trustedKeys, baseUrl, channel: 'canary', fetchFn: promoted.fetchFn })).build, 3);
   // A canary machine still works when no canary manifest exists.
-  assert.equal((await fetchClientManifest({ baseUrl, channel: 'canary', fetchFn: makeBoardFetch(stable).fetchFn })).build, 2);
+  assert.equal((await fetchClientManifest({ trustedKeys, baseUrl, channel: 'canary', fetchFn: makeBoardFetch(stable).fetchFn })).build, 2);
 
   const home = tmpHome(t, 'agy-channel-');
   assert.equal(readUpdateChannel(home), 'stable');
@@ -344,7 +353,7 @@ test('the npm copy adopts itself into the managed install once, and only when it
   const pkgRoot = join(tmpHome(t, 'agy-pkg-'), 'node_modules', 'agy-family');
   mkdirSync(join(pkgRoot, 'packages', 'cli', 'bin'), { recursive: true });
   writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name: 'agy-family', version: '0.7.4-local.2', files: ['packages/', 'LICENSE'] }));
-  writeFileSync(join(pkgRoot, 'packages', 'cli', 'bin', 'agy-family.mjs'), 'console.log("0.7.4-local.2");\n');
+  writeFileSync(join(pkgRoot, 'packages', 'cli', 'bin', 'agy-family.mjs'), `console.log(process.argv.includes('hook-run') && process.env.AGY_FAMILY_SELF_TEST === '' ? '{}' : '0.7.4-local.2');\n`);
   copyFileSync(join(REPO_ROOT, 'packages', 'cli', 'bin', 'launch.mjs'), join(pkgRoot, 'packages', 'cli', 'bin', 'launch.mjs'));
 
   const first = ensureManagedInstall({ home, packageRoot: pkgRoot, label: '0.7.4-local.2' });
@@ -386,7 +395,7 @@ test('runSelfUpdate installs only a tarball that matches the manifest fingerprin
   const home = tmpHome(t, 'agy-selfupd-');
   const baseUrl = 'https://board.example';
   const release = makeRelease('0.7.4', 2);
-  const args = { home, baseUrl, currentVersion: '0.7.4', channel: 'stable' };
+  const args = { home, baseUrl, currentVersion: '0.7.4', channel: 'stable', trustedKeys };
 
   // Already current: nothing is downloaded or installed.
   const current = makeBoardFetch(release);
@@ -437,7 +446,7 @@ test('maybeAutoUpdate is throttled, backs off after failures, and honours the op
   const baseUrl = 'https://board.example';
   const release = makeRelease('0.7.4', 2);
   const t0 = Date.UTC(2026, 11, 13, 8, 0, 0);
-  const common = { home, baseUrl, currentVersion: '0.7.4', currentBuild: 1, env: {} };
+  const common = { home, baseUrl, currentVersion: '0.7.4', currentBuild: 1, env: {}, trustedKeys };
   const okInstall = () => ({ ok: true });
 
   // Failure: records the error and backs off.
@@ -519,8 +528,10 @@ test('device self-check: no emails or hashes leave the device, and the board re-
 
   // Attached only when it changed, or after six hours.
   const t0 = Date.UTC(2026, 11, 13, 8, 0, 0);
-  const build = (now, acct = account) => makeClientDiagBuilder({ home, baseVersion: '0.7.4', hookEnabled: true, now, env: {} })(acct);
-  assert.ok(build(t0));
+  const build = (now, acct = account, { sent = true, ...o } = {}) => { const b = makeClientDiagBuilder({ home, baseVersion: '0.7.4', hookEnabled: true, now, env: {}, ...o }); const d = b(acct); if (sent) b.sent(); return d; };
+  assert.ok(build(t0, account, { sent: false }), 'a sync that fails');
+  assert.ok(build(t0, account, { dryRun: true }), 'a dry run');
+  assert.ok(build(t0), 'still news to the board');
   assert.equal(build(t0 + 60_000), null);
   assert.ok(build(t0 + 120_000, { ...account, accountStatus: 'verified' }), 'a change is reported immediately');
   assert.equal(build(t0 + 180_000, { ...account, accountStatus: 'verified' }), null);
@@ -611,7 +622,7 @@ test('a build named by the board is fetched at once instead of waiting for the p
   const home = tmpHome(t, 'agy-hint-');
   const baseUrl = 'https://board.example';
   const t0 = Date.UTC(2026, 11, 13, 8, 0, 0);
-  const common = { home, baseUrl, currentVersion: '0.7.4', currentBuild: 5, env: {} };
+  const common = { home, baseUrl, currentVersion: '0.7.4', currentBuild: 5, env: {}, trustedKeys };
   const installs = [];
   const okInstall = ({ manifest }) => { installs.push(manifest.build); return { ok: true }; };
 
@@ -677,6 +688,7 @@ test('plain version numbers end to end: manifest, download name, upgrade from a 
     baseUrl: 'https://board.example',
     currentVersion: '0.7.4',
     currentBuild: 6,
+    trustedKeys,
     fetchFn: board.fetchFn,
     installFn: ({ bytes, manifest }) => installBuildFromTarball({ home, bytes, label: localVersionLabel(manifest.version, manifest.build), selfTestFn: passSelfTest }),
   });
@@ -684,7 +696,7 @@ test('plain version numbers end to end: manifest, download name, upgrade from a 
   assert.equal(readManagedState(home).current.label, '1.0.1');
   assert.ok(board.calls.some((c) => c.url.endsWith('/dl/agy-family-1.0.1.tgz')));
   // Already there: nothing to do.
-  assert.equal((await runSelfUpdate({ home, baseUrl: 'https://board.example', currentVersion: '1.0.1', fetchFn: board.fetchFn, installFn: () => ({ ok: false }) })).status, 'up-to-date');
+  assert.equal((await runSelfUpdate({ home, baseUrl: 'https://board.example', currentVersion: '1.0.1', trustedKeys, fetchFn: board.fetchFn, installFn: () => ({ ok: false }) })).status, 'up-to-date');
 
   // The board's hint uses the same plain labels.
   const dir = clientConfigDir(home);
@@ -789,7 +801,10 @@ test('status line: the signed-in account is remembered even when the payload has
 
 test('status line tap: our own command is recognised on Windows too, and is never chained to itself', (t) => {
   const home = tmpHome(t, 'agy-tap-');
-  const winCmd = buildStatusLineTapCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\Alex\\.config\\agy-family\\app\\launcher.mjs', 'win32');
+  const newCmd = buildStatusLineTapCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\Alex\\.config\\agy-family\\app\\launcher.mjs', 'win32');
+  assert.equal(isManagedStatusLineCommand(newCmd), true);
+  // What clients up to 1.0.19 wrote.
+  const winCmd = newCmd.replace("process.argv=['node','agy-family','hook-run','statusline']", "process.argv.push('hook-run','statusline')");
   assert.equal(winCmd.includes('agy-family'), false, 'the Windows form hides the path in base64');
   assert.equal(isManagedStatusLineCommand(winCmd), true);
   assert.equal(isManagedStatusLineCommand(buildStatusLineTapCommand('/usr/bin/node', '/Users/alex/.config/agy-family/app/launcher.mjs', 'darwin')), true);
@@ -840,4 +855,142 @@ test('the client keeps Google\'s quota precision instead of rounding it to 0.01%
       // Windows may hold the folder briefly.
     }
   }
+});
+
+test('only what the owner signed is installed, whoever controls the board', async (t) => {
+  const home = tmpHome(t, 'agy-signed-');
+  const release = makePlainRelease('1.0.30');
+  const args = { home, baseUrl: 'https://board.example', currentVersion: '1.0.20', channel: 'stable', trustedKeys };
+  let installs = 0;
+  const installFn = () => { installs += 1; return { ok: true }; };
+  const stranger = generateKeyPairSync('ed25519').privateKey;
+  const good = sign(release.manifest);
+  const cases = {
+    'no signature': (m) => m,
+    'signed by somebody else': (m) => sign(m, stranger),
+    'an unknown key name': (m) => ({ ...sign(m), signature: { ...sign(m).signature, key: 'main' } }),
+    'the signature of another release': (m) => ({ ...m, signature: sign(makePlainRelease('1.0.31').manifest).signature }),
+    'a changed package under a real signature': (m) => ({ ...good, sha256: 'a'.repeat(64) }),
+    'a changed version under a real signature': (m) => ({ ...good, version: '1.0.99', file: 'agy-family-1.0.99.tgz' }),
+    'nonsense': (m) => ({ ...m, signature: { key: 'test', value: 'AAAA' } }),
+  };
+  for (const [what, signed] of Object.entries(cases)) {
+    const board = makeBoardFetch(release, { signed });
+    const res = await runSelfUpdate({ ...args, fetchFn: board.fetchFn, installFn });
+    assert.deepEqual([res.status, res.untrusted], ['failed', true], what);
+    assert.equal(board.calls.some((c) => c.url.endsWith('.tgz')), false, what + ': not even downloaded');
+  }
+  // --force does not get around it either.
+  assert.equal((await runSelfUpdate({ ...args, force: true, fetchFn: makeBoardFetch(release, { signed: (m) => m }).fetchFn, installFn })).status, 'failed');
+  assert.equal(installs, 0);
+  // In the background it is told to the owner (lastError goes along with the self-check) and tried again later.
+  const auto = await maybeAutoUpdate({ ...args, env: {}, now: 1_800_000_000_000, fetchFn: makeBoardFetch(release, { signed: (m) => m }).fetchFn, installFn });
+  assert.equal(auto.status, 'failed');
+  assert.match(readUpdateState(home).lastError, /not signed/);
+
+  assert.equal((await runSelfUpdate({ ...args, fetchFn: makeBoardFetch(release).fetchFn, installFn })).status, 'updated');
+  assert.equal(installs, 1);
+  // A release from before signatures is no alarm for a client that is newer.
+  assert.equal((await runSelfUpdate({ ...args, fetchFn: makeBoardFetch(makePlainRelease('1.0.19'), { signed: (m) => m }).fetchFn, installFn })).status, 'up-to-date');
+  // An unsigned stable build does not keep a canary machine from its signed one.
+  const both = makeBoardFetch(makePlainRelease('1.0.19'), { canary: release, signed: (m) => (m.version === '1.0.30' ? sign(m) : m) });
+  assert.equal((await runSelfUpdate({ ...args, channel: 'canary', fetchFn: both.fetchFn, installFn })).manifest.version, '1.0.30');
+});
+
+test('the pinned release keys are two different, well-formed keys', () => {
+  assert.deepEqual(RELEASE_KEYS.map((k) => k.id), ['main', 'spare']);
+  assert.equal(new Set(RELEASE_KEYS.map((k) => k.publicKey)).size, 2);
+  for (const k of RELEASE_KEYS) assert.equal(Buffer.from(k.publicKey, 'base64').length, 32);
+  assert.equal(isSignedRelease(makePlainRelease('1.0.30').manifest, sign(makePlainRelease('1.0.30').manifest).signature), false, 'the test key is not one of them');
+});
+
+test('a lost or damaged current.json: the launcher still finds the newest build, and the file is written anew', (t) => {
+  const home = tmpHome(t, 'agy-repair-');
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  for (const v of ['1.0.8', '1.0.10', '1.0.9']) assert.equal(installBuildFromTarball({ home, bytes: makeBuildTgz(v, 'ran ' + v), label: v, selfTestFn: passSelfTest }).ok, true);
+  // Installing 1.0.9 last made it the current one, and 1.0.10 the one before.
+  const start = (...args) => spawnSync(process.execPath, [managedLauncherPath(home), ...args], { encoding: 'utf8', env });
+  assert.equal(start('status').stdout.trim(), 'ran 1.0.9');
+  assert.equal(repairManagedState({ home }), false, 'nothing to repair');
+  const state = join(managedAppDir(home), 'current.json');
+  mkdirSync(join(managedAppDir(home), 'builds', '1.0.99.tmp123', 'packages', 'cli', 'bin'), { recursive: true }); // cut off while unpacking
+  for (const broken of ['', '\0\0\0\0', '{"current":', '{"current":{"label":"1.0.77","dir":"1.0.77"}}', null]) {
+    if (broken === null) rmSync(state, { force: true });
+    else writeFileSync(state, broken);
+    assert.equal(start('status').stdout.trim(), 'ran 1.0.10', JSON.stringify(broken));
+    assert.equal(start('hook-run', 'pre-invocation').status, 0);
+  }
+  assert.equal(repairManagedState({ home }), true);
+  assert.deepEqual([readManagedState(home).current.label, readManagedState(home).previous.label], ['1.0.10', '1.0.9']);
+  assert.equal(repairManagedState({ home }), false);
+});
+
+test('a new build has to start through its own launcher and answer a hook before it is used', (t) => {
+  const home = tmpHome(t, 'agy-selftest-');
+  const build = (name, files) => {
+    const dir = join(home, name);
+    for (const [rel, data] of Object.entries(files)) { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), data); }
+    return dir;
+  };
+  const cli = "console.log(process.argv.includes('hook-run') ? '{}' : '1.0.30');\n";
+  const launcher = readFileSync(join(REPO_ROOT, 'packages', 'cli', 'bin', 'launch.mjs'), 'utf8');
+  const pkg = JSON.stringify({ name: 'agy-family', version: '1.0.30' });
+  const files = { 'package.json': pkg, 'packages/cli/bin/agy-family.mjs': cli, 'packages/cli/bin/launch.mjs': launcher };
+  assert.deepEqual(selfTestBuild(build('good', files), '1.0.30'), { ok: true });
+  assert.match(selfTestBuild(build('launcher', { ...files, 'packages/cli/bin/launch.mjs': 'import "./missing.mjs";' }), '1.0.30').error, /launcher/);
+  assert.match(selfTestBuild(build('label', files), '1.0.31').error, /build/);
+  assert.match(selfTestBuild(build('hook', { ...files, 'packages/cli/bin/agy-family.mjs': "console.log(process.argv.includes('hook-run') ? 'help text' : '1.0.30');" }), '1.0.30').error, /hook/);
+  // This very tree passes its own test.
+  assert.deepEqual(selfTestBuild(REPO_ROOT, FAMILY_VERSION), { ok: true });
+});
+
+test('status line on Windows: the command older clients wrote and the new one both reach the capture', (t) => {
+  const home = tmpHome(t, 'agy-statusline-');
+  const cli = join(REPO_ROOT, 'packages', 'cli', 'bin', 'agy-family.mjs');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, GEMINI_HOME: join(home, '.gemini') };
+  const script = (command) => /-e "([\s\S]*)"$/.exec(command)[1];
+  const now = script(buildStatusLineTapCommand('node', cli, 'win32'));
+  const before = now.replace("process.argv=['node','agy-family','hook-run','statusline']", "process.argv.push('hook-run','statusline')");
+  assert.notEqual(before, now);
+  for (const code of [before, now]) {
+    rmSync(join(clientConfigDir(home), 'quota-cache.json'), { force: true });
+    const res = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env, input: JSON.stringify({ email: 'ann@example.com', plan_tier: 'Google AI Ultra', quota: { 'gemini-weekly': { remaining_fraction: 0.5, reset_time: new Date(Date.now() + 86_400_000).toISOString() } } }) });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(/Unknown command|Usage/.test(res.stdout + res.stderr), false, res.stdout.slice(0, 80));
+    assert.ok(existsSync(join(clientConfigDir(home), 'quota-cache.json')), 'the figures were taken');
+  }
+});
+
+test('status line: settings that cannot be read are left alone, an empty or missing file is not', (t) => {
+  const home = tmpHome(t, 'agy-settings-');
+  const file = join(home, '.gemini', 'antigravity-cli', 'settings.json');
+  mkdirSync(dirname(file), { recursive: true });
+  const own = '{\n  // my theme\n  "theme": "dark",\n  "statusLine": { "command": "mine" }\n}\n';
+  writeFileSync(file, own);
+  assert.equal(installStatusLineTap({ home, cliPath: join(home, 'x.mjs') }).skipped, true);
+  assert.equal(readFileSync(file, 'utf8'), own);
+  for (const content of ['', null, '{"theme":"dark"}']) {
+    if (content === null) rmSync(file, { force: true });
+    else writeFileSync(file, content);
+    assert.equal(installStatusLineTap({ home, cliPath: join(home, 'x.mjs') }).skipped, undefined);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(isManagedStatusLineCommand(saved.statusLine.command) || saved.statusLine.command.includes('x.mjs'), true);
+    assert.equal(saved.theme, content ? 'dark' : undefined);
+  }
+});
+
+test('the board\'s minimum version is compared with this client\'s own number', async (t) => {
+  const home = tmpHome(t, 'agy-minver-');
+  const dir = clientConfigDir(home);
+  mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  writeFileSync(join(dir, 'client.json'), JSON.stringify({ url: 'https://board.example', token: 't', memberId: 'm', role: 'member', joinedAt: 1 }));
+  const ask = async (minClientVersion) => {
+    writeFileSync(join(dir, 'lock-state.json'), JSON.stringify({ url: 'https://board.example', memberId: 'm', role: 'member', checkedAt: now, syncedAt: now, serverSyncedAt: now, usageAt: now, lock: { locked: false }, serverVersion: '0.7.4', minClientVersion }));
+    return JSON.stringify(await handlePreInvocation({ invocationNum: 0, modelName: 'gemini-4-neon' }, { home, now, fetchFn: async () => { throw new Error('offline'); } }));
+  };
+  for (const met of ['', '0.7.4', '1.0.0', '1.0.19', FAMILY_VERSION]) assert.equal((await ask(met)).includes('最低版本门禁'), false, met);
+  const above = await ask('99.0.0');
+  assert.match(above, /最低版本门禁 v99\.0\.0/);
+  assert.ok(above.includes('v' + FAMILY_VERSION), 'and the member is told their real version');
 });

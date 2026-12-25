@@ -3,7 +3,9 @@
 //
 // Guarantees:
 // - Only the member's own board origin is contacted (HTTPS, or loopback for development), without redirects.
-// - The manifest is strictly validated and the tarball must match its size and SHA-256 before it is unpacked.
+// - The manifest is strictly validated and signed by the owner (release-keys.mjs, from 1.0.20): a board, a GitHub release
+//   or a domain in the wrong hands cannot hand out a build of its own.
+// - The tarball must match the manifest's size and SHA-256 before it is unpacked.
 // - The new build is installed next to the running one, self-tested, and only then made current
 //   (see managed-install.mjs); the previous build stays available for automatic rollback.
 // - Never downgrades; failures back off and leave the running client untouched.
@@ -18,6 +20,7 @@ import { join } from 'node:path';
 import { FAMILY_VERSION, localVersionLabel, parseLocalVersionLabel } from '../../core/src/local-build.mjs';
 import { clientConfigDir, readJsonSafe, writeJsonAtomic } from './client-state.mjs';
 import { installBuildFromTarball } from './managed-install.mjs';
+import { RELEASE_KEYS, isSignedRelease } from './release-keys.mjs';
 import { compareSemver, normalizeSemver } from './version-notice.mjs';
 
 export const AUTO_UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -31,6 +34,7 @@ const MANIFEST_TIMEOUT_MS = 8_000;
 const TARBALL_TIMEOUT_MS = 60_000;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const CHANNELS = ['stable', 'canary'];
+export const UNSIGNED_ERROR = 'The update is not signed by the family owner and was not installed.';
 
 export function updateStatePath(home = homedir()) {
   return join(clientConfigDir(home), 'update-state.json');
@@ -107,7 +111,7 @@ function timeoutSignal(ms) {
   return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
 }
 
-async function fetchManifestFile(base, name, fetchFn) {
+async function fetchManifestFile(base, name, fetchFn, trustedKeys, refused) {
   try {
     const res = await fetchFn(`${base}/dl/${name}`, {
       method: 'GET',
@@ -116,19 +120,23 @@ async function fetchManifestFile(base, name, fetchFn) {
       signal: timeoutSignal(MANIFEST_TIMEOUT_MS),
     });
     if (!res || !res.ok) return null;
-    return parseClientManifest(await res.json());
+    const raw = await res.json();
+    const manifest = parseClientManifest(raw);
+    if (!manifest || isSignedRelease(manifest, raw.signature, trustedKeys)) return manifest;
+    refused.push(manifest);
+    return null;
   } catch {
     return null;
   }
 }
 
-/** Newest valid manifest the given channel may use, or null. */
-export async function fetchClientManifest({ baseUrl, channel = 'stable', fetchFn = globalThis.fetch } = {}) {
+/** Newest valid, signed manifest the given channel may use, or null. `refused` collects the ones without a good signature. */
+export async function fetchClientManifest({ baseUrl, channel = 'stable', fetchFn = globalThis.fetch, trustedKeys = RELEASE_KEYS, refused = [] } = {}) {
   const base = normalizeUpdateBaseUrl(baseUrl);
   if (!base) return null;
-  const stable = await fetchManifestFile(base, 'manifest.json', fetchFn);
+  const stable = await fetchManifestFile(base, 'manifest.json', fetchFn, trustedKeys, refused);
   if (channel !== 'canary') return stable;
-  const canary = await fetchManifestFile(base, 'manifest-canary.json', fetchFn);
+  const canary = await fetchManifestFile(base, 'manifest-canary.json', fetchFn, trustedKeys, refused);
   if (!canary) return stable;
   if (!stable) return canary;
   return isNewerClientBuild(canary, stable) ? canary : stable;
@@ -169,10 +177,17 @@ export async function runSelfUpdate({
   force = false,
   fetchFn = globalThis.fetch,
   installFn = defaultInstall,
+  trustedKeys = RELEASE_KEYS,
   now = Date.now(),
 } = {}) {
-  const manifest = await fetchClientManifest({ baseUrl, channel, fetchFn });
-  if (!manifest) return { status: 'unavailable' };
+  const refused = [];
+  const manifest = await fetchClientManifest({ baseUrl, channel, fetchFn, trustedKeys, refused });
+  // A newer build that nobody vouches for. (An older one without a signature is just a release from before 1.0.20.)
+  const unsigned = refused.find((m) => isNewerClientBuild(m, { version: currentVersion, build: currentBuild }));
+  if (unsigned && !isNewerClientBuild(manifest, { version: currentVersion, build: currentBuild })) {
+    return { status: 'failed', untrusted: true, manifest: unsigned, error: UNSIGNED_ERROR };
+  }
+  if (!manifest) return refused.length ? { status: 'up-to-date', manifest: refused[0] } : { status: 'unavailable' };
   if (!force && !isNewerClientBuild(manifest, { version: currentVersion, build: currentBuild })) {
     return { status: 'up-to-date', manifest };
   }
@@ -206,6 +221,7 @@ export async function maybeAutoUpdate({
   now = Date.now(),
   fetchFn = globalThis.fetch,
   installFn = defaultInstall,
+  trustedKeys = RELEASE_KEYS,
   onUpdated = () => {},
   hintLabel = '',
 } = {}) {
@@ -228,7 +244,7 @@ export async function maybeAutoUpdate({
   });
   let result;
   try {
-    result = await runSelfUpdate({ home, baseUrl, currentVersion, currentBuild, fetchFn, installFn, now });
+    result = await runSelfUpdate({ home, baseUrl, currentVersion, currentBuild, fetchFn, installFn, trustedKeys, now });
   } catch (err) {
     result = { status: 'failed', error: err?.message || 'Update failed.' };
   }

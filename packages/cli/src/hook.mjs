@@ -609,7 +609,9 @@ function formatLockBlockedMessage({ lock, statusSnapshot, cfg, now, midTurn = fa
   return `🔒 agy-family 已拦截本次请求：${parts.join(' ')}`;
 }
 
-function resolveCurrentVersionState({ localVersion = HOOK_CLIENT_VERSION, lockSnap = null, lastRes = null } = {}) {
+// The board's minimum is about this branch's own version numbers (1.0.20), not the upstream release it is based on. Until
+// 1.0.19 the hook compared the latter: any minimum from 1.0.0 up would have stopped every member's calls for good.
+function resolveCurrentVersionState({ localVersion = localVersionLabel(), lockSnap = null, lastRes = null } = {}) {
   const lockHasMinVer = Boolean(lockSnap && typeof lockSnap.minClientVersion === 'string');
   const lockServerAt = Number(lockSnap?.serverSyncedAt || 0);
   const lastResServerAt = Math.max(Number(lastRes?.syncedAt || 0), Number(lastRes?.versionBlockedAt || 0));
@@ -645,7 +647,7 @@ function isManagerRole({ lockSnap = null, lastRes = null, cfg = null } = {}) {
 
 function formatVersionBlockedMessage({ versionInfo, cfg } = {}) {
   const target = versionInfo?.target ? `v${versionInfo.target}` : '家庭组要求版本';
-  const local = versionInfo?.local ? `v${versionInfo.local}` : `v${HOOK_CLIENT_VERSION}`;
+  const local = versionInfo?.local ? `v${versionInfo.local}` : `v${localVersionLabel()}`;
   const link = boardLinkFromConfig(cfg);
   return (
     `🔒 agy-family 已拦截本次请求：当前客户端版本 ${local} 低于家庭组最低版本门禁 ${target}，用量同步已暂停。` +
@@ -722,7 +724,7 @@ async function resolveCurrentLockSnapshot({ cfg, lastRes, lockStatePath, fetchFn
   }
 
   const currentlyVersionBlocked =
-    resolveCurrentVersionState({ localVersion: HOOK_CLIENT_VERSION, lockSnap: activeSnap, lastRes }).level === 'blocked';
+    resolveCurrentVersionState({ lockSnap: activeSnap, lastRes }).level === 'blocked';
   const currentlyLocked = isEffectiveLockActive(activeSnap?.lock, now) || currentlyVersionBlocked;
   const unsupportedAt = Number(cachedSnap?.unsupportedAt || 0);
   const errorAt = Number(cachedSnap?.errorAt || 0);
@@ -927,7 +929,7 @@ function formatStatusText(board, cfg) {
     lines.push('', `🔗 看板地址：${link}`);
   }
   const verNotice = formatInlineVersionNotice({
-    localVersion: HOOK_CLIENT_VERSION,
+    localVersion: localVersionLabel(),
     serverVersion: board?.serverVersion || '',
     minClientVersion: cfg?._lastRes?.minClientVersion || '',
     blockedByMinVersion: Boolean(cfg?._lastRes?.blockedByMinVersion),
@@ -1047,7 +1049,7 @@ export async function handlePreInvocation(
       return {};
     }
 
-    const verInfo = resolveCurrentVersionState({ localVersion: HOOK_CLIENT_VERSION, lockSnap, lastRes });
+    const verInfo = resolveCurrentVersionState({ lockSnap, lastRes });
     if (verInfo.level === 'blocked' && !isManagerRole({ lockSnap, lastRes, cfg })) {
       const personal = await isSurfaceOnPersonalAccount({ cfg, payload, hookEmailHash, home, now });
       if (!personal) {
@@ -1070,7 +1072,7 @@ export async function handlePreInvocation(
           };
     const tryVersionReminder = () => {
       const verNotice = checkPreInvocationVersionReminder({
-        localVersion: HOOK_CLIENT_VERSION,
+        localVersion: localVersionLabel(),
         lastRes: effectiveLastResForReminder,
         home,
         now,
@@ -1235,7 +1237,7 @@ export async function handlePreInvocation(
     if (existsSync(lastResPath)) rmSync(lastResPath, { force: true });
     if (existsSync(lockStatePath)) rmSync(lockStatePath, { force: true });
     rmSync(join(clientConfigDir(home), 'family-quota-auth.json'), { force: true });
-    rmSync(join(clientConfigDir(home), 'account-ledger.json'), { force: true });
+    // account-ledger.json stays: see joinFamilyBoard.
     return buildZeroTokenResponse('✅ 已退出家庭组并清除本地邀请 Token（~/.config/agy-family/client.json）。');
   }
 
@@ -1337,7 +1339,7 @@ export async function handlePreInvocation(
         : await runHeadlessSync({ cfg, fullSync: cmd.fullSync, home, fetchFn });
       const m = res?.member || {};
       const verNotice = formatInlineVersionNotice({
-        localVersion: HOOK_CLIENT_VERSION,
+        localVersion: localVersionLabel(),
         serverVersion: res?.serverVersion || '',
         minClientVersion: res?.minClientVersion || '',
       });
@@ -1431,11 +1433,12 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   const prevHashes = readJsonSafe(syncedHashesPath);
   const prevLedger = readJsonSafe(accountLedgerPath);
 
+  const buildClientDiag = makeClientDiagBuilder({ home, baseVersion: HOOK_CLIENT_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled });
   const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, detectedAccount, stats } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
     clientVersion: localVersionLabel(),
-    buildClientDiag: makeClientDiagBuilder({ home, baseVersion: HOOK_CLIENT_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
+    buildClientDiag,
     home,
     fileCache: cache,
     scanFailures: readJsonSafe(scanFailuresPath),
@@ -1455,7 +1458,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   if (scan.readFailed) throw new Error('对话数据库未完整读取，等待重试。');
   writeJsonAtomic(scanCachePath, scan.nextCache, 0o600);
   if (nextAccountLedger) {
-    writeJsonAtomic(accountLedgerPath, nextAccountLedger, 0o600);
+    writeJsonAtomic(accountLedgerPath, nextAccountLedger, 0o600, { durable: true });
   }
   rememberAppAccounts(home, detectedAccount, cfg.expectedEmailHash);
 
@@ -1470,6 +1473,7 @@ async function uploadHeadless({ cfg, fullSync = false, home = homedir(), fetchFn
   }
   assertCurrentClient(cfg, home);
   const localSavedAt = Date.now();
+  buildClientDiag.sent();
   const savedResult = saveLastResult(home, { ...res, localSavedAt });
   writeLockStateFromSyncResult(savedResult, { cfg, home, now: localSavedAt });
   saveFamilyFeed(dir, res?.family, localSavedAt);

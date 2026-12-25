@@ -8,12 +8,12 @@
 // The real CLI lives in self-managed build directories (~/.config/agy-family/app/builds/<dir>) that the client
 // installs and upgrades by itself — no npm, no administrator rights. The launcher picks the newest usable build:
 // the managed `current`, then the managed `previous` (automatic rollback if `current` cannot load), then the
-// copy bundled next to it in the npm package. Hook invocations always fail open: whatever goes wrong here,
+// copy bundled next to it in the npm package. When current.json is lost or damaged it takes the newest build on disk. Hook invocations always fail open: whatever goes wrong here,
 // Antigravity gets an empty response and the member's turn continues.
 //
-// Keep this file dependency-free and small: it is the one piece that is not replaced on every upgrade.
+// Keep this file dependency-free and small: every hook goes through it, and an upgrade puts the new build's copy in place.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -69,6 +69,19 @@ function isNewer(a, b) {
   return false;
 }
 
+/** Every build on disk, newest first: only for when current.json names none that is there. */
+function buildsOnDisk(appDir) {
+  try {
+    return readdirSync(join(appDir, 'builds'))
+      .filter((dir) => /^[A-Za-z0-9._-]{1,80}$/.test(dir) && !/\.tmp\d*$/.test(dir))
+      .map((dir) => ({ cli: join(appDir, 'builds', dir, ...CLI_REL), label: String(readJson(join(appDir, 'builds', dir, 'package.json'))?.version || '') }))
+      .filter((b) => rank(b.label) && existsSync(b.cli))
+      .sort((a, b) => (isNewer(a.label, b.label) ? -1 : 1));
+  } catch {
+    return [];
+  }
+}
+
 function candidates() {
   const appDir = join(homedir(), '.config', 'agy-family', 'app');
   const state = readJson(join(appDir, 'current.json')) || {};
@@ -79,6 +92,8 @@ function candidates() {
     const cli = join(appDir, 'builds', dir, ...CLI_REL);
     if (existsSync(cli)) managed.push({ cli, label: String(slot.label || '') });
   }
+
+  if (!managed.length) managed.push(...buildsOnDisk(appDir));
 
   // The copy shipped in the npm package (absent when this file runs from the app directory).
   const bundledCli = join(HERE, 'agy-family.mjs');

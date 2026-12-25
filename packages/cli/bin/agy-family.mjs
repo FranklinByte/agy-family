@@ -11,6 +11,7 @@ import {
   buildSyncPayload,
   claimAutoSyncSlot,
   extractEmailFromHookPayload,
+  keepAccountCachesAsTheyAre,
   extractLocalSubscriptionQuota,
   fetchBoardSummary,
   formatCompactStatusLineOutput,
@@ -70,6 +71,7 @@ import {
   managedLauncherPath,
   readManagedState,
   removeManagedInstall,
+  repairManagedState,
 } from '../src/managed-install.mjs';
 import {
   agyHooksPath,
@@ -377,11 +379,13 @@ async function uploadUsage({
   const prevHashes = dryRun ? null : readJsonSafe(syncedHashesPath(home));
   const prevLedger = readJsonSafe(accountLedgerPath(home));
 
+  if (dryRun) keepAccountCachesAsTheyAre();
+  const buildClientDiag = makeClientDiagBuilder({ home, baseVersion: CLI_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled, dryRun });
   const { payload, scan, nextSyncedHashes, attributedHashes, nextAccountLedger, detectedAccount, stats } = await buildSyncPayload({
     deviceId,
     clientKind: 'cli',
     clientVersion: CLI_VERSION_LABEL,
-    buildClientDiag: makeClientDiagBuilder({ home, baseVersion: CLI_VERSION, hookEnabled: inspectAntigravityIntegration({ home }).hookEnabled }),
+    buildClientDiag,
     home,
     fileCache: cache,
     scanFailures: readJsonSafe(join(configBaseDir(home), SCAN_FAILURES_FILE)),
@@ -422,7 +426,7 @@ async function uploadUsage({
   }
 
   if (nextAccountLedger) {
-    writePrivateJson(accountLedgerPath(home), nextAccountLedger);
+    writeJsonAtomic(accountLedgerPath(home), nextAccountLedger, 0o600, { durable: true });
   }
   rememberAppAccounts(home, detectedAccount, cfg.expectedEmailHash);
   let res;
@@ -436,6 +440,7 @@ async function uploadUsage({
   }
   checkSession();
   const localSavedAt = Date.now();
+  buildClientDiag.sent();
   const savedResult = saveLastResult(home, { ...res, localSavedAt });
   writeLockStateFromSyncResult(savedResult, { cfg, home, now: localSavedAt });
   saveFamilyFeed(configBaseDir(home), res?.family, localSavedAt);
@@ -476,7 +481,7 @@ async function uploadUsage({
     if (res.expiredBucketCount) console.warn(expiredUsageNotice(res.expiredBucketCount));
     const m = res.member || {};
     const verNotice = formatCliVersionNotice({
-      localVersion: CLI_VERSION,
+      localVersion: CLI_VERSION_LABEL,
       serverVersion: res.serverVersion || '',
       minClientVersion: res.minClientVersion || '',
     });
@@ -699,7 +704,9 @@ async function performJoin({ rawInvite, noHook = false }) {
       cliPath: hookCliPath(),
     });
     console.log(
-      `✓ Enabled zero-secret statusLine quota capture (${tap.chained ? 'chained seamlessly with your existing statusLine' : 'standalone'})`,
+      tap.skipped
+        ? `ℹ Left the statusLine alone: ${tap.settingsFile} could not be read.`
+        : `✓ Enabled zero-secret statusLine quota capture (${tap.chained ? 'chained seamlessly with your existing statusLine' : 'standalone'})`,
     );
   }
 
@@ -781,6 +788,10 @@ async function bindMasterAccountLocally({
 }
 
 async function main() {
+  // The status line command that clients up to 1.0.19 wrote on Windows starts us with `node -e`, where there is no script
+  // name in between: "statusline" was taken for the command and answered with the help text. Those settings stay as they
+  // are on members' computers, so the call is understood here.
+  if (process.argv[1] === 'hook-run') process.argv.splice(1, 0, 'agy-family');
   const args = process.argv.slice(2);
   const cmd = args[0] || 'help';
 
@@ -839,6 +850,11 @@ async function main() {
     }
     // This build is the installed one: see that our hook entry is what it would write (T3 Code's copies follow in the sync).
     if (isManagedPath(THIS_CLI_PATH)) {
+      try {
+        repairManagedState();
+      } catch {
+        // The launcher finds the build without it.
+      }
       refreshOwnHooks({ hooksFile: agyHooksPath(), launcher: managedLauncherPath(), buildCommand: buildHookCommand });
     }
     const drained = await drainPendingSync({
@@ -1012,7 +1028,7 @@ async function main() {
         cliPath: hookCliPath(),
       });
       console.log(
-        `✓ Enabled /family slash command, Stop auto-sync & zero-secret statusLine quota capture:\n  Skill      : ${info.skillFile}\n  Hooks      : ${info.hooksFile}\n  statusLine : active (${tap.chained ? 'chained with existing statusLine' : 'standalone'})`,
+        `✓ Enabled /family slash command, Stop auto-sync & zero-secret statusLine quota capture:\n  Skill      : ${info.skillFile}\n  Hooks      : ${info.hooksFile}\n  statusLine : ${tap.skipped ? 'left alone (' + tap.settingsFile + ' could not be read)' : 'active (' + (tap.chained ? 'chained with existing statusLine' : 'standalone') + ')'}`,
       );
       return;
     }
@@ -1401,7 +1417,7 @@ async function main() {
     }
     const lastResOpen = readJsonSafe(lastResultPath());
     const openVerNotice = formatCliVersionNotice({
-      localVersion: CLI_VERSION,
+      localVersion: CLI_VERSION_LABEL,
       serverVersion: lastResOpen?.serverVersion || '',
       minClientVersion: lastResOpen?.minClientVersion || '',
       blockedByMinVersion: Boolean(lastResOpen?.blockedByMinVersion),
@@ -1484,7 +1500,7 @@ async function main() {
     if (lastResStatus?.lowerBoundBucketCount) console.warn(recoveryLimitNotice(lastResStatus.lowerBoundBucketCount));
     if (lastResStatus?.expiredBucketCount) console.warn(expiredUsageNotice(lastResStatus.expiredBucketCount));
     const statusVerNotice = formatCliVersionNotice({
-      localVersion: CLI_VERSION,
+      localVersion: CLI_VERSION_LABEL,
       serverVersion: board.serverVersion || lastResStatus?.serverVersion || '',
       minClientVersion: lastResStatus?.minClientVersion || '',
       blockedByMinVersion: Boolean(lastResStatus?.blockedByMinVersion),
@@ -1502,7 +1518,7 @@ async function main() {
       'pending-buckets.json',
       'replay-totals.json',
       'expired-buckets.json',
-      'account-ledger.json',
+      // account-ledger.json stays: see joinFamilyBoard.
       'last-result.json',
       'last-payload.json',
       'last-reminder.json',
@@ -1531,7 +1547,7 @@ async function main() {
       'pending-buckets.json',
       'replay-totals.json',
       'expired-buckets.json',
-      'account-ledger.json',
+      // account-ledger.json stays, like device-id: whoever installs again would be billed for their own account's use.
       'last-result.json',
       'last-payload.json',
       'last-reminder.json',
@@ -1587,7 +1603,7 @@ async function main() {
     if (st.lastError) {
       console.log(`  Last error : ${st.lastError}${st.pendingBuild ? ` (v${st.pendingBuild} is waiting — run "agy-family update")` : ''}`);
     }
-    console.log('  Updates come only from your family board (/dl/manifest.json), verified by size and SHA-256.');
+    console.log('  Updates come only from your family board (/dl/manifest.json), signed by the owner and verified by size and SHA-256.');
     console.log('  Switch with: agy-family autoupdate on|off · agy-family autoupdate channel stable|canary');
     return;
   }
@@ -1603,6 +1619,10 @@ async function main() {
     const upd = await runSelfUpdate({ baseUrl: updateSource, currentVersion: CLI_VERSION_LABEL, force: args.includes('--force') });
     if (upd.status === 'unavailable') {
       console.error(`✗ Could not read a valid client manifest from ${updateSource}/dl/manifest.json. Try again later.`);
+      process.exit(1);
+    }
+    if (upd.untrusted) {
+      console.error(`✗ v${localVersionLabel(upd.manifest.version, upd.manifest.build)} 没有车主的签名，没有安装。现在的版本照常使用，请告诉车主。\n  (${upd.error})`);
       process.exit(1);
     }
     if (upd.status === 'failed') {
